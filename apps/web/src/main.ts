@@ -60,6 +60,10 @@ app.innerHTML = `
         <div class="btnrow">
           <button id="addCut" disabled>+ Вырез (сквозь)</button>
         </div>
+        <div class="btnrow">
+          <button id="opPrism" class="active">▭ Выдавливание</button>
+          <button id="opRevolve">↻ Вращение</button>
+        </div>
         <h2>Инструменты эскиза</h2>
         <div class="btnrow">
           <button data-tool="select" class="active">Выбор</button>
@@ -97,8 +101,9 @@ app.innerHTML = `
       <aside class="panel right">
         <h2>Размеры</h2>
         <div class="dimlist" id="dims"></div>
-        <h2>Выдавливание</h2>
-        <div class="rowfield">Глубина, мм <input id="depth" type="number" min="0.1" step="0.5" value="12"></div>
+        <h2>Операция</h2>
+        <div class="rowfield" id="depthField">Глубина, мм <input id="depth" type="number" min="0.1" step="0.5" value="12"></div>
+        <div class="rowfield" id="revolveField" hidden>Ось <select id="revolveAxis" aria-label="Ось вращения"><option value="y">Y</option><option value="x">X</option></select> Угол, ° <input id="revolveAngle" type="number" min="1" max="360" step="5" value="360"></div>
         <h2>Материал</h2>
         <div class="rowfield">Материал <select id="material" aria-label="Материал"></select></div>
         <h2>Ограничения</h2>
@@ -119,6 +124,12 @@ const constraintsEl = el<HTMLElement>("#constraints");
 const readoutEl = el<HTMLElement>("#readout");
 const kernelInfoEl = el<HTMLElement>("#kernelInfo");
 const depthInput = el<HTMLInputElement>("#depth");
+const depthField = el<HTMLDivElement>("#depthField");
+const revolveField = el<HTMLDivElement>("#revolveField");
+const revolveAxis = el<HTMLSelectElement>("#revolveAxis");
+const revolveAngle = el<HTMLInputElement>("#revolveAngle");
+const opPrism = el<HTMLButtonElement>("#opPrism");
+const opRevolve = el<HTMLButtonElement>("#opRevolve");
 const fileInput = el<HTMLInputElement>("#fileInput");
 const materialSelect = el<HTMLSelectElement>("#material");
 const undoBtn = el<HTMLButtonElement>("#undo");
@@ -343,6 +354,8 @@ function renderTree(): void {
   const extrudeSuppressed = graph.nodes.some(
     n => (n.kind === "extrude" || n.kind === "body") && n.suppressed
   );
+  const opNow = currentOp();
+  const rvNow = revolveParam();
   const baseLines = sketchBase.lines.length;
   const baseCircles = sketchBase.circles.length;
   const cutLines = sketchCut?.lines.length ?? 0;
@@ -366,8 +379,8 @@ function renderTree(): void {
       <span class="muted">${baseLines} лин · ${baseCircles} окр</span>
     </div>
     <div class="treeitem ${mode === "model" ? "active" : ""}${extrudeSuppressed ? " muted" : ""}" data-node="model">
-      <span>🧱 Выдавливание</span>
-      <span class="muted">${hasSolid ? `${extrudeDepth()} мм` : "—"}</span>
+      <span>${opNow === "revolve" ? `🧱 Вращение ${rvNow.angleDeg}°` : "🧱 Выдавливание"}</span>
+      <span class="muted">${opNow === "revolve" ? `ось ${rvNow.axis}` : hasSolid ? `${extrudeDepth()} мм` : "—"}</span>
       <button class="treemute" data-suppress="extrude" title="Подавить/включить выдавливание">${extrudeSuppressed ? "○" : "●"}</button>
     </div>${cutItem}`;
   treeEl.querySelectorAll<HTMLElement>(".treeitem").forEach(item => {
@@ -512,6 +525,47 @@ function renderReadout(): void {
   readoutEl.innerHTML = lines.join("<br>");
 }
 
+function currentOp(): "prism" | "revolve" {
+  const node = graph.nodes.find(n => n.kind === "extrude" || n.kind === "body");
+  return node?.parameters.operation === "revolve" ? "revolve" : "prism";
+}
+
+function revolveParam(): { axis: "x" | "y"; angleDeg: number } {
+  const node = graph.nodes.find(n => n.kind === "extrude" || n.kind === "body");
+  const axis = node?.parameters.revolveAxis === "x" ? "x" : "y";
+  const raw = Number(node?.parameters.revolveAngle ?? 360);
+  const angleDeg = Number.isFinite(raw) && raw > 0 && raw <= 360 ? raw : 360;
+  return { axis, angleDeg };
+}
+
+function hasActiveCut(): boolean {
+  const cut = graph.nodes.find(n => n.kind === "cut");
+  if (!cut || cut.suppressed || !sketchCut) return false;
+  return (
+    sketchCut.points.length > 0 ||
+    sketchCut.lines.length > 0 ||
+    sketchCut.circles.length > 0
+  );
+}
+
+function syncOpControls(): void {
+  const op = currentOp();
+  depthField.hidden = op !== "prism";
+  revolveField.hidden = op !== "revolve";
+  opPrism.classList.toggle("active", op === "prism");
+  opRevolve.classList.toggle("active", op === "revolve");
+  const inModel = mode === "model";
+  const cutBlocks = hasActiveCut();
+  opPrism.disabled = !inModel || op === "prism";
+  opRevolve.disabled = !inModel || op === "revolve" || cutBlocks;
+  opRevolve.title = cutBlocks
+    ? "Отключите вырез: вращение пока не сочетается со сквозным вырезом"
+    : "Вращение профиля вокруг оси эскиза";
+  const rv = revolveParam();
+  revolveAxis.value = rv.axis;
+  revolveAngle.value = String(rv.angleDeg);
+}
+
 function updateActionButtons(): void {
   const points = [...selection].filter(id => findPoint(sketch, id));
   const lines = [...selection].filter(id => findLine(sketch, id));
@@ -535,6 +589,7 @@ function updateActionButtons(): void {
   el<HTMLButtonElement>("#modeModel").classList.toggle("active", mode === "model");
   el<HTMLButtonElement>("#modeSketch").classList.toggle("active", mode === "sketch");
   el<HTMLButtonElement>("#addCut").disabled = mode !== "model" || sketchCut !== null;
+  syncOpControls();
 }
 
 function renderAll(): void {
@@ -1338,23 +1393,39 @@ function rebuildCore(): void {
     const cutNode = graph.nodes.find(n => n.kind === "cut");
     const cutLoops =
       cutNode && !cutNode.suppressed && sketchCut ? extractProfileLoops(sketchCut).loops : [];
-    const result =
-      cutLoops.length > 0
-        ? kernel.extrudeProfileWithCuts(loops, cutLoops, depth)
-        : kernel.extrudeProfile(loops, depth);
+    const op = currentOp();
+    const rv = revolveParam();
+    const cutsUsable = op !== "revolve" && cutLoops.length > 0;
+    let result;
+    if (op === "revolve") {
+      result = kernel.revolveProfile(loops, rv);
+    } else if (cutsUsable) {
+      result = kernel.extrudeProfileWithCuts(loops, cutLoops, depth);
+    } else {
+      result = kernel.extrudeProfile(loops, depth);
+    }
     applyMesh(result.mesh);
     syncVisibility();
     const dofText =
       solveResult.dof === 0 ? "эскиз полностью определён" : `свобод: ${solveResult.dof}`;
     const warn = [...issues, ...result.warnings];
+    if (op === "revolve" && cutLoops.length > 0) {
+      warn.push("вырез пропущен: для вращения сквозной вырез недоступен");
+    }
     const cutNote =
-      cutLoops.length > 0
-        ? ` · вырезов: ${cutLoops.length}`
-        : cutNode?.suppressed
-          ? " · вырез отключён"
-          : "";
+      op === "revolve"
+        ? ""
+        : cutsUsable
+          ? ` · вырезов: ${cutLoops.length}`
+          : cutNode?.suppressed
+            ? " · вырез отключён"
+            : "";
+    const opText =
+      op === "revolve"
+        ? `вращение ${rv.angleDeg}°, ось ${rv.axis}`
+        : `${depth} мм${cutNote}`;
     setStatus(
-      `Тело пересобрано: ${depth} мм${cutNote} · ${dofText}${warn.length ? ` · ⚠ ${warn.join("; ")}` : ""}`,
+      `Тело пересобрано: ${opText} · ${dofText}${warn.length ? ` · ⚠ ${warn.join("; ")}` : ""}`,
       "ok"
     );
   } catch (err) {
@@ -1726,6 +1797,38 @@ depthInput.addEventListener("input", () => {
   const node = graph.nodes.find(n => n.kind === "extrude" || n.kind === "body");
   if (!node) return;
   graph = updateParameters(graph, node.id, { depth: value });
+  rebuild();
+});
+
+opPrism.addEventListener("click", () => {
+  const node = graph.nodes.find(n => n.kind === "extrude" || n.kind === "body");
+  if (!node || currentOp() === "prism") return;
+  graph = updateParameters(graph, node.id, { operation: "prism" });
+  rebuild();
+});
+
+opRevolve.addEventListener("click", () => {
+  const node = graph.nodes.find(n => n.kind === "extrude" || n.kind === "body");
+  if (!node || currentOp() === "revolve" || hasActiveCut()) return;
+  graph = updateParameters(graph, node.id, { operation: "revolve" });
+  rebuild();
+});
+
+revolveAxis.addEventListener("change", () => {
+  const node = graph.nodes.find(n => n.kind === "extrude" || n.kind === "body");
+  if (!node) return;
+  graph = updateParameters(graph, node.id, {
+    revolveAxis: revolveAxis.value === "x" ? "x" : "y",
+  });
+  rebuild();
+});
+
+revolveAngle.addEventListener("input", () => {
+  const value = Number(revolveAngle.value);
+  if (!Number.isFinite(value) || value <= 0 || value > 360) return;
+  const node = graph.nodes.find(n => n.kind === "extrude" || n.kind === "body");
+  if (!node) return;
+  graph = updateParameters(graph, node.id, { revolveAngle: value });
   rebuild();
 });
 

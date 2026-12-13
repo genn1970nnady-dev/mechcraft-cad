@@ -13,6 +13,13 @@ results = []
 external_requests = []
 
 
+def volume_of(text):
+    import re as _re
+
+    m = _re.search(r"Объём:\s*([\d.]+)", text or "")
+    return float(m.group(1)) if m else None
+
+
 def check(name, cond, detail=""):
     results.append((name, bool(cond), detail))
     mark = "ok  " if cond else "FAIL"
@@ -164,6 +171,34 @@ with sync_playwright() as p:
     check("тело построено из нового эскиза", "Объём" in readout3, readout3)
     page.screenshot(path=os.path.join(SHOT_DIR, "mc-new-model.png"))
 
+    # 6б. Вращение: переключение операции и обратно
+    v_prism = volume_of(page.text_content("#readout") or "")
+    check("тело до вращения есть", v_prism is not None and v_prism > 0, str(v_prism))
+    page.click("#opRevolve")
+    page.wait_for_timeout(600)
+    st_rev = page.text_content("#status") or ""
+    tree_rev = page.text_content("#tree") or ""
+    v_rev = volume_of(page.text_content("#readout") or "")
+    check("вращение: статус", "вращение" in st_rev, st_rev)
+    check("вращение: узел в дереве", "Вращение" in tree_rev, tree_rev)
+    check(
+        "вращение: объём изменился",
+        v_rev is not None and v_prism is not None and abs(v_rev - v_prism) > 1,
+        f"{v_prism} → {v_rev}",
+    )
+    check(
+        "поле угла видно, глубина скрыта",
+        page.is_visible("#revolveField") and not page.is_visible("#depthField"),
+    )
+    page.click("#opPrism")
+    page.wait_for_timeout(600)
+    v_back2 = volume_of(page.text_content("#readout") or "")
+    check(
+        "возврат к выдавливанию: объём прежний",
+        v_back2 is not None and v_prism is not None and abs(v_back2 - v_prism) < 1.0,
+        f"{v_back2} vs {v_prism}",
+    )
+
     # 7. Сохранение проекта (схема v2)
     #    проверяем через выгрузку содержимого без реального скачивания
     doc = page.evaluate(
@@ -175,12 +210,6 @@ with sync_playwright() as p:
     check("размер доступен после всех операций", doc is not None, str(doc))
 
     # 7б. Булево вырез: + Вырез → второй эскиз → прямоугольник → объём падает
-    def volume_of(text):
-        import re as _re
-
-        m = _re.search(r"Объём:\s*([\d.]+)", text or "")
-        return float(m.group(1)) if m else None
-
     ro0 = page.text_content("#readout") or ""
     v0 = volume_of(ro0)
     check("тело есть до выреза", v0 is not None and v0 > 0, ro0)

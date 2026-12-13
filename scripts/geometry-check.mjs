@@ -361,6 +361,130 @@ const rt2 = parseProject(twoDoc);
 check("v2: два эскиза переживают roundtrip", rt2.doc.sketches.length === 2, `len=${rt2.doc.sketches.length}`);
 check("v2: узел cut переживает roundtrip", rt2.doc.features.some(f => f.kind === "cut"));
 
+// --- Вращение (революция) ---
+const revKernel = createLocalKernel();
+const rectRev = {
+  kind: "polygon",
+  points: [
+    [0, 10],
+    [30, 10],
+    [30, 20],
+    [0, 20],
+  ],
+};
+const pappus = 2 * Math.PI * 15 * (30 * 10); // Паппус: 2π·ȳ·A
+const revFull = revKernel.revolveProfile([rectRev], { axis: "y", angleDeg: 360 });
+const vFull = revKernel.measure(revFull.mesh).volume;
+check(
+  "вращение 360°: объём ≈ Паппус (0.2%)",
+  Math.abs(vFull - pappus) / pappus < 0.002,
+  `${vFull.toFixed(2)} vs ${pappus.toFixed(2)}`
+);
+const revHalf = revKernel.revolveProfile([rectRev], { axis: "y", angleDeg: 180 });
+const vHalf = revKernel.measure(revHalf.mesh).volume;
+check(
+  "вращение 180°: половина объёма",
+  Math.abs(vHalf - pappus / 2) / (pappus / 2) < 0.003,
+  vHalf.toFixed(2)
+);
+const rectRevX = {
+  kind: "polygon",
+  points: [
+    [10, 0],
+    [20, 0],
+    [20, 30],
+    [10, 30],
+  ],
+};
+const vX = revKernel.measure(
+  revKernel.revolveProfile([rectRevX], { axis: "x", angleDeg: 360 }).mesh
+).volume;
+check(
+  "вращение вокруг X: объём ≈ Паппус",
+  Math.abs(vX - pappus) / pappus < 0.002,
+  vX.toFixed(2)
+);
+let threwAxis = "";
+try {
+  revKernel.revolveProfile(
+    [{ kind: "polygon", points: [[-5, 0], [10, 0], [10, 10], [-5, 10]] }],
+    { axis: "y", angleDeg: 360 }
+  );
+} catch (e) {
+  threwAxis = e instanceof Error ? e.message : String(e);
+}
+check("профиль за осью — ошибка", threwAxis.includes("пересекает ось"), threwAxis);
+let threwAngle = "";
+try {
+  revKernel.revolveProfile([rectRev], { axis: "y", angleDeg: 0 });
+} catch (e) {
+  threwAngle = e instanceof Error ? e.message : String(e);
+}
+check("угол 0 — ошибка", threwAngle.includes("Угол"), threwAngle);
+const mFull = revKernel.measure(revFull.mesh);
+check(
+  "габарит: y сохранён (10..20), x/z ±30",
+  Math.abs(mFull.bbox.min[1] - 10) < 1e-4 &&
+    Math.abs(mFull.bbox.max[1] - 20) < 1e-4 &&
+    Math.abs(mFull.bbox.max[0] - 30) < 0.05 &&
+    Math.abs(mFull.bbox.max[2] - 30) < 0.05,
+  JSON.stringify(mFull.bbox)
+);
+check(
+  "STL вращения валиден",
+  (() => {
+    const stl = revKernel.exportSTL(revFull.mesh);
+    return stl.startsWith("solid") && stl.includes("endsolid");
+  })()
+);
+check("вращение: warnings пуст", revFull.warnings.length === 0, revFull.warnings.join("; "));
+check("вращение: outlineCount = 1", revFull.outlineCount === 1);
+const holeRev = revKernel.revolveProfile(
+  [rectRev, { kind: "circle", center: [15, 15], r: 3 }],
+  { axis: "y", angleDeg: 360 }
+);
+const vHole = revKernel.measure(holeRev.mesh).volume;
+const pappusHole = pappus - 2 * Math.PI * 15 * polyArea64(3);
+check(
+  "вращение с отверстием: Паппус внеш − Паппус отверстия",
+  Math.abs(vHole - pappusHole) / pappusHole < 0.004 && vHole < vFull,
+  `${vHole.toFixed(2)} vs ${pappusHole.toFixed(2)}`
+);
+const revDoc = JSON.stringify({
+  schema: "mechcraft.project",
+  schemaVersion: 2,
+  units: "mm",
+  document: { name: "Вращение", createdWith: "test" },
+  features: [
+    { id: "sketch-1", type: "sketch", parameters: {}, dependsOn: [] },
+    {
+      id: "extrude-1",
+      type: "extrude",
+      parameters: { depth: 12, operation: "revolve", revolveAxis: "x", revolveAngle: 90 },
+      dependsOn: ["sketch-1"],
+    },
+  ],
+  sketches: [],
+});
+const revParsed = parseProject(revDoc);
+const revNode = revParsed.doc.features.find(f => f.id === "extrude-1");
+check(
+  "проект: параметры вращения сохранены",
+  revNode?.parameters.operation === "revolve" &&
+    revNode?.parameters.revolveAxis === "x" &&
+    revNode?.parameters.revolveAngle === 90,
+  JSON.stringify(revNode?.parameters)
+);
+check(
+  "вращение: индексы в диапазоне, нормали совпадают с позициями",
+  (() => {
+    const m = revFull.mesh;
+    const n = m.positions.length / 3;
+    for (const i of m.indices) if (i >= n) return false;
+    return m.normals.length === m.positions.length;
+  })()
+);
+
 // ---------------------------------------------------------------------------
 console.log("");
 console.log(`Итого: ${passed} ok, ${failed} fail`);

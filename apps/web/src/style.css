@@ -98,3 +98,6 @@ input[type=file] { display: none; }
 .treeitem .treemute:hover { color: #e2e8f0; }
 .treeitem.muted > span { opacity: 0.55; }
 .treeitem.muted > span:first-child { text-decoration: line-through; }
+
+/* Атрибут hidden должен побеждать любые display-правила классов */
+[hidden] { display: none !important; }

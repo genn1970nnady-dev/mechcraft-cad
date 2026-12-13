@@ -58,6 +58,14 @@ export interface MeshMeasure {
   bbox: BBox;
 }
 
+/** Параметры вращения профиля (революция). */
+export interface RevolveOptions {
+  /** Ось вращения в плоскости эскиза. Профиль должен лежать по одну сторону. */
+  axis: "x" | "y";
+  /** Угол поворота, градусы (0 < angleDeg ≤ 360). */
+  angleDeg: number;
+}
+
 export interface CadKernel {
   status(): KernelStatus;
   /**
@@ -71,6 +79,12 @@ export interface CadKernel {
    * для призматических тел (2.5D). Позже заменится B-rep-ядром (OCCT).
    */
   extrudeProfileWithCuts(base: ProfileLoop[], cuts: ProfileLoop[], depth: number): ExtrudeResult;
+  /**
+   * Вращение профиля вокруг оси X или Y плоскости эскиза: тело вращения.
+   * Полное (360°) — замкнутое без крышек; частичное (angleDeg < 360) — с крышками.
+   * Объём близок к формуле Паппуса (погрешность — хордовая ошибка сегментации).
+   */
+  revolveProfile(loops: ProfileLoop[], options: RevolveOptions): ExtrudeResult;
   measure(mesh: MeshData): MeshMeasure;
   /** Экспорт в ASCII STL. */
   exportSTL(mesh: MeshData, name?: string): string;
@@ -371,6 +385,203 @@ export function createLocalKernel(): CadKernel {
         throw new Error("Вырез полностью удалил тело — измените контур выреза");
       }
       return buildPrism(regions, depth, warnings);
+    },
+
+    revolveProfile(loops: ProfileLoop[], options: RevolveOptions): ExtrudeResult {
+      const warnings: string[] = [];
+      const angle = options.angleDeg;
+      if (!Number.isFinite(angle) || angle <= 0 || angle > 360) {
+        throw new Error("Угол вращения: от 0.1° до 360°");
+      }
+      const axis: "x" | "y" = options.axis === "x" ? "x" : "y";
+      const prepared = prepareLoops(loops, warnings);
+      if (prepared.length === 0) {
+        throw new Error("Нет замкнутого контура для вращения");
+      }
+      const region = preparedToRegion(prepared);
+      const rawRings: Array<Array<[number, number]>> = [
+        region.exterior,
+        ...region.holes,
+      ];
+
+      // Профиль целиком по одну сторону от оси; нормализуем ориентацию колец:
+      // внешний контур — CCW, отверстия — CW (для корректных нормалей оболочки).
+      let maxR = 0;
+      const rings = rawRings.map((ring, ri) => {
+        const want = ri === 0 ? 1 : -1;
+        const oriented =
+          signedArea(ring) * want >= 0 ? ring : ([...ring].reverse() as Array<[number, number]>);
+        for (const [x, y] of oriented) {
+          const r = axis === "y" ? x : y;
+          if (r < -1e-9) {
+            throw new Error(
+              axis === "y"
+                ? "Профиль пересекает ось вращения Y (x < 0) — разместите контур по одну сторону от оси"
+                : "Профиль пересекает ось вращения X (y < 0) — разместите контур по одну сторону от оси"
+            );
+          }
+          if (r > maxR) maxR = r;
+        }
+        return oriented;
+      });
+      if (maxR < 1e-9) {
+        throw new Error("Профиль вырожден: нулевой радиус вращения");
+      }
+
+      const full = Math.abs(angle - 360) < 1e-9;
+      const steps = Math.max(4, Math.round((96 * angle) / 360));
+      const delta = ((angle * Math.PI) / 180) / steps;
+      const rad = (angle * Math.PI) / 180;
+      const rotate = (x: number, y: number, theta: number): [number, number, number] =>
+        axis === "y"
+          ? [x * Math.cos(theta), y, x * Math.sin(theta)]
+          : [x, y * Math.cos(theta), y * Math.sin(theta)];
+
+      // --- Вершины: для каждого шага — все кольца профиля ---
+      const ringOffsets: number[] = [];
+      let acc = 0;
+      for (const ring of rings) {
+        ringOffsets.push(acc);
+        acc += ring.length;
+      }
+      const vertsPerStep = acc;
+      const ringCount = full ? steps : steps + 1;
+      const positions: number[] = [];
+      for (let k = 0; k < ringCount; k++) {
+        const theta = k * delta;
+        for (const ring of rings) {
+          for (const [x, y] of ring) {
+            const [px, py, pz] = rotate(x, y, theta);
+            positions.push(px, py, pz);
+          }
+        }
+      }
+      const idxAt = (k: number, ri: number, i: number): number =>
+        k * vertsPerStep + ringOffsets[ri] + i;
+
+      // --- Боковая поверхность: ребро × шаг → два треугольника ---
+      const indices: number[] = [];
+      for (let ri = 0; ri < rings.length; ri++) {
+        const n = rings[ri].length;
+        for (let i = 0; i < n; i++) {
+          const i2 = (i + 1) % n;
+          for (let k = 0; k < steps; k++) {
+            const k2 = full ? (k + 1) % steps : k + 1;
+            const a = idxAt(k, ri, i);
+            const b = idxAt(k, ri, i2);
+            const c = idxAt(k2, ri, i2);
+            const d = idxAt(k2, ri, i);
+            indices.push(a, b, c, a, c, d);
+          }
+        }
+      }
+
+      // --- Крышки только для частичного вращения (360° — замкнутое тело) ---
+      if (!full) {
+        const flat: number[] = [];
+        const holeStarts: number[] = [];
+        let off = 0;
+        [region.exterior, ...region.holes].forEach((ring, i) => {
+          if (i > 0) holeStarts.push(off);
+          for (const [x, y] of ring) {
+            flat.push(x, y);
+            off += 1;
+          }
+        });
+        const local = earcut(flat, holeStarts, 2);
+        if (local.length === 0) {
+          throw new Error("Контур не удалось триангулировать для крышки");
+        }
+        // Начальная крышка: нормаль (0, 0, −1) → разворачиваем CCW.
+        const startBase = positions.length / 3;
+        for (let i = 0; i < flat.length; i += 2) {
+          positions.push(flat[i], flat[i + 1], 0);
+        }
+        // Концевая крышка: вершины повёрнуты на угол, нормаль = поворот (0,0,1).
+        const endBase = positions.length / 3;
+        for (let i = 0; i < flat.length; i += 2) {
+          const [px, py, pz] = rotate(flat[i], flat[i + 1], rad);
+          positions.push(px, py, pz);
+        }
+        for (let t = 0; t + 2 < local.length; t += 3) {
+          const a = local[t];
+          const b = local[t + 1];
+          const c = local[t + 2];
+          indices.push(startBase + a, startBase + c, startBase + b);
+          indices.push(endBase + a, endBase + b, endBase + c);
+        }
+      }
+
+      // --- Глобальная ориентация: если объём отрицательный — разворот ---
+      let vol6 = 0;
+      for (let t = 0; t + 2 < indices.length; t += 3) {
+        const ia = indices[t] * 3;
+        const ib = indices[t + 1] * 3;
+        const ic = indices[t + 2] * 3;
+        const ax = positions[ia];
+        const ay = positions[ia + 1];
+        const az = positions[ia + 2];
+        const bx = positions[ib];
+        const by = positions[ib + 1];
+        const bz = positions[ib + 2];
+        const cx = positions[ic];
+        const cy = positions[ic + 1];
+        const cz = positions[ic + 2];
+        vol6 +=
+          ax * (by * cz - bz * cy) -
+          ay * (bx * cz - bz * cx) +
+          az * (bx * cy - by * cx);
+      }
+      if (vol6 < 0) {
+        for (let t = 0; t + 2 < indices.length; t += 3) {
+          const tmp = indices[t + 1];
+          indices[t + 1] = indices[t + 2];
+          indices[t + 2] = tmp;
+        }
+      }
+
+      // --- Нормали: накопление по граням, затем нормализация ---
+      const normals = new Float32Array(positions.length);
+      for (let t = 0; t + 2 < indices.length; t += 3) {
+        const ia = indices[t] * 3;
+        const ib = indices[t + 1] * 3;
+        const ic = indices[t + 2] * 3;
+        const e1x = positions[ib] - positions[ia];
+        const e1y = positions[ib + 1] - positions[ia + 1];
+        const e1z = positions[ib + 2] - positions[ia + 2];
+        const e2x = positions[ic] - positions[ia];
+        const e2y = positions[ic + 1] - positions[ia + 1];
+        const e2z = positions[ic + 2] - positions[ia + 2];
+        const nx = e1y * e2z - e1z * e2y;
+        const ny = e1z * e2x - e1x * e2z;
+        const nz = e1x * e2y - e1y * e2x;
+        for (const base of [ia, ib, ic]) {
+          normals[base] += nx;
+          normals[base + 1] += ny;
+          normals[base + 2] += nz;
+        }
+      }
+      for (let i = 0; i < normals.length; i += 3) {
+        const len = Math.hypot(normals[i], normals[i + 1], normals[i + 2]);
+        if (len > 1e-12) {
+          normals[i] /= len;
+          normals[i + 1] /= len;
+          normals[i + 2] /= len;
+        } else {
+          normals[i + 2] = 1;
+        }
+      }
+
+      return {
+        mesh: {
+          positions: new Float32Array(positions),
+          normals,
+          indices: new Uint32Array(indices),
+        },
+        outlineCount: 1,
+        holeCount: region.holes.length,
+        warnings,
+      };
     },
 
     measure(mesh: MeshData): MeshMeasure {
