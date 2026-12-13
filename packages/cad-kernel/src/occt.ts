@@ -78,20 +78,25 @@ function signedArea(ring: Ring): number {
 }
 
 /**
- * Общий конвейер: строит OCCT-форму (призма из колек [−] вырезы [+] скругление
+ * Спецификация базового тела: призма (выдавливание) или тело вращения.
+ */
+type BodySpec =
+  | { kind: "prism"; rings: Ring[]; depth: number }
+  | { kind: "revolve"; rings: Ring[]; axis: "x" | "y"; angleDeg: number };
+
+/**
+ * Общий конвейер: строит OCCT-форму (базовое тело [−] вырезы [+] скругление
  * всех рёбер) и отдаёт её в callback; всё созданное удаляется в finally.
  * Кольца CCW; отверстия добавляются развёрнутыми.
  */
 function occtBuildWith<R>(
-  rings: Ring[],
-  depth: number,
+  spec: BodySpec,
   cutRings: Ring[][] | null,
   fillet: number,
   fn: (O: Occt, T: TrashFn, shape: any) => R
 ): R {
   const O = oc;
   if (!O) throw new Error("OCCT-движок не загружен");
-  if (!(depth > 0)) throw new Error("Глубина должна быть больше нуля");
   const trash: Array<{ delete?: () => void }> = [];
   const T: TrashFn = obj => {
     if (obj) trash.push(obj);
@@ -194,6 +199,14 @@ function occtBuildWith<R>(
     return T(cut.Shape());
   };
 
+  // Есть ли в форме грани (пустой результат выреза — раньше ронял мешалку wasm).
+  const hasFaces = (shape: any): boolean => {
+    const e = T(
+      new O.TopExp_Explorer_2(shape, O.TopAbs_ShapeEnum.TopAbs_FACE, O.TopAbs_ShapeEnum.TopAbs_SHAPE)
+    );
+    return e.More();
+  };
+
   const makePrism = (face: any, h: number): any => {
     const vec = mkVec(0, 0, h);
     const pmk = T(new O.BRepPrimAPI_MakePrism_1(face, vec, false, false));
@@ -201,18 +214,65 @@ function occtBuildWith<R>(
     return T(pmk.Shape());
   };
 
+  // Вращение грани вокруг оси эскиза (радианы; частичный угол — с крышками).
+  const makeRevol = (face: any, axis: "x" | "y", angleDeg: number): any => {
+    const dir = T(new O.gp_Dir_4(axis === "y" ? 0 : 1, axis === "y" ? 1 : 0, 0));
+    const ax = T(new O.gp_Ax1_2(pnt(0, 0, 0), dir));
+    const mk = T(new O.BRepPrimAPI_MakeRevol_1(face, ax, (angleDeg * Math.PI) / 180, false));
+    mk.Build();
+    if (!mk.IsDone()) throw new Error("Не удалось выполнить вращение (OCCT)");
+    return T(mk.Shape());
+  };
+
   try {
-    //1. Базовое тело: профиль в z=0 → призма вверх
+    //1. Базовое тело из профиля в z=0
+    const rings = spec.rings;
     const outer = rings[0];
     const holes = rings.slice(1);
-    if (!outer || outer.length < 3) throw new Error("Нет замкнутого контура для выдавливания");
-    let shape = makePrism(makeFace(outer, holes, 0), depth);
+    if (!outer || outer.length < 3) {
+      throw new Error(
+        spec.kind === "prism"
+          ? "Нет замкнутого контура для выдавливания"
+          : "Нет замкнутого контура для вращения"
+      );
+    }
+    const face = makeFace(outer, holes, 0);
+    let shape: any;
+    if (spec.kind === "prism") {
+      if (!(spec.depth > 0)) throw new Error("Глубина должна быть больше нуля");
+      shape = makePrism(face, spec.depth);
+    } else {
+      if (!Number.isFinite(spec.angleDeg) || spec.angleDeg <= 0 || spec.angleDeg > 360) {
+        throw new Error("Угол вращения: от 0.1° до 360°");
+      }
+      shape = makeRevol(face, spec.axis, spec.angleDeg);
+    }
 
-    //2. Вырезы: инструменты насквозь (z=−1..depth+1)
+    //2. Вырезы: инструменты насквозь вдоль Z (для вращения Z-диапазон
+    //    покрывает весь корпус: ±(макс. радиус профиля +1))
     if (cutRings && cutRings.length > 0) {
+      let toolZ = -1;
+      let toolH = 0;
+      if (spec.kind === "prism") {
+        toolZ = -1;
+        toolH = spec.depth + 2;
+      } else {
+        let maxR = 0;
+        for (const ring of spec.rings) {
+          for (const [x, y] of ring) {
+            const r = spec.axis === "y" ? Math.abs(x) : Math.abs(y);
+            if (r > maxR) maxR = r;
+          }
+        }
+        toolZ = -(maxR + 1);
+        toolH = 2 * (maxR + 1);
+      }
       for (const toolRings of cutRings) {
-        const tool = makePrism(makeFace(toolRings[0], toolRings.slice(1), -1), depth + 2);
+        const tool = makePrism(makeFace(toolRings[0], toolRings.slice(1), toolZ), toolH);
         shape = cutShapes(shape, tool);
+        if (!hasFaces(shape)) {
+          throw new Error("Вырез полностью удалил тело — измените контур выреза");
+        }
       }
     }
 
@@ -228,7 +288,13 @@ function occtBuildWith<R>(
         new Error("Скругление не удалось: радиус слишком велик для этой геометрии");
       try {
         while (exp.More()) {
-          fil.Add_2(fillet, T(O.TopoDS.Edge_1(exp.Current())));
+          const edge = T(O.TopoDS.Edge_1(exp.Current()));
+          // Вырожденные ребра (на оси вращения) не скругляются.
+          if (O.BRep_Tool.Degenerated(edge)) {
+            exp.Next();
+            continue;
+          }
+          fil.Add_2(fillet, edge);
           edgeCount++;
           exp.Next();
         }
@@ -257,131 +323,144 @@ function occtBuildWith<R>(
   }
 }
 
-/** Тело → MeshData (тесселяция). */
+/** Призма (выдавливание) → MeshData (тесселяция). */
 export function occtBuildSolid(
   rings: Ring[],
   depth: number,
   cutRings: Ring[][] | null,
   fillet: number
 ): MeshData {
-  return occtBuildWith(rings, depth, cutRings, fillet, (O, T, shape) => {
-    //4. Тесселяция
-    T(new O.BRepMesh_IncrementalMesh_2(shape, 0.05, false, 0.3, false));
-    const loc = T(new O.TopLoc_Location_1());
-    const positions: number[] = [];
-    const normals: number[] = [];
-    const indices: number[] = [];
-    const fexp = T(
-      new O.TopExp_Explorer_2(shape, O.TopAbs_ShapeEnum.TopAbs_FACE, O.TopAbs_ShapeEnum.TopAbs_SHAPE)
-    );
-    while (fexp.More()) {
-      const face = T(O.TopoDS.Face_1(fexp.Current()));
-      const handle = T(O.BRep_Tool.Triangulation(face, loc));
-      const tri = handle && !handle.IsNull() ? handle.get() : null;
-      if (tri) {
-        const reversed = face.Orientation_1() === O.TopAbs_Orientation.TopAbs_REVERSED;
-        const trsf = T(loc.Transformation());
-        const base = positions.length / 3;
-        const n = tri.NbNodes();
-        // Гладкие нормали внутри грани, резкий шов между гранями.
-        const acc: number[] = new Array(n * 3).fill(0);
-        const pts: Array<[number, number, number]> = [];
-        for (let i = 1; i <= n; i++) {
-          const p = T(tri.Node(i));
-          p.Transform(trsf);
-          pts.push([p.X(), p.Y(), p.Z()]);
+  return occtBuildWith({ kind: "prism", rings, depth }, cutRings, fillet, occtTessellate);
+}
+
+/** Тело вращения → MeshData (тесселяция). */
+export function occtBuildRevolveSolid(
+  rings: Ring[],
+  axis: "x" | "y",
+  angleDeg: number,
+  cutRings: Ring[][] | null,
+  fillet: number
+): MeshData {
+  return occtBuildWith({ kind: "revolve", rings, axis, angleDeg }, cutRings, fillet, occtTessellate);
+}
+
+function occtTessellate(O: Occt, T: TrashFn, shape: any): MeshData {
+  //4. Тесселяция
+  T(new O.BRepMesh_IncrementalMesh_2(shape, 0.05, false, 0.3, false));
+  const loc = T(new O.TopLoc_Location_1());
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const indices: number[] = [];
+  const fexp = T(
+    new O.TopExp_Explorer_2(shape, O.TopAbs_ShapeEnum.TopAbs_FACE, O.TopAbs_ShapeEnum.TopAbs_SHAPE)
+  );
+  while (fexp.More()) {
+    const face = T(O.TopoDS.Face_1(fexp.Current()));
+    const handle = T(O.BRep_Tool.Triangulation(face, loc));
+    const tri = handle && !handle.IsNull() ? handle.get() : null;
+    if (tri) {
+      const reversed = face.Orientation_1() === O.TopAbs_Orientation.TopAbs_REVERSED;
+      const trsf = T(loc.Transformation());
+      const base = positions.length / 3;
+      const n = tri.NbNodes();
+      // Гладкие нормали внутри грани, резкий шов между гранями.
+      const acc: number[] = new Array(n * 3).fill(0);
+      const pts: Array<[number, number, number]> = [];
+      for (let i = 1; i <= n; i++) {
+        const p = T(tri.Node(i));
+        p.Transform(trsf);
+        pts.push([p.X(), p.Y(), p.Z()]);
+      }
+      const triIdx: Array<[number, number, number]> = [];
+      for (let i = 1; i <= tri.NbTriangles(); i++) {
+        const tt = T(tri.Triangle(i));
+        let a = tt.Value(1) - 1;
+        let b = tt.Value(2) - 1;
+        let c = tt.Value(3) - 1;
+        if (reversed) {
+          const tmp = b;
+          b = c;
+          c = tmp;
         }
-        const triIdx: Array<[number, number, number]> = [];
-        for (let i = 1; i <= tri.NbTriangles(); i++) {
-          const tt = T(tri.Triangle(i));
-          let a = tt.Value(1) - 1;
-          let b = tt.Value(2) - 1;
-          let c = tt.Value(3) - 1;
-          if (reversed) {
-            const tmp = b;
-            b = c;
-            c = tmp;
-          }
-          triIdx.push([a, b, c]);
-          const [ax, ay, az] = pts[a];
-          const [bx, by, bz] = pts[b];
-          const [cx, cy, cz] = pts[c];
-          const e1x = bx - ax;
-          const e1y = by - ay;
-          const e1z = bz - az;
-          const e2x = cx - ax;
-          const e2y = cy - ay;
-          const e2z = cz - az;
-          const nx = e1y * e2z - e1z * e2y;
-          const ny = e1z * e2x - e1x * e2z;
-          const nz = e1x * e2y - e1y * e2x;
-          for (const vi of [a, b, c]) {
-            acc[vi * 3] += nx;
-            acc[vi * 3 + 1] += ny;
-            acc[vi * 3 + 2] += nz;
-          }
-        }
-        for (let i = 0; i < n; i++) {
-          positions.push(pts[i][0], pts[i][1], pts[i][2]);
-          const nx = acc[i * 3];
-          const ny = acc[i * 3 + 1];
-          const nz = acc[i * 3 + 2];
-          const len = Math.hypot(nx, ny, nz);
-          if (len > 1e-12) {
-            normals.push(nx / len, ny / len, nz / len);
-          } else {
-            normals.push(0, 0, 1);
-          }
-        }
-        for (const [a, b, c] of triIdx) {
-          indices.push(base + a, base + b, base + c);
+        triIdx.push([a, b, c]);
+        const [ax, ay, az] = pts[a];
+        const [bx, by, bz] = pts[b];
+        const [cx, cy, cz] = pts[c];
+        const e1x = bx - ax;
+        const e1y = by - ay;
+        const e1z = bz - az;
+        const e2x = cx - ax;
+        const e2y = cy - ay;
+        const e2z = cz - az;
+        const nx = e1y * e2z - e1z * e2y;
+        const ny = e1z * e2x - e1x * e2z;
+        const nz = e1x * e2y - e1y * e2x;
+        for (const vi of [a, b, c]) {
+          acc[vi * 3] += nx;
+          acc[vi * 3 + 1] += ny;
+          acc[vi * 3 + 2] += nz;
         }
       }
-      fexp.Next();
+      for (let i = 0; i < n; i++) {
+        positions.push(pts[i][0], pts[i][1], pts[i][2]);
+        const nx = acc[i * 3];
+        const ny = acc[i * 3 + 1];
+        const nz = acc[i * 3 + 2];
+        const len = Math.hypot(nx, ny, nz);
+        if (len > 1e-12) {
+          normals.push(nx / len, ny / len, nz / len);
+        } else {
+          normals.push(0, 0, 1);
+        }
+      }
+      for (const [a, b, c] of triIdx) {
+        indices.push(base + a, base + b, base + c);
+      }
     }
-    if (indices.length === 0) throw new Error("OCCT: тело не удалось тесселировать");
+    fexp.Next();
+  }
+  if (indices.length === 0) throw new Error("OCCT: тело не удалось тесселировать");
 
-    //5. Страховка: положительный объём (наружные нормали)
-    let vol6 = 0;
+  //5. Страховка: положительный объём (наружные нормали)
+  let vol6 = 0;
+  for (let i = 0; i + 2 < indices.length; i += 3) {
+    const ia = indices[i] * 3;
+    const ib = indices[i + 1] * 3;
+    const ic = indices[i + 2] * 3;
+    const ax = positions[ia];
+    const ay = positions[ia + 1];
+    const az = positions[ia + 2];
+    const bx = positions[ib];
+    const by = positions[ib + 1];
+    const bz = positions[ib + 2];
+    const cx = positions[ic];
+    const cy = positions[ic + 1];
+    const cz = positions[ic + 2];
+    vol6 +=
+      ax * (by * cz - bz * cy) - ay * (bx * cz - bz * cx) + az * (bx * cy - by * cx);
+  }
+  if (vol6 < 0) {
     for (let i = 0; i + 2 < indices.length; i += 3) {
-      const ia = indices[i] * 3;
-      const ib = indices[i + 1] * 3;
-      const ic = indices[i + 2] * 3;
-      const ax = positions[ia];
-      const ay = positions[ia + 1];
-      const az = positions[ia + 2];
-      const bx = positions[ib];
-      const by = positions[ib + 1];
-      const bz = positions[ib + 2];
-      const cx = positions[ic];
-      const cy = positions[ic + 1];
-      const cz = positions[ic + 2];
-      vol6 +=
-        ax * (by * cz - bz * cy) - ay * (bx * cz - bz * cx) + az * (bx * cy - by * cx);
+      const tmp = indices[i + 1];
+      indices[i + 1] = indices[i + 2];
+      indices[i + 2] = tmp;
     }
-    if (vol6 < 0) {
-      for (let i = 0; i + 2 < indices.length; i += 3) {
-        const tmp = indices[i + 1];
-        indices[i + 1] = indices[i + 2];
-        indices[i + 2] = tmp;
-      }
-      for (let i = 0; i < normals.length; i += 3) {
-        normals[i] = -normals[i];
-        normals[i + 1] = -normals[i + 1];
-        normals[i + 2] = -normals[i + 2];
-      }
+    for (let i = 0; i < normals.length; i += 3) {
+      normals[i] = -normals[i];
+      normals[i + 1] = -normals[i + 1];
+      normals[i + 2] = -normals[i + 2];
     }
+  }
 
-    return {
-      positions: new Float32Array(positions),
-      normals: new Float32Array(normals),
-      indices: new Uint32Array(indices),
-    };
-  });
+  return {
+    positions: new Float32Array(positions),
+    normals: new Float32Array(normals),
+    indices: new Uint32Array(indices),
+  };
 }
 
 /**
- * Тело → текст STEP (ISO-10303-21, AP214, мм) через STEPControl_Writer.
+ * Призма → текст STEP (ISO-10303-21, AP214, мм) через STEPControl_Writer.
  *
  * Нюанс этой сборки OCCT: STEPControl_Writer.Write() возвращает RetVoid и не
  * пишет файл — рабочий путь WS().WriteFile_1(path) (проверено: Done + файл).
@@ -392,49 +471,62 @@ export function occtBuildStep(
   cutRings: Ring[][] | null,
   fillet: number
 ): string {
-  return occtBuildWith(rings, depth, cutRings, fillet, (O, T, shape) => {
-    const writer = T(new O.STEPControl_Writer_1());
-    const done = O.IFSelect_ReturnStatus.IFSelect_RetDone;
-    const mode = O.STEPControl_StepModelType.STEPControl_AsIs;
-    const st = writer.Transfer(shape, mode, null);
-    if (st !== done) throw new Error("STEP: не удалось передать тело в модель");
-    const wsHandle = T(writer.WS());
-    const ws = wsHandle.get ? wsHandle.get() : wsHandle;
-    // ВАЖНО: путь ≤10 символов — в этой сборке OCCT/std::string длинные
-    // аргументы приходят в C++ с повреждённым буфером (UAF), файл уходит
-    // в МУСОРНОЕ имя MEMFS. Короткие имена стабильны (пробы probe_len).
-    const file = "/m.step";
-    let wst: any = null;
-    // Write() сломан в этой сборке; WriteFile_1 рабочий, остальные — запасные пути.
-    for (const attempt of [
-      () => ws.WriteFile_1(file),
-      () => ws.WriteFile_2(file, null),
-      () => ws.SendAll(file, null),
-    ]) {
-      try {
-        wst = attempt();
-        if (wst === done) break;
-      } catch {
-        /* следующий путь */
-      }
-    }
-    if (wst !== done) throw new Error("STEP: не удалось записать файл");
-    if (!O.FS.analyzePath(file).exists) {
-      throw new Error("STEP: файл не записался (ошибка имени в OCCT)");
-    }
-    let text: string;
+  return occtBuildWith({ kind: "prism", rings, depth }, cutRings, fillet, occtWriteStep);
+}
+
+/** Тело вращения → текст STEP (ISO-10303-21, AP214, мм). */
+export function occtBuildRevolveStep(
+  rings: Ring[],
+  axis: "x" | "y",
+  angleDeg: number,
+  cutRings: Ring[][] | null,
+  fillet: number
+): string {
+  return occtBuildWith({ kind: "revolve", rings, axis, angleDeg }, cutRings, fillet, occtWriteStep);
+}
+
+function occtWriteStep(O: Occt, T: TrashFn, shape: any): string {
+  const writer = T(new O.STEPControl_Writer_1());
+  const done = O.IFSelect_ReturnStatus.IFSelect_RetDone;
+  const mode = O.STEPControl_StepModelType.STEPControl_AsIs;
+  const st = writer.Transfer(shape, mode, null);
+  if (st !== done) throw new Error("STEP: не удалось передать тело в модель");
+  const wsHandle = T(writer.WS());
+  const ws = wsHandle.get ? wsHandle.get() : wsHandle;
+  // ВАЖНО: путь ≤10 символов — в этой сборке OCCT/std::string длинные
+  // аргументы приходят в C++ с повреждённым буфером (UAF), файл уходит
+  // в МУСОРНОЕ имя MEMFS. Короткие имена стабильны (пробы probe_len).
+  const file = "/m.step";
+  let wst: any = null;
+  // Write() сломан в этой сборке; WriteFile_1 рабочий, остальные — запасные пути.
+  for (const attempt of [
+    () => ws.WriteFile_1(file),
+    () => ws.WriteFile_2(file, null),
+    () => ws.SendAll(file, null),
+  ]) {
     try {
-      text = O.FS.readFile(file, { encoding: "utf8" });
-    } finally {
-      try {
-        O.FS.unlink(file);
-      } catch {
-        /* файла может не быть — не важно */
-      }
+      wst = attempt();
+      if (wst === done) break;
+    } catch {
+      /* следующий путь */
     }
-    if (typeof text !== "string" || !text.startsWith("ISO-10303-21")) {
-      throw new Error("STEP: записан пустой или неверный файл");
+  }
+  if (wst !== done) throw new Error("STEP: не удалось записать файл");
+  if (!O.FS.analyzePath(file).exists) {
+    throw new Error("STEP: файл не записался (ошибка имени в OCCT)");
+  }
+  let text: string;
+  try {
+    text = O.FS.readFile(file, { encoding: "utf8" });
+  } finally {
+    try {
+      O.FS.unlink(file);
+    } catch {
+      /* файла может не быть — не важно */
     }
-    return text;
-  });
+  }
+  if (typeof text !== "string" || !text.startsWith("ISO-10303-21")) {
+    throw new Error("STEP: записан пустой или неверный файл");
+  }
+  return text;
 }

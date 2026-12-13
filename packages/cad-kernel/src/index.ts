@@ -22,7 +22,15 @@ const union: typeof pcModule.union = (
   pcModule as unknown as { default?: typeof pcModule }
 ).default?.union ?? pcModule.union;
 
-import { initOcct, occtReady, occtBuildSolid, occtBuildStep, occtModule } from "./occt.js";
+import {
+  initOcct,
+  occtReady,
+  occtBuildSolid,
+  occtBuildStep,
+  occtBuildRevolveSolid,
+  occtBuildRevolveStep,
+  occtModule,
+} from "./occt.js";
 export { initOcct, occtReady, occtModule };
 
 export interface KernelStatus {
@@ -76,6 +84,13 @@ export interface RevolveOptions {
   axis: "x" | "y";
   /** Угол поворота, градусы (0 < angleDeg ≤ 360). */
   angleDeg: number;
+  /** Радиус скругления всех рёбер, мм (OCCT). 0/undefined — без скругления. */
+  fillet?: number;
+}
+
+export interface ExportStepOptions extends ExtrudeOptions {
+  /** Режим вращения: тело строится вращением профиля, а не призмой. */
+  revolve?: { axis: "x" | "y"; angleDeg: number };
 }
 
 export interface CadKernel {
@@ -101,7 +116,11 @@ export interface CadKernel {
    * Полное (360°) — замкнутое без крышек; частичное (angleDeg < 360) — с крышками.
    * Объём близок к формуле Паппуса (погрешность — хордовая ошибка сегментации).
    */
-  revolveProfile(loops: ProfileLoop[], options: RevolveOptions): ExtrudeResult;
+  revolveProfile(
+    loops: ProfileLoop[],
+    options: RevolveOptions,
+    cutLoops?: ProfileLoop[]
+  ): ExtrudeResult;
   measure(mesh: MeshData): MeshMeasure;
   /** Экспорт в ASCII STL. */
   exportSTL(mesh: MeshData, name?: string): string;
@@ -113,7 +132,7 @@ export interface CadKernel {
     base: ProfileLoop[],
     cuts: ProfileLoop[],
     depth: number,
-    options?: ExtrudeOptions
+    options?: ExportStepOptions
   ): string;
 }
 
@@ -468,12 +487,11 @@ export function createLocalKernel(): CadKernel {
       baseLoops: ProfileLoop[],
       cutLoops: ProfileLoop[],
       depth: number,
-      options?: ExtrudeOptions
+      options?: ExportStepOptions
     ): string {
       if (!occtReady()) {
         throw new Error("STEP-экспорт требует OCCT-движок — OCCT не загружен");
       }
-      assertDepth(depth);
       const warnings: string[] = [];
       const prepared = prepareLoops(baseLoops, warnings);
       if (prepared.length === 0) {
@@ -484,16 +502,45 @@ export function createLocalKernel(): CadKernel {
         throw new Error("Радиус скругления: от 0.1 до 10000 мм");
       }
       const region = preparedToRegion(prepared);
+      const rawRings = [region.exterior, ...region.holes];
       const tools = buildCutTools(cutLoops);
-      return occtBuildStep(
-        [region.exterior, ...region.holes],
-        depth,
-        tools.length > 0 ? tools : null,
-        fillet
-      );
+      const rv = options?.revolve;
+      if (rv) {
+        if (!Number.isFinite(rv.angleDeg) || rv.angleDeg <= 0 || rv.angleDeg > 360) {
+          throw new Error("Угол вращения: от 0.1° до 360°");
+        }
+        let maxR = 0;
+        for (const ring of rawRings) {
+          for (const [x, y] of ring) {
+            const r = rv.axis === "y" ? x : y;
+            if (r < -1e-9) {
+              throw new Error(
+                rv.axis === "y"
+                  ? "Профиль пересекает ось вращения Y (x < 0) — разместите контур по одну сторону от оси"
+                  : "Профиль пересекает ось вращения X (y < 0) — разместите контур по одну сторону от оси"
+              );
+            }
+            if (r > maxR) maxR = r;
+          }
+        }
+        if (maxR < 1e-9) throw new Error("Профиль вырожден: нулевой радиус вращения");
+        return occtBuildRevolveStep(
+          rawRings,
+          rv.axis,
+          rv.angleDeg,
+          tools.length > 0 ? tools : null,
+          fillet
+        );
+      }
+      assertDepth(depth);
+      return occtBuildStep(rawRings, depth, tools.length > 0 ? tools : null, fillet);
     },
 
-    revolveProfile(loops: ProfileLoop[], options: RevolveOptions): ExtrudeResult {
+    revolveProfile(
+      loops: ProfileLoop[],
+      options: RevolveOptions,
+      cutLoops: ProfileLoop[] = []
+    ): ExtrudeResult {
       const warnings: string[] = [];
       const angle = options.angleDeg;
       if (!Number.isFinite(angle) || angle <= 0 || angle > 360) {
@@ -532,6 +579,31 @@ export function createLocalKernel(): CadKernel {
       });
       if (maxR < 1e-9) {
         throw new Error("Профиль вырожден: нулевой радиус вращения");
+      }
+
+      // Скругление и/или вырез → OCCT-путь (вращение + boolean + fillet);
+      // fillet=0 без вырезов — прежний эталонный JS-путь без регрессий.
+      const fillet = Number(options.fillet ?? 0);
+      if (fillet !== 0 && (!Number.isFinite(fillet) || fillet <= 0 || fillet > 1e4)) {
+        throw new Error("Радиус скругления: от 0.1 до 10000 мм");
+      }
+      const tools = buildCutTools(cutLoops);
+      if (fillet > 0 || tools.length > 0) {
+        if (!occtReady()) {
+          throw new Error(
+            fillet > 0
+              ? "Скругление требует OCCT-движок — OCCT не загружен"
+              : "Вырез для вращения требует OCCT-движок — OCCT не загружен"
+          );
+        }
+        const mesh = occtBuildRevolveSolid(
+          rings,
+          axis,
+          angle,
+          tools.length > 0 ? tools : null,
+          fillet
+        );
+        return { mesh, outlineCount: 1, holeCount: region.holes.length, warnings };
       }
 
       const full = Math.abs(angle - 360) < 1e-9;

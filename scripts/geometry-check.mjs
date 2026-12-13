@@ -580,6 +580,70 @@ if (occtReady()) {
     stepErr !== null && /контур/i.test(stepErr),
     String(stepErr)
   );
+
+  // Вращение + вырез + скругление (OCCT-путь вне planar)
+  const shell10 = [{ kind: "polygon", points: [[20, 0], [30, 0], [30, 10], [20, 10]] }];
+  const halfCut10 = [{ kind: "polygon", points: [[0, -5], [40, -5], [40, 15], [0, 15]] }];
+  const fullCut10 = [{ kind: "polygon", points: [[-40, -5], [40, -5], [40, 15], [-40, 15]] }];
+  const vRevPlain = kernel.measure(
+    kernel.revolveProfile(shell10, { axis: "y", angleDeg: 360 }).mesh
+  ).volume;
+  const vRevFil = kernel.measure(
+    kernel.revolveProfile(shell10, { axis: "y", angleDeg: 360, fillet: 1 }).mesh
+  ).volume;
+  check(
+    "OCCT: вращение + фаска r1: объём в диапазоне (эталон Паппуса15707.96)",
+    vRevFil > 15400 && vRevFil < 15650 && vRevFil < vRevPlain,
+    `plain=${vRevPlain.toFixed(2)} fillet=${vRevFil.toFixed(2)}`
+  );
+  const vRevCut = kernel.measure(
+    kernel.revolveProfile(shell10, { axis: "y", angleDeg: 360 }, halfCut10).mesh
+  ).volume;
+  check(
+    "OCCT: вырез на теле вращения: ровно половина оболочки (7853.98)",
+    vRevCut > 7750 && vRevCut < 7900,
+    vRevCut.toFixed(2)
+  );
+  const vRevCutFil = kernel.measure(
+    kernel.revolveProfile(shell10, { axis: "y", angleDeg: 360, fillet: 1 }, halfCut10).mesh
+  ).volume;
+  check(
+    "OCCT: вырез + фаска на вращении: объём меньше выреза без фаски",
+    vRevCutFil < vRevCut - 30,
+    `cut=${vRevCut.toFixed(2)} cut+fillet=${vRevCutFil.toFixed(2)}`
+  );
+  let revEmptyErr = null;
+  try {
+    kernel.revolveProfile(shell10, { axis: "y", angleDeg: 360 }, fullCut10);
+  } catch (e) {
+    revEmptyErr = e instanceof Error ? e.message : String(e);
+  }
+  check(
+    "OCCT: вырез удаляет тело вращения → понятная ошибка",
+    revEmptyErr !== null && /удалил тело/i.test(revEmptyErr),
+    String(revEmptyErr)
+  );
+  const stepRev = kernel.exportStep(shell10, [], 12, {
+    revolve: { axis: "y", angleDeg: 360 },
+  });
+  check(
+    "STEP: вращение — валидный ISO-10303-21",
+    stepRev.startsWith("ISO-10303-21") &&
+      stepRev.includes("MANIFOLD_SOLID_BREP") &&
+      stepRev.length > 2000,
+    `len=${stepRev.length}`
+  );
+  const stepRevPart = kernel.exportStep(shell10, halfCut10, 12, {
+    fillet: 1,
+    revolve: { axis: "y", angleDeg: 180 },
+  });
+  check(
+    "STEP: вращение 180° + вырез + фаска — файл больше базового",
+    stepRevPart.startsWith("ISO-10303-21") &&
+      stepRevPart.includes("MANIFOLD_SOLID_BREP") &&
+      stepRevPart.length > stepRev.length,
+    `base=${stepRev.length} part+cut+fillet=${stepRevPart.length}`
+  );
 }
 
 console.log("");

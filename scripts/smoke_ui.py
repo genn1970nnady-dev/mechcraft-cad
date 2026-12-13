@@ -393,6 +393,55 @@ with sync_playwright() as p:
     else:
         check("STEP-файл прочитан", False, "файл недоступен")
 
+    # Вращение + активный вырез: статус (вырез применяется) и поле скругления
+    page.click("#opRevolve")
+    page.wait_for_timeout(2500)
+    st_rv = page.text_content("#status") or ""
+    check(
+        "вращение с активным вырезом: статус (вырез применяется)",
+        "вращение" in st_rv and "вырезов: 1" in st_rv,
+        st_rv[:160],
+    )
+    check("вращение: поле скругления видно", page.is_visible("#filletField"))
+    v_rv0 = volume_of(page.text_content("#readout") or "")
+    check("вращение: объём есть", v_rv0 is not None and v_rv0 > 0, str(v_rv0))
+
+    # Скругление и STEP — на детерминированном демо: геометрия выреза после
+    # секций 6/7б невоспроизводима (r0.5/r1 на ней локально отказывают OCCT),
+    # а демо-профиль (прямоугольник с отверстием) стабилен (см. geometry-check).
+    page.reload(wait_until="networkidle")
+    page.wait_for_timeout(1500)
+    page.wait_for_function("document.body.dataset.occt === 'on'")
+    st_demo = page.text_content("#status") or ""
+    check("после перезагрузки: демо восстановлено", "Демо-деталь" in st_demo, st_demo[:160])
+    page.click("#opRevolve")
+    page.wait_for_timeout(1500)
+    v_plain = volume_of(page.text_content("#readout") or "")
+    check("вращение демо: объём есть", v_plain is not None and v_plain > 0, str(v_plain))
+    page.fill("#fillet", "1")
+    page.wait_for_timeout(3500)
+    st_rvf = page.text_content("#status") or ""
+    v_fil = volume_of(page.text_content("#readout") or "")
+    check(
+        "вращение + скругление r1: статус и объём уменьшился",
+        "скругление r1" in st_rvf and v_fil is not None and v_plain is not None and v_fil < v_plain,
+        f"{st_rvf[:140]} | {v_plain} -> {v_fil}",
+    )
+    with page.expect_download(timeout=120000) as dl2_info:
+        page.click("#exportStep")
+    dl2 = dl2_info.value
+    step2_path = dl2.path()
+    if step2_path:
+        head2 = open(step2_path, "rb").read(16)
+        check("STEP вращения: ISO-10303-21", head2.startswith(b"ISO-10303-21"), repr(head2[:16]))
+    else:
+        check("STEP вращения: файл прочитан", False, "файл недоступен")
+    # возврат в выдавливание для дальнейших проверок
+    page.fill("#fillet", "0")
+    page.wait_for_timeout(800)
+    page.click("#opPrism")
+    page.wait_for_timeout(800)
+
     # Импорт DXF: новый проект → прямоугольник40×30 + окружность r5 → объём ≈13459
     page.click("#new")
     page.wait_for_timeout(400)

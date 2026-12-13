@@ -552,16 +552,6 @@ function revolveParam(): { axis: "x" | "y"; angleDeg: number } {
   return { axis, angleDeg };
 }
 
-function hasActiveCut(): boolean {
-  const cut = graph.nodes.find(n => n.kind === "cut");
-  if (!cut || cut.suppressed || !sketchCut) return false;
-  return (
-    sketchCut.points.length > 0 ||
-    sketchCut.lines.length > 0 ||
-    sketchCut.circles.length > 0
-  );
-}
-
 function syncOpControls(): void {
   const op = currentOp();
   depthField.hidden = op !== "prism";
@@ -569,16 +559,13 @@ function syncOpControls(): void {
   opPrism.classList.toggle("active", op === "prism");
   opRevolve.classList.toggle("active", op === "revolve");
   const inModel = mode === "model";
-  const cutBlocks = hasActiveCut();
   opPrism.disabled = !inModel || op === "prism";
-  opRevolve.disabled = !inModel || op === "revolve" || cutBlocks;
-  opRevolve.title = cutBlocks
-    ? "Отключите вырез: вращение пока не сочетается со сквозным вырезом"
-    : "Вращение профиля вокруг оси эскиза";
+  opRevolve.disabled = !inModel || op === "revolve";
+  opRevolve.title = "Вращение профиля вокруг оси эскиза";
   const rv = revolveParam();
   revolveAxis.value = rv.axis;
   revolveAngle.value = String(rv.angleDeg);
-  filletField.hidden = op !== "prism" || !occtReady();
+  filletField.hidden = (op !== "prism" && op !== "revolve") || !occtReady();
   if (document.activeElement !== filletInput) {
     filletInput.value = String(filletParam());
   }
@@ -1413,10 +1400,10 @@ function rebuildCore(): void {
       cutNode && !cutNode.suppressed && sketchCut ? extractProfileLoops(sketchCut).loops : [];
     const op = currentOp();
     const rv = revolveParam();
-    const cutsUsable = op !== "revolve" && cutLoops.length > 0;
+    const cutsUsable = cutLoops.length > 0;
     let result;
     if (op === "revolve") {
-      result = kernel.revolveProfile(loops, rv);
+      result = kernel.revolveProfile(loops, { ...rv, fillet: filletParam() }, cutLoops);
     } else if (cutsUsable) {
       result = kernel.extrudeProfileWithCuts(loops, cutLoops, depth, { fillet: filletParam() });
     } else {
@@ -1427,22 +1414,16 @@ function rebuildCore(): void {
     const dofText =
       solveResult.dof === 0 ? "эскиз полностью определён" : `свобод: ${solveResult.dof}`;
     const warn = [...issues, ...result.warnings];
-    if (op === "revolve" && cutLoops.length > 0) {
-      warn.push("вырез пропущен: для вращения сквозной вырез недоступен");
-    }
-    const cutNote =
-      op === "revolve"
-        ? ""
-        : cutsUsable
-          ? ` · вырезов: ${cutLoops.length}`
-          : cutNode?.suppressed
-            ? " · вырез отключён"
-            : "";
+    const cutNote = cutsUsable
+      ? ` · вырезов: ${cutLoops.length}`
+      : cutNode?.suppressed
+        ? " · вырез отключён"
+        : "";
     const filletNow = filletParam();
-    const filletNote = filletNow > 0 && op === "prism" ? ` · скругление r${filletNow}` : "";
+    const filletNote = filletNow > 0 ? ` · скругление r${filletNow}` : "";
     const opText =
       op === "revolve"
-        ? `вращение ${rv.angleDeg}°, ось ${rv.axis}`
+        ? `вращение ${rv.angleDeg}°, ось ${rv.axis}${cutNote}${filletNote}`
         : `${depth} мм${cutNote}${filletNote}`;
     setStatus(
       `Тело пересобрано: ${opText} · ${dofText}${warn.length ? ` · ⚠ ${warn.join("; ")}` : ""}`,
@@ -1829,7 +1810,7 @@ opPrism.addEventListener("click", () => {
 
 opRevolve.addEventListener("click", () => {
   const node = graph.nodes.find(n => n.kind === "extrude" || n.kind === "body");
-  if (!node || currentOp() === "revolve" || hasActiveCut()) return;
+  if (!node || currentOp() === "revolve") return;
   graph = updateParameters(graph, node.id, { operation: "revolve" });
   rebuild();
 });
@@ -2013,13 +1994,6 @@ el<HTMLButtonElement>("#stl").addEventListener("click", () => {
 
 el<HTMLButtonElement>("#exportStep").addEventListener("click", () => {
   try {
-    if (currentOp() === "revolve") {
-      setStatus(
-        "STEP-экспорт для вращения пока не поддержан — переключитесь на выдавливание.",
-        "error"
-      );
-      return;
-    }
     const { loops } = extractProfileLoops(sketchBase);
     if (loops.length === 0) {
       setStatus("Нет контура для STEP-экспорта.", "error");
@@ -2028,7 +2002,10 @@ el<HTMLButtonElement>("#exportStep").addEventListener("click", () => {
     const cutNode = graph.nodes.find(n => n.kind === "cut");
     const cutLoops =
       cutNode && !cutNode.suppressed && sketchCut ? extractProfileLoops(sketchCut).loops : [];
-    const step = kernel.exportStep(loops, cutLoops, extrudeDepth(), { fillet: filletParam() });
+    const step = kernel.exportStep(loops, cutLoops, extrudeDepth(), {
+      fillet: filletParam(),
+      ...(currentOp() === "revolve" ? { revolve: revolveParam() } : {}),
+    });
     download(new Blob([step], { type: "application/step" }), "mechcraft-part.step");
     const kb = Math.max(1, Math.round(step.length / 1024));
     setStatus(`STEP экспортирован: ${kb} КБ.`, "ok");
