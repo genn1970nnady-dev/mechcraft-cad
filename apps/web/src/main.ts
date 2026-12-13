@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import "./style.css";
-import { createLocalKernel, type CadKernel, type MeshData } from "@mechcraft/cad-kernel";
+import { createLocalKernel, initOcct, occtReady, occtModule, type CadKernel, type MeshData } from "@mechcraft/cad-kernel";
 import {
   addFeature,
   createFeatureGraph,
@@ -104,6 +104,7 @@ app.innerHTML = `
         <h2>Операция</h2>
         <div class="rowfield" id="depthField">Глубина, мм <input id="depth" type="number" min="0.1" step="0.5" value="12"></div>
         <div class="rowfield" id="revolveField" hidden>Ось <select id="revolveAxis" aria-label="Ось вращения"><option value="y">Y</option><option value="x">X</option></select> Угол, ° <input id="revolveAngle" type="number" min="1" max="360" step="5" value="360"></div>
+        <div class="rowfield" id="filletField" hidden title="Скругление всех рёбер (OCCT)">Скругление, мм <input id="fillet" type="number" min="0" step="0.5" value="0"></div>
         <h2>Материал</h2>
         <div class="rowfield">Материал <select id="material" aria-label="Материал"></select></div>
         <h2>Ограничения</h2>
@@ -128,6 +129,8 @@ const depthField = el<HTMLDivElement>("#depthField");
 const revolveField = el<HTMLDivElement>("#revolveField");
 const revolveAxis = el<HTMLSelectElement>("#revolveAxis");
 const revolveAngle = el<HTMLInputElement>("#revolveAngle");
+const filletField = el<HTMLDivElement>("#filletField");
+const filletInput = el<HTMLInputElement>("#fillet");
 const opPrism = el<HTMLButtonElement>("#opPrism");
 const opRevolve = el<HTMLButtonElement>("#opRevolve");
 const fileInput = el<HTMLInputElement>("#fileInput");
@@ -311,6 +314,12 @@ function extrudeDepth(): number {
   const node = graph.nodes.find(n => n.kind === "extrude" || n.kind === "body");
   const value = Number(node?.parameters.depth);
   return Number.isFinite(value) && value > 0 ? value : 12;
+}
+
+function filletParam(): number {
+  const node = graph.nodes.find(n => n.kind === "extrude" || n.kind === "body");
+  const raw = Number(node?.parameters.fillet ?? 0);
+  return Number.isFinite(raw) && raw > 0 ? raw : 0;
 }
 
 function syncDepthInput(): void {
@@ -564,6 +573,10 @@ function syncOpControls(): void {
   const rv = revolveParam();
   revolveAxis.value = rv.axis;
   revolveAngle.value = String(rv.angleDeg);
+  filletField.hidden = op !== "prism" || !occtReady();
+  if (document.activeElement !== filletInput) {
+    filletInput.value = String(filletParam());
+  }
 }
 
 function updateActionButtons(): void {
@@ -1400,9 +1413,9 @@ function rebuildCore(): void {
     if (op === "revolve") {
       result = kernel.revolveProfile(loops, rv);
     } else if (cutsUsable) {
-      result = kernel.extrudeProfileWithCuts(loops, cutLoops, depth);
+      result = kernel.extrudeProfileWithCuts(loops, cutLoops, depth, { fillet: filletParam() });
     } else {
-      result = kernel.extrudeProfile(loops, depth);
+      result = kernel.extrudeProfile(loops, depth, { fillet: filletParam() });
     }
     applyMesh(result.mesh);
     syncVisibility();
@@ -1420,10 +1433,12 @@ function rebuildCore(): void {
           : cutNode?.suppressed
             ? " · вырез отключён"
             : "";
+    const filletNow = filletParam();
+    const filletNote = filletNow > 0 && op === "prism" ? ` · скругление r${filletNow}` : "";
     const opText =
       op === "revolve"
         ? `вращение ${rv.angleDeg}°, ось ${rv.axis}`
-        : `${depth} мм${cutNote}`;
+        : `${depth} мм${cutNote}${filletNote}`;
     setStatus(
       `Тело пересобрано: ${opText} · ${dofText}${warn.length ? ` · ⚠ ${warn.join("; ")}` : ""}`,
       "ok"
@@ -1832,6 +1847,16 @@ revolveAngle.addEventListener("input", () => {
   rebuild();
 });
 
+filletInput.addEventListener("input", () => {
+  const node = graph.nodes.find(n => n.kind === "extrude" || n.kind === "body");
+  if (!node) return;
+  const value = Number(filletInput.value);
+  graph = updateParameters(graph, node.id, {
+    fillet: Number.isFinite(value) && value > 0 ? value : 0,
+  });
+  rebuild();
+});
+
 // --- Экспорт эскиза в DXF (R12, геометрия в мм) ---
 
 function exportDxf(): void {
@@ -1968,6 +1993,9 @@ materialSelect.addEventListener("change", () => {
   rebuild();
 });
 
+await initOcct();
+document.body.dataset.occt = occtReady() ? "on" : "off";
+(window as unknown as Record<string, unknown>).__occtModule = occtModule;
 seedDemo();
 syncDepthInput();
 hintEl.textContent = HINT_MODEL;

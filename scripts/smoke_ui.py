@@ -56,6 +56,29 @@ with sync_playwright() as p:
     check("объём демо-детали", "27445" in readout.replace(" ", ""), readout)
     check("dof = 0", "полностью определён" in readout, readout)
 
+    # OCCT-скругление на свежем демо: r2 влезает в геометрию
+    ro_b = volume_of(readout)
+    page.fill("#fillet", "2")
+    page.wait_for_timeout(2500)
+    st_e = page.text_content("#status") or ""
+    ro_e = volume_of(page.text_content("#readout") or "")
+    check(
+        "скругление r2 на демо: статус и объём уменьшился",
+        "скругление r2" in st_e
+        and ro_b is not None
+        and ro_e is not None
+        and ro_e < ro_b,
+        f"{st_e[:140]} | {ro_b} -> {ro_e}",
+    )
+    page.fill("#fillet", "0")
+    page.wait_for_timeout(1500)
+    ro_e2 = volume_of(page.text_content("#readout") or "")
+    check(
+        "скругление сброшено: объём демо восстановлен",
+        ro_e2 is not None and abs(ro_e2 - 27445) < 1.0,
+        str(ro_e2),
+    )
+
     # 2. Смена размера D1 60 → 80 перестраивает тело (главный сценарий)
     d1 = page.locator("input[data-did]").first
     d1.fill("80")
@@ -312,6 +335,44 @@ with sync_playwright() as p:
         v_ex is not None and v1 is not None and abs(v_ex - v1) < 1.0,
         f"{v_ex} vs {v1}",
     )
+
+    # OCCT-скругление: инициализация движка и сценарии радиуса
+    check(
+        "OCCT: движок инициализирован в браузере",
+        page.evaluate("document.body.dataset.occt") == "on",
+        str(page.evaluate("document.body.dataset.occt")),
+    )
+    ro_f0 = volume_of(page.text_content("#readout") or "")
+    page.fill("#fillet", "0.5")
+    page.wait_for_timeout(2500)
+    st_f = page.text_content("#status") or ""
+    ro_f1 = volume_of(page.text_content("#readout") or "")
+    check(
+        "скругление r0.5 на вырезанном теле: статус и объём уменьшился",
+        "скругление r0.5" in st_f
+        and ro_f0 is not None
+        and ro_f1 is not None
+        and ro_f1 < ro_f0,
+        f"{st_f[:140]} | {ro_f0} -> {ro_f1}",
+    )
+    page.fill("#fillet", "0")
+    page.wait_for_timeout(1500)
+    ro_f2 = volume_of(page.text_content("#readout") or "")
+    check(
+        "скругление выключено: объём восстановился",
+        ro_f2 is not None and ro_f0 is not None and abs(ro_f2 - ro_f0) < 1.0,
+        f"{ro_f2} vs {ro_f0}",
+    )
+    page.fill("#fillet", "50")
+    page.wait_for_timeout(2000)
+    st_r50 = (page.text_content("#status") or "").lower()
+    check(
+        "скругление r=50: понятная ошибка",
+        "слишком велик" in st_r50,
+        st_r50[:160],
+    )
+    page.fill("#fillet", "0")
+    page.wait_for_timeout(1200)
 
     # Политика «без облака»: приложение не ходит никуда, кроме локального сервера
     check(

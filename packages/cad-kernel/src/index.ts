@@ -18,6 +18,12 @@ import * as pcModule from "polygon-clipping";
 const difference: typeof pcModule.difference = (
   pcModule as unknown as { default?: typeof pcModule }
 ).default?.difference ?? pcModule.difference;
+const union: typeof pcModule.union = (
+  pcModule as unknown as { default?: typeof pcModule }
+).default?.union ?? pcModule.union;
+
+import { initOcct, occtReady, occtBuildSolid, occtModule } from "./occt.js";
+export { initOcct, occtReady, occtModule };
 
 export interface KernelStatus {
   available: boolean;
@@ -58,6 +64,12 @@ export interface MeshMeasure {
   bbox: BBox;
 }
 
+/** Опции построения тела. */
+export interface ExtrudeOptions {
+  /** Радиус скругления всех рёбер, мм. 0/undefined — без скругления. */
+  fillet?: number;
+}
+
 /** Параметры вращения профиля (революция). */
 export interface RevolveOptions {
   /** Ось вращения в плоскости эскиза. Профиль должен лежать по одну сторону. */
@@ -72,13 +84,18 @@ export interface CadKernel {
    * Выдавливает профиль по оси Z: самая большая петля — внешний контур,
    * петли внутри него — отверстия. Петли вне контура игнорируются с предупреждением.
    */
-  extrudeProfile(loops: ProfileLoop[], depth: number): ExtrudeResult;
+  extrudeProfile(loops: ProfileLoop[], depth: number, options?: ExtrudeOptions): ExtrudeResult;
   /**
    * Сквозной вырез (planar boolean): базовый профиль минус контуры выреза.
    * Каждый контур выреза вырезается насквозь (0..depth). Точная операция
    * для призматических тел (2.5D). Позже заменится B-rep-ядром (OCCT).
    */
-  extrudeProfileWithCuts(base: ProfileLoop[], cuts: ProfileLoop[], depth: number): ExtrudeResult;
+  extrudeProfileWithCuts(
+    base: ProfileLoop[],
+    cuts: ProfileLoop[],
+    depth: number,
+    options?: ExtrudeOptions
+  ): ExtrudeResult;
   /**
    * Вращение профиля вокруг оси X или Y плоскости эскиза: тело вращения.
    * Полное (360°) — замкнутое без крышек; частичное (angleDeg < 360) — с крышками.
@@ -347,27 +364,73 @@ export function createLocalKernel(): CadKernel {
     status(): KernelStatus {
       return {
         available: true,
-        engine: "local-js-prism-v1",
-        message: "Локальное ядро активно: профиль → призма (OCCT не подключён)"
+        engine: occtReady() ? "occt-wasm-v1 + local-js-prism-v1" : "local-js-prism-v1",
+        message: occtReady()
+          ? "Локальное ядро активно: OCCT подключён (скругления,3D-операции)"
+          : "Локальное ядро активно: профиль → призма (OCCT не подключён)"
       };
     },
 
-    extrudeProfile(loops: ProfileLoop[], depth: number): ExtrudeResult {
+    extrudeProfile(loops: ProfileLoop[], depth: number, options?: ExtrudeOptions): ExtrudeResult {
       const warnings: string[] = [];
       assertDepth(depth);
       const prepared = prepareLoops(loops, warnings);
       if (prepared.length === 0) {
         throw new Error("Нет замкнутого контура для выдавливания");
       }
+      const fillet = Number(options?.fillet ?? 0);
+      if (fillet !== 0) {
+        if (!Number.isFinite(fillet) || fillet <= 0 || fillet > 1e4) {
+          throw new Error("Радиус скругления: от 0.1 до 10000 мм");
+        }
+        if (!occtReady()) {
+          throw new Error("Скругление требует OCCT-движок — OCCT не загружен");
+        }
+        const region = preparedToRegion(prepared);
+        const mesh = occtBuildSolid([region.exterior, ...region.holes], depth, null, fillet);
+        return { mesh, outlineCount: 1, holeCount: region.holes.length, warnings };
+      }
       return buildPrism([preparedToRegion(prepared)], depth, warnings);
     },
 
-    extrudeProfileWithCuts(baseLoops: ProfileLoop[], cutLoops: ProfileLoop[], depth: number): ExtrudeResult {
+    extrudeProfileWithCuts(
+      baseLoops: ProfileLoop[],
+      cutLoops: ProfileLoop[],
+      depth: number,
+      options?: ExtrudeOptions
+    ): ExtrudeResult {
       const warnings: string[] = [];
       assertDepth(depth);
       const prepared = prepareLoops(baseLoops, warnings);
       if (prepared.length === 0) {
         throw new Error("Нет замкнутого контура для выдавливания");
+      }
+      const fillet = Number(options?.fillet ?? 0);
+      if (fillet !== 0) {
+        if (!Number.isFinite(fillet) || fillet <= 0 || fillet > 1e4) {
+          throw new Error("Радиус скругления: от 0.1 до 10000 мм");
+        }
+        if (!occtReady()) {
+          throw new Error("Скругление требует OCCT-движок — OCCT не загружен");
+        }
+        const region = preparedToRegion(prepared);
+        // Инструменты выреза: объединение контуров, каждый полигон — свой инструмент.
+        let toolGeom: MultiPolygon = [];
+        for (const cut of cutLoops) {
+          const poly = loopToPolygon(cut);
+          if (!poly) continue;
+          toolGeom = toolGeom.length === 0 ? [poly] : union(toolGeom, [poly]);
+        }
+        const tools = toolGeom.map(poly =>
+          poly.map(ring => ring.map(p => [p[0], p[1]] as [number, number]))
+        );
+        const mesh = occtBuildSolid(
+          [region.exterior, ...region.holes],
+          depth,
+          tools.length > 0 ? tools : null,
+          fillet
+        );
+        return { mesh, outlineCount: 1, holeCount: region.holes.length, warnings };
       }
       let geom: MultiPolygon = [preparedToPolygon(prepared)];
       let cutCount = 0;

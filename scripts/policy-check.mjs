@@ -81,7 +81,9 @@ notes.push(`исходников проверено: ${files.length}`);
 
 const FREE_LICENSES = [
   "MIT", "Apache-2.0", "ISC", "BSD-2-Clause", "BSD-3-Clause",
-  "0BSD", "Unlicense", "CC0-1.0", "MPL-2.0", "Zlib", "BlueOak-1.0.0"
+  "0BSD", "Unlicense", "CC0-1.0", "MPL-2.0", "Zlib", "BlueOak-1.0.0",
+  // OCCT (opencascade.js): свободная, только локально, wasm поставляется с проектом.
+  "LGPL-2.1"
 ];
 
 const appPkg = JSON.parse(readFileSync(join(root, "apps/web/package.json"), "utf8"));

@@ -1,0 +1,366 @@
+/// <reference path="./opencascade.d.ts" />
+/**
+ * OCCT/WASM-движок (opencascade.js, LGPL-2.1) — скругления и 3D-операции.
+ *
+ * Инициализация асинхронная (initOcct), дальше вызовы синхронные:
+ * wasm-вызовы блокирующие. В Node (geometry-check) пакет грузится из dist/
+ * с wasmBinary; в браузере — через index.js (URL ассета от Vite).
+ *
+ * Все объекты embind проходят через коллектор trash и удаляются после сборки —
+ * иначе wasm-куча растёт при каждой пересборке.
+ */
+import type { MeshData } from "./index";
+
+type Occt = Record<string, any>;
+
+let oc: Occt | null = null;
+let initPromise: Promise<boolean> | null = null;
+
+export function occtReady(): boolean {
+  return oc !== null;
+}
+
+/** Доступ к загруженному модулю embind (интроспекция, отладка). */
+export function occtModule(): Occt | null {
+  return oc;
+}
+
+/** Ленивая идемпотентная инициализация OCCT. false = движок недоступен. */
+export function initOcct(): Promise<boolean> {
+  if (initPromise) return initPromise;
+  initPromise = (async () => {
+    try {
+      const g = globalThis as Record<string, any>;
+      const isNode =
+        typeof g.process?.versions?.node === "string" && typeof g.window === "undefined";
+      if (isNode) {
+        const fsSpec = "node:fs";
+        const pathSpec = "node:path";
+        const urlSpec = "node:url";
+        const fs = (await import(/* @vite-ignore */ fsSpec)) as any;
+        const path = (await import(/* @vite-ignore */ pathSpec)) as any;
+        const { pathToFileURL } = (await import(/* @vite-ignore */ urlSpec)) as any;
+        g.__occtNodeFs = fs;
+        g.__occtNodePath = path;
+        const root: string = g.process.cwd();
+        const glue = path.resolve(root, "node_modules/opencascade.js/dist/opencascade.wasm.js");
+        const wasm = path.resolve(root, "node_modules/opencascade.js/dist/opencascade.wasm.wasm");
+        const mod = (await import(/* @vite-ignore */ pathToFileURL(glue).href)) as {
+          default: (o: unknown) => Promise<Occt>;
+        };
+        oc = await mod.default({ wasmBinary: fs.readFileSync(wasm) });
+      } else {
+        const { initOpenCascade } = await import("opencascade.js");
+        oc = (await initOpenCascade()) as Occt;
+      }
+      return true;
+    } catch (err) {
+      (globalThis as Record<string, any>).console?.warn?.("[occt] инициализация не удалась:", err);
+      oc = null;
+      initPromise = null;
+      return false;
+    }
+  })();
+  return initPromise;
+}
+
+type Ring = Array<[number, number]>;
+
+function signedArea(ring: Ring): number {
+  let sum = 0;
+  for (let i = 0; i < ring.length; i++) {
+    const [x1, y1] = ring[i];
+    const [x2, y2] = ring[(i + 1) % ring.length];
+    sum += x1 * y2 - x2 * y1;
+  }
+  return sum / 2;
+}
+
+/**
+ * Собирает тело: призма из колец (внешний + отверстия) [−] инструменты выреза
+ * [+] скругление всех рёбер. Кольца CCW; отверстия добавляются развёрнутыми.
+ */
+export function occtBuildSolid(
+  rings: Ring[],
+  depth: number,
+  cutRings: Ring[][] | null,
+  fillet: number
+): MeshData {
+  const O = oc;
+  if (!O) throw new Error("OCCT-движок не загружен");
+  if (!(depth > 0)) throw new Error("Глубина должна быть больше нуля");
+  const trash: Array<{ delete?: () => void }> = [];
+  const T = <T extends { delete?: () => void }>(obj: T): T => {
+    if (obj) trash.push(obj);
+    return obj;
+  };
+  const ccw = (ring: Ring): Ring => (signedArea(ring) >= 0 ? ring : ([...ring].reverse() as Ring));
+  const pnt = (x: number, y: number, z: number): any => T(new O.gp_Pnt_3(x, y, z));
+  // Индексы перегрузок gp_Vec различаются между Node- и браузерной сборкой glue.
+  const mkVec = (x: number, y: number, z: number): any => {
+    for (const idx of [1, 4, 2, 3, 5, 6]) {
+      const C = O[`gp_Vec_${idx}`];
+      if (typeof C !== "function") continue;
+      try {
+        const v = T(new C(x, y, z));
+        if (typeof v.X === "function" && v.X() === x && v.Y() === y && v.Z() === z) {
+          return v;
+        }
+        v.delete?.();
+      } catch {
+        /* пробуем следующий индекс */
+      }
+    }
+    throw new Error("gp_Vec: не удалось построить вектор");
+  };
+
+  const makeWire = (ring: Ring, z: number): any => {
+    const r = ccw(ring);
+    const wmk = T(new O.BRepBuilderAPI_MakeWire_1());
+    const n = r.length;
+    for (let i = 0; i < n; i++) {
+      const a = r[i];
+      const b = r[(i + 1) % n];
+      const emk = T(new O.BRepBuilderAPI_MakeEdge_3(pnt(a[0], a[1], z), pnt(b[0], b[1], z)));
+      if (!emk.IsDone()) throw new Error("Не удалось построить ребро контура");
+      const edge = T(emk.Edge());
+      let added = false;
+      for (const add of ["Add_1", "Add"]) {
+        try {
+          wmk[add](edge);
+          added = true;
+          break;
+        } catch {
+          /* пробуем следующую перегрузку */
+        }
+      }
+      if (!added) throw new Error("Не удалось собрать контур (wire)");
+    }
+    if (!wmk.IsDone()) throw new Error("Контур не замкнулся");
+    return T(wmk.Wire());
+  };
+
+  const makeFace = (outerRing: Ring, holeRings: Ring[], z: number): any => {
+    const pln = T(new O.gp_Pln_3(pnt(0, 0, z), T(new O.gp_Dir_4(0, 0, 1))));
+    const fmk = T(new O.BRepBuilderAPI_MakeFace_3(pln));
+    fmk.Add(makeWire(outerRing, z));
+    for (const hole of holeRings) {
+      // Отверстие добавляется развёрнутым относительно внешнего контура.
+      const wire = makeWire(hole, z);
+      fmk.Add(T(O.TopoDS.Wire_1(T(wire.Reversed()))));
+    }
+    if (!fmk.IsDone()) throw new Error("Не удалось построить грань профиля");
+    return T(fmk.Face());
+  };
+
+  const appendToList = (list: any, shape: any): void => {
+    for (const m of ["Append_1", "Append"]) {
+      try {
+        list[m](shape);
+        return;
+      } catch {
+        /* пробуем следующую перегрузку */
+      }
+    }
+    throw new Error("TopTools_ListOfShape: не удалось добавить форму");
+  };
+
+  // Сборка выреза: бинарный конструктор либо SetArguments/SetTools —
+  // индексы перегрузок различаются между Node- и браузерной сборкой glue.
+  const cutShapes = (a: any, b: any): any => {
+    for (const idx of [1, 2]) {
+      const C = O[`BRepAlgoAPI_Cut_${idx}`];
+      if (typeof C !== "function") continue;
+      try {
+        const c = T(new C(a, b));
+        c.Build();
+        if (c.IsDone()) return T(c.Shape());
+      } catch {
+        /* пробуем следующий путь */
+      }
+    }
+    const cut = T(new O.BRepAlgoAPI_Cut_1());
+    const args = T(new O.TopTools_ListOfShape_1());
+    const tools = T(new O.TopTools_ListOfShape_1());
+    appendToList(args, a);
+    appendToList(tools, b);
+    cut.SetArguments(args);
+    cut.SetTools(tools);
+    cut.Build();
+    if (!cut.IsDone()) throw new Error("Операция выреза не выполнилась (OCCT)");
+    return T(cut.Shape());
+  };
+
+  const makePrism = (face: any, h: number): any => {
+    const vec = mkVec(0, 0, h);
+    const pmk = T(new O.BRepPrimAPI_MakePrism_1(face, vec, false, false));
+    if (!pmk.IsDone()) throw new Error("Не удалось выполнить выдавливание (OCCT)");
+    return T(pmk.Shape());
+  };
+
+  try {
+    //1. Базовое тело: профиль в z=0 → призма вверх
+    const outer = rings[0];
+    const holes = rings.slice(1);
+    if (!outer || outer.length < 3) throw new Error("Нет замкнутого контура для выдавливания");
+    let shape = makePrism(makeFace(outer, holes, 0), depth);
+
+    //2. Вырезы: инструменты насквозь (z=−1..depth+1)
+    if (cutRings && cutRings.length > 0) {
+      for (const toolRings of cutRings) {
+        const tool = makePrism(makeFace(toolRings[0], toolRings.slice(1), -1), depth + 2);
+        shape = cutShapes(shape, tool);
+      }
+    }
+
+    //3. Скругление всех рёбер. HasResult() у этой сборки OCCT ложный (false
+    // даже при успехе) — опираемся на IsDone и успешный Shape().
+    if (fillet > 0) {
+      const fil = T(new O.BRepFilletAPI_MakeFillet(shape, O.ChFi3d_FilletShape.ChFi3d_Rational));
+      const exp = T(
+        new O.TopExp_Explorer_2(shape, O.TopAbs_ShapeEnum.TopAbs_EDGE, O.TopAbs_ShapeEnum.TopAbs_SHAPE)
+      );
+      let edgeCount = 0;
+      const tooBig = () =>
+        new Error("Скругление не удалось: радиус слишком велик для этой геометрии");
+      try {
+        while (exp.More()) {
+          fil.Add_2(fillet, T(O.TopoDS.Edge_1(exp.Current())));
+          edgeCount++;
+          exp.Next();
+        }
+      } catch {
+        throw tooBig();
+      }
+      if (edgeCount === 0) throw new Error("Нет рёбер для скругления");
+      try {
+        fil.Build();
+        if (!fil.IsDone()) throw new Error("IsDone=false");
+        shape = T(fil.Shape());
+      } catch {
+        throw tooBig();
+      }
+    }
+
+    //4. Тесселяция
+    T(new O.BRepMesh_IncrementalMesh_2(shape, 0.05, false, 0.3, false));
+    const loc = T(new O.TopLoc_Location_1());
+    const positions: number[] = [];
+    const normals: number[] = [];
+    const indices: number[] = [];
+    const fexp = T(
+      new O.TopExp_Explorer_2(shape, O.TopAbs_ShapeEnum.TopAbs_FACE, O.TopAbs_ShapeEnum.TopAbs_SHAPE)
+    );
+    while (fexp.More()) {
+      const face = T(O.TopoDS.Face_1(fexp.Current()));
+      const handle = T(O.BRep_Tool.Triangulation(face, loc));
+      const tri = handle && !handle.IsNull() ? handle.get() : null;
+      if (tri) {
+        const reversed = face.Orientation_1() === O.TopAbs_Orientation.TopAbs_REVERSED;
+        const trsf = T(loc.Transformation());
+        const base = positions.length / 3;
+        const n = tri.NbNodes();
+        // Гладкие нормали внутри грани, резкий шов между гранями.
+        const acc: number[] = new Array(n * 3).fill(0);
+        const pts: Array<[number, number, number]> = [];
+        for (let i = 1; i <= n; i++) {
+          const p = T(tri.Node(i));
+          p.Transform(trsf);
+          pts.push([p.X(), p.Y(), p.Z()]);
+        }
+        const triIdx: Array<[number, number, number]> = [];
+        for (let i = 1; i <= tri.NbTriangles(); i++) {
+          const tt = T(tri.Triangle(i));
+          let a = tt.Value(1) - 1;
+          let b = tt.Value(2) - 1;
+          let c = tt.Value(3) - 1;
+          if (reversed) {
+            const tmp = b;
+            b = c;
+            c = tmp;
+          }
+          triIdx.push([a, b, c]);
+          const [ax, ay, az] = pts[a];
+          const [bx, by, bz] = pts[b];
+          const [cx, cy, cz] = pts[c];
+          const e1x = bx - ax;
+          const e1y = by - ay;
+          const e1z = bz - az;
+          const e2x = cx - ax;
+          const e2y = cy - ay;
+          const e2z = cz - az;
+          const nx = e1y * e2z - e1z * e2y;
+          const ny = e1z * e2x - e1x * e2z;
+          const nz = e1x * e2y - e1y * e2x;
+          for (const vi of [a, b, c]) {
+            acc[vi * 3] += nx;
+            acc[vi * 3 + 1] += ny;
+            acc[vi * 3 + 2] += nz;
+          }
+        }
+        for (let i = 0; i < n; i++) {
+          positions.push(pts[i][0], pts[i][1], pts[i][2]);
+          const nx = acc[i * 3];
+          const ny = acc[i * 3 + 1];
+          const nz = acc[i * 3 + 2];
+          const len = Math.hypot(nx, ny, nz);
+          if (len > 1e-12) {
+            normals.push(nx / len, ny / len, nz / len);
+          } else {
+            normals.push(0, 0, 1);
+          }
+        }
+        for (const [a, b, c] of triIdx) {
+          indices.push(base + a, base + b, base + c);
+        }
+      }
+      fexp.Next();
+    }
+    if (indices.length === 0) throw new Error("OCCT: тело не удалось тесселировать");
+
+    //5. Страховка: положительный объём (наружные нормали)
+    let vol6 = 0;
+    for (let i = 0; i + 2 < indices.length; i += 3) {
+      const ia = indices[i] * 3;
+      const ib = indices[i + 1] * 3;
+      const ic = indices[i + 2] * 3;
+      const ax = positions[ia];
+      const ay = positions[ia + 1];
+      const az = positions[ia + 2];
+      const bx = positions[ib];
+      const by = positions[ib + 1];
+      const bz = positions[ib + 2];
+      const cx = positions[ic];
+      const cy = positions[ic + 1];
+      const cz = positions[ic + 2];
+      vol6 +=
+        ax * (by * cz - bz * cy) - ay * (bx * cz - bz * cx) + az * (bx * cy - by * cx);
+    }
+    if (vol6 < 0) {
+      for (let i = 0; i + 2 < indices.length; i += 3) {
+        const tmp = indices[i + 1];
+        indices[i + 1] = indices[i + 2];
+        indices[i + 2] = tmp;
+      }
+      for (let i = 0; i < normals.length; i += 3) {
+        normals[i] = -normals[i];
+        normals[i + 1] = -normals[i + 1];
+        normals[i + 2] = -normals[i + 2];
+      }
+    }
+
+    return {
+      positions: new Float32Array(positions),
+      normals: new Float32Array(normals),
+      indices: new Uint32Array(indices),
+    };
+  } finally {
+    for (const obj of trash) {
+      try {
+        obj.delete?.();
+      } catch {
+        /* у уже удалённых — игнорируем */
+      }
+    }
+  }
+}

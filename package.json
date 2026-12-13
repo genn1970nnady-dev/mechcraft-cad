@@ -13,6 +13,7 @@
     "build": "npm run build -w @mechcraft/web",
     "typecheck": "npm run typecheck -w @mechcraft/web && npm run typecheck -w @mechcraft/cad-kernel && npm run typecheck -w @mechcraft/project-format && npm run typecheck -w @mechcraft/feature-graph && npm run typecheck -w @mechcraft/sketch-solver",
     "policy": "node scripts/policy-check.mjs",
+    "postinstall": "node scripts/patch-occt.mjs",
     "test": "npm run policy && npm run build -w @mechcraft/sketch-solver && npm run build -w @mechcraft/cad-kernel && npm run build -w @mechcraft/feature-graph && npm run build -w @mechcraft/project-format && node scripts/geometry-check.mjs"
   },
   "engines": {

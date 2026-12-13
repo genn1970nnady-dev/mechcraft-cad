@@ -15,7 +15,7 @@ import {
   findCircle,
   setConstraintValue
 } from "../packages/sketch-solver/dist/index.js";
-import { createLocalKernel } from "../packages/cad-kernel/dist/index.js";
+import { createLocalKernel, initOcct, occtReady } from "../packages/cad-kernel/dist/index.js";
 import {
   createFeatureGraph,
   addFeature,
@@ -486,6 +486,72 @@ check(
 );
 
 // ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+console.log("9. OCCT: скругления (opencascade.js, LGPL-2.1)");
+await initOcct();
+check("OCCT: wasm-движок инициализируется", occtReady(), "init не удался");
+if (occtReady()) {
+  const plate9 = [{ kind: "polygon", points: [[0, 0], [60, 0], [60, 40], [0, 40]] }];
+  const plain9 = kernel.measure(kernel.extrudeProfile(plate9, 12).mesh).volume;
+  check("OCCT: fillet=0 → эталонный путь (28800)", near(plain9, 28800, 1e-6), `got ${plain9}`);
+
+  const fil9 = kernel.extrudeProfile(plate9, 12, { fillet: 2 });
+  const fil9m = kernel.measure(fil9.mesh);
+  check(
+    "OCCT: фаска r2 уменьшает объём (28800−700…−150)",
+    fil9m.volume < 28800 - 150 && fil9m.volume > 28800 - 700,
+    `V=${fil9m.volume.toFixed(2)}`
+  );
+  check(
+    "OCCT: габарит фаски не вырастает",
+    near(fil9m.bbox.min[0], 0, 0.06) && near(fil9m.bbox.max[0], 60, 0.06) &&
+      near(fil9m.bbox.min[1], 0, 0.06) && near(fil9m.bbox.max[1], 40, 0.06) &&
+      near(fil9m.bbox.min[2], 0, 0.06) && near(fil9m.bbox.max[2], 12, 0.06),
+    JSON.stringify(fil9m.bbox)
+  );
+
+  const hole9 = [
+    { kind: "polygon", points: [[0, 0], [60, 0], [60, 40], [0, 40]] },
+    { kind: "circle", center: [30, 20], r: 6 }
+  ];
+  const holePlain9 = kernel.measure(kernel.extrudeProfile(hole9, 12).mesh).volume;
+  const holeFil9 = kernel.measure(kernel.extrudeProfile(hole9, 12, { fillet: 1 }).mesh).volume;
+  check(
+    "OCCT: отверстие + фаска r1: объём меньше базового",
+    holeFil9 < holePlain9 && holeFil9 > holePlain9 - 700,
+    `plain=${holePlain9.toFixed(2)} fillet=${holeFil9.toFixed(2)}`
+  );
+
+  const cutRect9 = [{ kind: "polygon", points: [[20, 10], [40, 10], [40, 30], [20, 30]] }];
+  const cutPlain9 = kernel.measure(kernel.extrudeProfileWithCuts(plate9, cutRect9, 12).mesh).volume;
+  const cutFil9 = kernel.measure(
+    kernel.extrudeProfileWithCuts(plate9, cutRect9, 12, { fillet: 1.5 }).mesh
+  ).volume;
+  check(
+    "OCCT: вырез + фаска: объём меньше выреза без фаски",
+    cutFil9 < cutPlain9 && cutFil9 > cutPlain9 - 500,
+    `plain=${cutPlain9.toFixed(2)} fillet=${cutFil9.toFixed(2)}`
+  );
+
+  let filErr9 = null;
+  try {
+    kernel.extrudeProfile(plate9, 12, { fillet: 50 });
+  } catch (e) {
+    filErr9 = e instanceof Error ? e.message : String(e);
+  }
+  check(
+    "OCCT: r=50 → понятная русская ошибка",
+    filErr9 !== null && /скруглен/i.test(filErr9),
+    String(filErr9)
+  );
+
+  check(
+    "OCCT: статус ядра сообщает о скруглениях",
+    /OCCT/i.test(kernel.status().message) && kernel.status().available,
+    kernel.status().message
+  );
+}
+
 console.log("");
 console.log(`Итого: ${passed} ok, ${failed} fail`);
 if (failed > 0) process.exit(1);
