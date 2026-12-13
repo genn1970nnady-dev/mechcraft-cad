@@ -550,6 +550,36 @@ if (occtReady()) {
     /OCCT/i.test(kernel.status().message) && kernel.status().available,
     kernel.status().message
   );
+
+  // STEP-экспорт (OCCT, ISO-10303-21)
+  const stepPlain = kernel.exportStep(plate9, [], 12, {});
+  check(
+    "STEP: экспорт без вырезов — валидный ISO-10303-21",
+    stepPlain.startsWith("ISO-10303-21") &&
+      stepPlain.trimEnd().endsWith("END-ISO-10303-21;") &&
+      stepPlain.includes("MANIFOLD_SOLID_BREP") &&
+      stepPlain.length > 2000,
+    `len=${stepPlain.length}`
+  );
+  const stepCut = kernel.exportStep(plate9, cutRect9, 12, { fillet: 2 });
+  check(
+    "STEP: вырез + скругление — файл больше базового",
+    stepCut.startsWith("ISO-10303-21") &&
+      stepCut.includes("MANIFOLD_SOLID_BREP") &&
+      stepCut.length > stepPlain.length,
+    `plain=${stepPlain.length} cut+fillet=${stepCut.length}`
+  );
+  let stepErr = null;
+  try {
+    kernel.exportStep([], [], 12, {});
+  } catch (e) {
+    stepErr = e instanceof Error ? e.message : String(e);
+  }
+  check(
+    "STEP: пустой контур → понятная ошибка",
+    stepErr !== null && /контур/i.test(stepErr),
+    String(stepErr)
+  );
 }
 
 console.log("");

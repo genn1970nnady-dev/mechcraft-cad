@@ -374,6 +374,25 @@ with sync_playwright() as p:
     page.fill("#fillet", "0")
     page.wait_for_timeout(1200)
 
+    # Экспорт STEP по кнопке (OCCT → ISO-10303-21)
+    step_btn = page.locator("#exportStep")
+    check("кнопка «Экспорт STEP» в тулбаре", step_btn.count() == 1)
+    with page.expect_download(timeout=120000) as dl_info:
+        step_btn.click()
+    dl = dl_info.value
+    suggested = dl.suggested_filename  # property в этой версии Playwright
+    check(
+        "STEP скачан как mechcraft-part.step",
+        suggested == "mechcraft-part.step",
+        f"suggested={suggested}",
+    )
+    step_path = dl.path()
+    if step_path:
+        head = open(step_path, "rb").read(16)
+        check("STEP начинается с ISO-10303-21", head.startswith(b"ISO-10303-21"), repr(head[:16]))
+    else:
+        check("STEP-файл прочитан", False, "файл недоступен")
+
     # Импорт DXF: новый проект → прямоугольник40×30 + окружность r5 → объём ≈13459
     page.click("#new")
     page.wait_for_timeout(400)

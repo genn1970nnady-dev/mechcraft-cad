@@ -22,7 +22,7 @@ const union: typeof pcModule.union = (
   pcModule as unknown as { default?: typeof pcModule }
 ).default?.union ?? pcModule.union;
 
-import { initOcct, occtReady, occtBuildSolid, occtModule } from "./occt.js";
+import { initOcct, occtReady, occtBuildSolid, occtBuildStep, occtModule } from "./occt.js";
 export { initOcct, occtReady, occtModule };
 
 export interface KernelStatus {
@@ -105,9 +105,32 @@ export interface CadKernel {
   measure(mesh: MeshData): MeshMeasure;
   /** Экспорт в ASCII STL. */
   exportSTL(mesh: MeshData, name?: string): string;
+  /**
+   * Экспорт тела (выдавливание + вырезы + скругление) в STEP (ISO-10303-21).
+   * Требует загруженный OCCT. Вращение этим методом не покрывается.
+   */
+  exportStep(
+    base: ProfileLoop[],
+    cuts: ProfileLoop[],
+    depth: number,
+    options?: ExtrudeOptions
+  ): string;
 }
 
 const CIRCLE_SEGMENTS = 64;
+
+/** Инструменты выреза для OCCT: объединение контуров, каждый полигон — свой инструмент. */
+function buildCutTools(cutLoops: ProfileLoop[]): Array<Array<Array<[number, number]>>> {
+  let toolGeom: MultiPolygon = [];
+  for (const cut of cutLoops) {
+    const poly = loopToPolygon(cut);
+    if (!poly) continue;
+    toolGeom = toolGeom.length === 0 ? [poly] : union(toolGeom, [poly]);
+  }
+  return toolGeom.map(poly =>
+    poly.map(ring => ring.map(p => [p[0], p[1]] as [number, number]))
+  );
+}
 
 function signedArea(poly: Array<[number, number]>): number {
   let sum = 0;
@@ -414,16 +437,7 @@ export function createLocalKernel(): CadKernel {
           throw new Error("Скругление требует OCCT-движок — OCCT не загружен");
         }
         const region = preparedToRegion(prepared);
-        // Инструменты выреза: объединение контуров, каждый полигон — свой инструмент.
-        let toolGeom: MultiPolygon = [];
-        for (const cut of cutLoops) {
-          const poly = loopToPolygon(cut);
-          if (!poly) continue;
-          toolGeom = toolGeom.length === 0 ? [poly] : union(toolGeom, [poly]);
-        }
-        const tools = toolGeom.map(poly =>
-          poly.map(ring => ring.map(p => [p[0], p[1]] as [number, number]))
-        );
+        const tools = buildCutTools(cutLoops);
         const mesh = occtBuildSolid(
           [region.exterior, ...region.holes],
           depth,
@@ -448,6 +462,35 @@ export function createLocalKernel(): CadKernel {
         throw new Error("Вырез полностью удалил тело — измените контур выреза");
       }
       return buildPrism(regions, depth, warnings);
+    },
+
+    exportStep(
+      baseLoops: ProfileLoop[],
+      cutLoops: ProfileLoop[],
+      depth: number,
+      options?: ExtrudeOptions
+    ): string {
+      if (!occtReady()) {
+        throw new Error("STEP-экспорт требует OCCT-движок — OCCT не загружен");
+      }
+      assertDepth(depth);
+      const warnings: string[] = [];
+      const prepared = prepareLoops(baseLoops, warnings);
+      if (prepared.length === 0) {
+        throw new Error("Нет замкнутого контура для экспорта");
+      }
+      const fillet = Number(options?.fillet ?? 0);
+      if (fillet !== 0 && (!Number.isFinite(fillet) || fillet <= 0 || fillet > 1e4)) {
+        throw new Error("Радиус скругления: от 0.1 до 10000 мм");
+      }
+      const region = preparedToRegion(prepared);
+      const tools = buildCutTools(cutLoops);
+      return occtBuildStep(
+        [region.exterior, ...region.holes],
+        depth,
+        tools.length > 0 ? tools : null,
+        fillet
+      );
     },
 
     revolveProfile(loops: ProfileLoop[], options: RevolveOptions): ExtrudeResult {

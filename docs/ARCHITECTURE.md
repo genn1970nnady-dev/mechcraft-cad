@@ -18,9 +18,11 @@ Three.js отвечает за отображение и навигацию ка
 (ограничения + размеры), локальное ядро `local-js-prism-v1` в `@mechcraft/cad-kernel`
 строит призматические тела из замкнутых контуров и отверстий, измеряет их и пишет STL.
 Это референсная реализация контракта `CadKernel`; OCCT/WASM-адаптер (`src/occt.ts`,
-opencascade.js, LGPL-2.1) уже подключён для скруглений — при `fillet>0` сборка идёт
-через OCCT (призма → вырезы → `BRepFilletAPI_MakeFillet` → тесселяция), при `fillet=0`
-— прежний эталонный путь. UI не меняется: контракт тот же.
+opencascade.js, LGPL-2.1) уже подключён для скруглений и STEP-экспорта — при
+`fillet>0` сборка идёт через OCCT (призма → вырезы → `BRepFilletAPI_MakeFillet` →
+тесселяция), при `fillet=0` — прежний эталонный путь; `occtBuildStep` пишет то же тело
+в ISO-10303-21 (запись — `WS().WriteFile_1`, короткое имя файла в MEMFS). UI не меняется:
+контракт тот же.
 
 С версии 1.2 ядро также умеет `extrudeProfileWithCuts` — planar boolean (2.5D)
 второго эскиза по телу (polygon-clipping, MIT), и `revolveProfile` — тело вращения

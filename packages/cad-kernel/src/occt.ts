@@ -1,6 +1,6 @@
 /// <reference path="./opencascade.d.ts" />
 /**
- * OCCT/WASM-движок (opencascade.js, LGPL-2.1) — скругления и 3D-операции.
+ * OCCT/WASM-движок (opencascade.js, LGPL-2.1) — скругления, STEP, 3D-операции.
  *
  * Инициализация асинхронная (initOcct), дальше вызовы синхронные:
  * wasm-вызовы блокирующие. В Node (geometry-check) пакет грузится из dist/
@@ -12,6 +12,7 @@
 import type { MeshData } from "./index";
 
 type Occt = Record<string, any>;
+type TrashFn = <U extends { delete?: () => void }>(obj: U) => U;
 
 let oc: Occt | null = null;
 let initPromise: Promise<boolean> | null = null;
@@ -77,20 +78,22 @@ function signedArea(ring: Ring): number {
 }
 
 /**
- * Собирает тело: призма из колец (внешний + отверстия) [−] инструменты выреза
- * [+] скругление всех рёбер. Кольца CCW; отверстия добавляются развёрнутыми.
+ * Общий конвейер: строит OCCT-форму (призма из колек [−] вырезы [+] скругление
+ * всех рёбер) и отдаёт её в callback; всё созданное удаляется в finally.
+ * Кольца CCW; отверстия добавляются развёрнутыми.
  */
-export function occtBuildSolid(
+function occtBuildWith<R>(
   rings: Ring[],
   depth: number,
   cutRings: Ring[][] | null,
-  fillet: number
-): MeshData {
+  fillet: number,
+  fn: (O: Occt, T: TrashFn, shape: any) => R
+): R {
   const O = oc;
   if (!O) throw new Error("OCCT-движок не загружен");
   if (!(depth > 0)) throw new Error("Глубина должна быть больше нуля");
   const trash: Array<{ delete?: () => void }> = [];
-  const T = <T extends { delete?: () => void }>(obj: T): T => {
+  const T: TrashFn = obj => {
     if (obj) trash.push(obj);
     return obj;
   };
@@ -242,6 +245,26 @@ export function occtBuildSolid(
       }
     }
 
+    return fn(O, T, shape);
+  } finally {
+    for (const obj of trash) {
+      try {
+        obj.delete?.();
+      } catch {
+        /* у уже удалённых — игнорируем */
+      }
+    }
+  }
+}
+
+/** Тело → MeshData (тесселяция). */
+export function occtBuildSolid(
+  rings: Ring[],
+  depth: number,
+  cutRings: Ring[][] | null,
+  fillet: number
+): MeshData {
+  return occtBuildWith(rings, depth, cutRings, fillet, (O, T, shape) => {
     //4. Тесселяция
     T(new O.BRepMesh_IncrementalMesh_2(shape, 0.05, false, 0.3, false));
     const loc = T(new O.TopLoc_Location_1());
@@ -354,13 +377,64 @@ export function occtBuildSolid(
       normals: new Float32Array(normals),
       indices: new Uint32Array(indices),
     };
-  } finally {
-    for (const obj of trash) {
+  });
+}
+
+/**
+ * Тело → текст STEP (ISO-10303-21, AP214, мм) через STEPControl_Writer.
+ *
+ * Нюанс этой сборки OCCT: STEPControl_Writer.Write() возвращает RetVoid и не
+ * пишет файл — рабочий путь WS().WriteFile_1(path) (проверено: Done + файл).
+ */
+export function occtBuildStep(
+  rings: Ring[],
+  depth: number,
+  cutRings: Ring[][] | null,
+  fillet: number
+): string {
+  return occtBuildWith(rings, depth, cutRings, fillet, (O, T, shape) => {
+    const writer = T(new O.STEPControl_Writer_1());
+    const done = O.IFSelect_ReturnStatus.IFSelect_RetDone;
+    const mode = O.STEPControl_StepModelType.STEPControl_AsIs;
+    const st = writer.Transfer(shape, mode, null);
+    if (st !== done) throw new Error("STEP: не удалось передать тело в модель");
+    const wsHandle = T(writer.WS());
+    const ws = wsHandle.get ? wsHandle.get() : wsHandle;
+    // ВАЖНО: путь ≤10 символов — в этой сборке OCCT/std::string длинные
+    // аргументы приходят в C++ с повреждённым буфером (UAF), файл уходит
+    // в МУСОРНОЕ имя MEMFS. Короткие имена стабильны (пробы probe_len).
+    const file = "/m.step";
+    let wst: any = null;
+    // Write() сломан в этой сборке; WriteFile_1 рабочий, остальные — запасные пути.
+    for (const attempt of [
+      () => ws.WriteFile_1(file),
+      () => ws.WriteFile_2(file, null),
+      () => ws.SendAll(file, null),
+    ]) {
       try {
-        obj.delete?.();
+        wst = attempt();
+        if (wst === done) break;
       } catch {
-        /* у уже удалённых — игнорируем */
+        /* следующий путь */
       }
     }
-  }
+    if (wst !== done) throw new Error("STEP: не удалось записать файл");
+    if (!O.FS.analyzePath(file).exists) {
+      throw new Error("STEP: файл не записался (ошибка имени в OCCT)");
+    }
+    let text: string;
+    try {
+      text = O.FS.readFile(file, { encoding: "utf8" });
+    } finally {
+      try {
+        O.FS.unlink(file);
+      } catch {
+        /* файла может не быть — не важно */
+      }
+    }
+    if (typeof text !== "string" || !text.startsWith("ISO-10303-21")) {
+      throw new Error("STEP: записан пустой или неверный файл");
+    }
+    return text;
+  });
 }

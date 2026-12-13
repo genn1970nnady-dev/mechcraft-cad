@@ -48,6 +48,7 @@ app.innerHTML = `
         <button id="save">Сохранить JSON</button>
         <button id="open">Открыть</button>
         <button id="stl" class="primary">Экспорт STL</button>
+        <button id="exportStep" title="Экспорт тела в STEP (B-rep, OCCT, мм)">Экспорт STEP</button>
         <input id="fileInput" type="file" accept=".json,application/json">
       </div>
     </header>
@@ -2008,6 +2009,32 @@ el<HTMLButtonElement>("#stl").addEventListener("click", () => {
   const stl = kernel.exportSTL(currentMeshData, "mechcraft-model");
   download(new Blob([stl], { type: "model/stl" }), "mechcraft-model.stl");
   setStatus("STL экспортирован.", "ok");
+});
+
+el<HTMLButtonElement>("#exportStep").addEventListener("click", () => {
+  try {
+    if (currentOp() === "revolve") {
+      setStatus(
+        "STEP-экспорт для вращения пока не поддержан — переключитесь на выдавливание.",
+        "error"
+      );
+      return;
+    }
+    const { loops } = extractProfileLoops(sketchBase);
+    if (loops.length === 0) {
+      setStatus("Нет контура для STEP-экспорта.", "error");
+      return;
+    }
+    const cutNode = graph.nodes.find(n => n.kind === "cut");
+    const cutLoops =
+      cutNode && !cutNode.suppressed && sketchCut ? extractProfileLoops(sketchCut).loops : [];
+    const step = kernel.exportStep(loops, cutLoops, extrudeDepth(), { fillet: filletParam() });
+    download(new Blob([step], { type: "application/step" }), "mechcraft-part.step");
+    const kb = Math.max(1, Math.round(step.length / 1024));
+    setStatus(`STEP экспортирован: ${kb} КБ.`, "ok");
+  } catch (err) {
+    setStatus(err instanceof Error ? err.message : "Ошибка STEP-экспорта", "error");
+  }
 });
 
 // ---------------------------------------------------------------------------
