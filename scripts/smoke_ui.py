@@ -113,6 +113,23 @@ with sync_playwright() as p:
     tree2 = page.text_content("#tree") or ""
     check("окружность добавлена", "1 окр" in tree2, tree2)
 
+    # Экспорт активного эскиза в DXF (R12)
+    with page.expect_download() as dl_info:
+        page.click("#exportDxf")
+    dxf_path = dl_info.value.path()
+    with open(dxf_path, encoding="utf-8", errors="replace", newline="") as f:
+        dxf = f.read()
+    check(
+        "DXF: секции и EOF",
+        "ENTITIES" in dxf and dxf.rstrip().endswith("EOF"),
+        dxf[-60:],
+    )
+    check(
+        "DXF: 4 линии и окружность",
+        dxf.count("\r\nLINE\r\n") == 4 and "\r\nCIRCLE\r\n" in dxf,
+        f"LINE={dxf.count(chr(13) + chr(10) + 'LINE' + chr(13) + chr(10))}",
+    )
+
     # 5. Выделение двух вершин → размер «Расстояние»
     page.click('button[data-tool="select"]')
     page.mouse.click(cx - 120, cy - 90)  # первая вершина прямоугольника
@@ -171,6 +188,10 @@ with sync_playwright() as p:
         "режим эскиза выреза активен",
         "active" in (page.get_attribute("#modeSketch", "class") or ""),
     )
+    check(
+        "призрак тела под эскизом выреза",
+        page.get_attribute("body", "data-cutref") == "on",
+    )
     # Прямоугольник выреза: fit пустого эскиза даёт масштаб ×1.5 к демо-fit,
     # клики (±60, ±45) дают прямоугольник того же размера, что и базовый,
     # со сдвигом (+10, +10) мм — гарантированное частичное перекрытие.
@@ -195,6 +216,10 @@ with sync_playwright() as p:
     )
     tree_count = page.locator(".treeitem").count()
     check("дерево из 4 узлов", tree_count == 4, str(tree_count))
+    check(
+        "призрак выключен в 3D",
+        page.get_attribute("body", "data-cutref") == "off",
+    )
     check("кнопка «+ Вырез» заблокирована", not page.is_enabled("#addCut"))
     page.click("#viewport", position={"x": 420, "y": 320})
     page.wait_for_timeout(150)
@@ -213,6 +238,45 @@ with sync_playwright() as p:
         "Ctrl+Y: вырез снова применён",
         v_redo is not None and v1 is not None and abs(v_redo - v1) < 1.0,
         f"{v_redo} vs {v1}",
+    )
+
+    # Подавление выреза (◉ → ○) и обратно
+    page.click('.treemute[data-suppress="cut"]')
+    page.wait_for_timeout(500)
+    v_sup = volume_of(page.text_content("#readout") or "")
+    check(
+        "подавление выреза: объём вернулся к базе",
+        v_sup is not None and v0 is not None and abs(v_sup - v0) < 1.0,
+        f"{v_sup} vs {v0}",
+    )
+    st_sup = page.text_content("#status") or ""
+    check("подавление выреза: статус", "подавлен" in st_sup, st_sup)
+    page.click('.treemute[data-suppress="cut"]')
+    page.wait_for_timeout(500)
+    v_back = volume_of(page.text_content("#readout") or "")
+    check(
+        "включение выреза: объём снова с вычитанием",
+        v_back is not None and v1 is not None and abs(v_back - v1) < 1.0,
+        f"{v_back} vs {v1}",
+    )
+
+    # Подавление выдавливания (тело скрыто) и обратно
+    page.click('.treemute[data-suppress="extrude"]')
+    page.wait_for_timeout(500)
+    st_ex = page.text_content("#status") or ""
+    ro_ex = page.text_content("#readout") or ""
+    check(
+        "подавление выдавливания: тело скрыто",
+        "подавлено" in st_ex and "Тело не построено" in ro_ex,
+        f"{st_ex} | {ro_ex}",
+    )
+    page.click('.treemute[data-suppress="extrude"]')
+    page.wait_for_timeout(500)
+    v_ex = volume_of(page.text_content("#readout") or "")
+    check(
+        "выдавливание включено обратно",
+        v_ex is not None and v1 is not None and abs(v_ex - v1) < 1.0,
+        f"{v_ex} vs {v1}",
     )
 
     # Политика «без облака»: приложение не ходит никуда, кроме локального сервера

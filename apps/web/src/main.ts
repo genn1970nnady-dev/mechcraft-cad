@@ -7,6 +7,7 @@ import {
   createFeatureGraph,
   evaluateFeatureGraph,
   removeFeature,
+  suppressFeature,
   updateParameters,
   type FeatureGraph
 } from "@mechcraft/feature-graph";
@@ -67,6 +68,7 @@ app.innerHTML = `
         <div class="btnrow">
           <button data-tool="rect">Прямоугольник</button>
           <button data-tool="circle">Окружность</button>
+          <button id="exportDxf" title="Экспорт активного эскиза в DXF (R12, мм)">DXF</button>
         </div>
         <h2>Ограничения и размеры</h2>
         <div class="btnrow">
@@ -310,6 +312,8 @@ function setActiveSketch(cut: boolean): void {
   sketch = editingCut && sketchCut ? sketchCut : sketchBase;
   selection.clear();
   dimsSignature = "";
+  syncVisibility();
+  renderAll();
 }
 
 function entityLabel(id: string): string {
@@ -334,6 +338,11 @@ function constraintLabel(c: SketchConstraint): string {
 }
 
 function renderTree(): void {
+  const cutNodeRef = graph.nodes.find(n => n.kind === "cut");
+  const cutSuppressed = cutNodeRef?.suppressed === true;
+  const extrudeSuppressed = graph.nodes.some(
+    n => (n.kind === "extrude" || n.kind === "body") && n.suppressed
+  );
   const baseLines = sketchBase.lines.length;
   const baseCircles = sketchBase.circles.length;
   const cutLines = sketchCut?.lines.length ?? 0;
@@ -345,8 +354,9 @@ function renderTree(): void {
       <span>✏️ Эскиз 2 · вырез</span>
       <span class="muted">${cutLines} лин · ${cutCircles} окр</span>
     </div>
-    <div class="treeitem" data-node="cut">
+    <div class="treeitem${cutSuppressed ? " muted" : ""}" data-node="cut">
       <span>✂️ Вырез (сквозь)</span>
+      <button class="treemute" data-suppress="cut" title="Подавить/включить вырез">${cutSuppressed ? "○" : "●"}</button>
       <button class="treeremove" data-remove="cut" title="Удалить вырез">✕</button>
     </div>`
     : "";
@@ -355,9 +365,10 @@ function renderTree(): void {
       <span>✏️ Эскиз 1</span>
       <span class="muted">${baseLines} лин · ${baseCircles} окр</span>
     </div>
-    <div class="treeitem ${mode === "model" ? "active" : ""}" data-node="model">
+    <div class="treeitem ${mode === "model" ? "active" : ""}${extrudeSuppressed ? " muted" : ""}" data-node="model">
       <span>🧱 Выдавливание</span>
       <span class="muted">${hasSolid ? `${extrudeDepth()} мм` : "—"}</span>
+      <button class="treemute" data-suppress="extrude" title="Подавить/включить выдавливание">${extrudeSuppressed ? "○" : "●"}</button>
     </div>${cutItem}`;
   treeEl.querySelectorAll<HTMLElement>(".treeitem").forEach(item => {
     item.addEventListener("click", () => {
@@ -387,6 +398,23 @@ function renderTree(): void {
       setActiveSketch(false);
       rebuild();
       setStatus("Вырез удалён.", "ok");
+    });
+  });
+  treeEl.querySelectorAll<HTMLButtonElement>(".treemute").forEach(btn => {
+    btn.addEventListener("click", e => {
+      e.stopPropagation();
+      const kind = btn.dataset.suppress;
+      const node = graph.nodes.find(
+        n => n.kind === kind || (kind === "extrude" && n.kind === "body")
+      );
+      if (!node) return;
+      const willSuppress = !node.suppressed;
+      graph = suppressFeature(graph, node.id, willSuppress);
+      renderAll();
+      rebuild();
+      if (kind === "cut" && willSuppress) {
+        setStatus("Вырез подавлен — тело без вычитания.", "ok");
+      }
     });
   });
 }
@@ -750,8 +778,17 @@ function setMode(next: "model" | "sketch"): void {
 
 function syncVisibility(): void {
   const hasSolid = currentMeshData !== null;
+  const ghost = mode === "sketch" && editingCut && hasSolid;
   sketchGroup.visible = mode === "sketch" || !hasSolid;
-  if (solidMesh) solidMesh.visible = mode === "model";
+  if (solidMesh) {
+    solidMesh.visible = mode === "model" || ghost;
+    const mat = solidMesh.material as THREE.MeshStandardMaterial;
+    mat.transparent = ghost;
+    mat.opacity = ghost ? 0.35 : 1;
+    mat.depthWrite = !ghost;
+    mat.needsUpdate = true;
+  }
+  document.body.dataset.cutref = ghost ? "on" : "off";
 }
 
 function setTool(next: "select" | "line" | "rect" | "circle"): void {
@@ -1310,7 +1347,12 @@ function rebuildCore(): void {
     const dofText =
       solveResult.dof === 0 ? "эскиз полностью определён" : `свобод: ${solveResult.dof}`;
     const warn = [...issues, ...result.warnings];
-    const cutNote = cutLoops.length > 0 ? ` · вырезов: ${cutLoops.length}` : "";
+    const cutNote =
+      cutLoops.length > 0
+        ? ` · вырезов: ${cutLoops.length}`
+        : cutNode?.suppressed
+          ? " · вырез отключён"
+          : "";
     setStatus(
       `Тело пересобрано: ${depth} мм${cutNote} · ${dofText}${warn.length ? ` · ⚠ ${warn.join("; ")}` : ""}`,
       "ok"
@@ -1687,6 +1729,58 @@ depthInput.addEventListener("input", () => {
   rebuild();
 });
 
+// --- Экспорт эскиза в DXF (R12, геометрия в мм) ---
+
+function exportDxf(): void {
+  const pts = sketch?.points ?? [];
+  const lines = sketch?.lines ?? [];
+  const circles = sketch?.circles ?? [];
+  if (lines.length === 0 && circles.length === 0) {
+    setStatus("Нечего экспортировать: активный эскиз пуст.", "error");
+    return;
+  }
+  const num = (n: number) => (Math.round(n * 1000) / 1000).toString();
+  const out: string[] = [
+    "999",
+    "MechCraft CAD — экспорт эскиза (мм)",
+    "0", "SECTION", "2", "HEADER",
+    "9", "$ACADVER", "1", "AC1009",
+    "0", "ENDSEC",
+    "0", "SECTION", "2", "ENTITIES",
+  ];
+  for (const l of lines) {
+    const a = pts.find(p => p.id === l.a);
+    const b = pts.find(p => p.id === l.b);
+    if (!a || !b) continue;
+    out.push(
+      "0", "LINE", "8", "SKETCH",
+      "10", num(a.x), "20", num(a.y),
+      "11", num(b.x), "21", num(b.y)
+    );
+  }
+  for (const c of circles) {
+    const center = pts.find(p => p.id === c.center);
+    if (!center) continue;
+    out.push(
+      "0", "CIRCLE", "8", "SKETCH",
+      "10", num(center.x), "20", num(center.y),
+      "40", num(c.r)
+    );
+  }
+  out.push("0", "ENDSEC", "0", "EOF");
+  const blob = new Blob([out.join("\r\n") + "\r\n"], { type: "application/dxf" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "mechcraft-sketch.dxf";
+  a.click();
+  URL.revokeObjectURL(url);
+  setStatus(
+    `DXF экспортирован: ${lines.length} линий, ${circles.length} окружностей.`,
+    "ok"
+  );
+}
+
 function saveProject(): void {
   const json = serializeProject(currentProject());
   download(new Blob([json], { type: "application/json" }), "mechcraft-project.mcad.json");
@@ -1695,6 +1789,7 @@ function saveProject(): void {
 
 el<HTMLButtonElement>("#new").addEventListener("click", newProject);
 el<HTMLButtonElement>("#save").addEventListener("click", saveProject);
+el<HTMLButtonElement>("#exportDxf").addEventListener("click", exportDxf);
 el<HTMLButtonElement>("#undo").addEventListener("click", undo);
 el<HTMLButtonElement>("#redo").addEventListener("click", redo);
 el<HTMLButtonElement>("#open").addEventListener("click", () => fileInput.click());

@@ -20,7 +20,8 @@ import {
   createFeatureGraph,
   addFeature,
   removeFeature,
-  evaluateFeatureGraph
+  evaluateFeatureGraph,
+  suppressFeature
 } from "../packages/feature-graph/dist/index.js";
 import { parseProject, serializeProject } from "../packages/project-format/dist/index.js";
 
@@ -331,6 +332,16 @@ const blocked = removeFeature(gCut, "extrude-1");
 check("удаление выдавливания блокируется (зависит cut)", !blocked.removed, blocked.reason ?? "");
 const cutRemoved = removeFeature(gCut, "cut-1");
 check("вырез удаляется", cutRemoved.removed);
+const gSup = suppressFeature(gCut, "cut-1", true);
+check(
+  "suppressFeature: узел подавлен",
+  gSup.nodes.find((n) => n.id === "cut-1")?.suppressed === true
+);
+const gSupBack = suppressFeature(gSup, "cut-1", false);
+check(
+  "suppressFeature: включение обратно",
+  gSupBack.nodes.find((n) => n.id === "cut-1")?.suppressed === false
+);
 
 // --- сериализация двух эскизов ---
 const twoDoc = JSON.stringify({

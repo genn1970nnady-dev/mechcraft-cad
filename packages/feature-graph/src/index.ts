@@ -73,6 +73,18 @@ export function removeFeature(graph: FeatureGraph, id: string): RemoveResult {
   return { graph: { nodes: graph.nodes.filter(n => n.id !== id) }, removed: true };
 }
 
+/** Подавление/восстановление узла без его удаления (история параметрическая). */
+export function suppressFeature(
+  graph: FeatureGraph,
+  id: string,
+  suppressed: boolean
+): FeatureGraph {
+  return {
+    ...graph,
+    nodes: graph.nodes.map(n => (n.id === id ? { ...n, suppressed } : n))
+  };
+}
+
 export function updateParameters(
   graph: FeatureGraph,
   id: string,

@@ -84,3 +84,17 @@ input[type=file] { display: none; }
   padding: 2px 6px;
 }
 .treeitem .treeremove:hover { color: #ff7b72; }
+
+/* Подавление узла (◉ включён / ○ подавлен) */
+.treeitem .treemute {
+  margin-left: auto;
+  background: transparent;
+  border: none;
+  color: #8aa0b8;
+  cursor: pointer;
+  font-size: 12px;
+  padding: 2px 6px;
+}
+.treeitem .treemute:hover { color: #e2e8f0; }
+.treeitem.muted > span { opacity: 0.55; }
+.treeitem.muted > span:first-child { text-decoration: line-through; }
