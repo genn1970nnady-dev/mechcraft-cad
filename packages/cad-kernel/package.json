@@ -14,7 +14,8 @@
     "build": "tsc -p tsconfig.build.json"
   },
   "dependencies": {
-    "earcut": "^2.2.4"
+    "earcut": "^2.2.4",
+    "polygon-clipping": "^0.15.7"
   },
   "devDependencies": {
     "@types/earcut": "^2.1.4",

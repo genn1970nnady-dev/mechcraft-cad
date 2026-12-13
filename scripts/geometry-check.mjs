@@ -247,6 +247,110 @@ try {
 check("битый JSON отклоняется", rejected);
 
 // ---------------------------------------------------------------------------
+console.log("Булево ядро: сквозной вырез (planar boolean) и граф операции cut");
+// ---------------------------------------------------------------------------
+const bk = createLocalKernel();
+const rectL = (x1, y1, x2, y2) => ({
+  kind: "polygon",
+  points: [[x1, y1], [x2, y1], [x2, y2], [x1, y2]]
+});
+const plateLoops = [rectL(0, 0, 60, 40)];
+const polyArea64 = r => 0.5 * 64 * r * r * Math.sin((2 * Math.PI) / 64);
+
+const baseVol = bk.measure(bk.extrudeProfile(plateLoops, 12).mesh).volume;
+check("база 60×40×12: объём 28800", near(baseVol, 28800, 1e-6), `got ${baseVol}`);
+
+const cut1 = bk.extrudeProfileWithCuts(plateLoops, [rectL(5, 5, 15, 15)], 12);
+const vCut1 = bk.measure(cut1.mesh).volume;
+check("вырез 10×10: объём 27600", near(vCut1, 27600, 1e-6), `got ${vCut1}`);
+check("вырез: warnings пуст", cut1.warnings.length === 0, cut1.warnings.join("; "));
+check("вырез: outlineCount = 1", cut1.outlineCount === 1, `got ${cut1.outlineCount}`);
+
+const vCut2 = bk.measure(bk.extrudeProfileWithCuts(plateLoops, [rectL(0, 0, 30, 20)], 12).mesh).volume;
+check("вырез 30×20 в край: объём 21600", near(vCut2, 21600, 1e-6), `got ${vCut2}`);
+
+const vCut3 = bk.measure(bk.extrudeProfileWithCuts(plateLoops, [rectL(100, 0, 110, 10)], 12).mesh).volume;
+check("внешний вырез: объём не изменился", near(vCut3, 28800, 1e-6), `got ${vCut3}`);
+
+let cutThrew = false;
+try {
+  bk.extrudeProfileWithCuts(plateLoops, [rectL(-10, -10, 70, 50)], 12);
+} catch {
+  cutThrew = true;
+}
+check("вырез больше тела — ошибка", cutThrew);
+
+const vTwo = bk.measure(
+  bk.extrudeProfileWithCuts(plateLoops, [rectL(0, 0, 20, 20), rectL(40, 20, 60, 40)], 12).mesh
+).volume;
+check("два выреза: объём 19200", near(vTwo, 19200, 1e-6), `got ${vTwo}`);
+
+const vCircle = bk.measure(
+  bk.extrudeProfileWithCuts(plateLoops, [{ kind: "circle", center: [30, 20], r: 5 }], 12).mesh
+).volume;
+check(
+  "круглый вырез Ø10: объём (2400 − polyArea₅) × 12",
+  near(vCircle, (2400 - polyArea64(5)) * 12, 1e-3),
+  `got ${vCircle}`
+);
+
+const plateHole = [...plateLoops, { kind: "circle", center: [30, 20], r: 6 }];
+const vSub = bk.measure(
+  bk.extrudeProfileWithCuts(plateHole, [{ kind: "circle", center: [30, 20], r: 10 }], 12).mesh
+).volume;
+check(
+  "вырез Ø20 перекрывает отверстие Ø12: объём (2400 − polyArea₁₀) × 12",
+  near(vSub, (2400 - polyArea64(10)) * 12, 1e-3),
+  `got ${vSub}`
+);
+
+const split = bk.extrudeProfileWithCuts(plateLoops, [rectL(25, 0, 35, 40)], 12);
+const vSplit = bk.measure(split.mesh).volume;
+check("сквозной вырез делит тело на 2 контура", split.outlineCount === 2, `outline=${split.outlineCount}`);
+check("разрез: объём 24000", near(vSplit, 24000, 1e-6), `got ${vSplit}`);
+
+const stlCut = bk.exportSTL(cut1.mesh, "cut");
+check(
+  "STL вырезанного тела валиден",
+  stlCut.startsWith("solid cut") && stlCut.includes("facet normal") && stlCut.includes("endsolid cut")
+);
+
+// --- граф с операцией выреза ---
+let gCut = createFeatureGraph();
+gCut = addFeature(gCut, { id: "sketch-1", kind: "sketch", label: "Эскиз 1", parameters: {}, dependsOn: [], suppressed: false });
+gCut = addFeature(gCut, { id: "extrude-1", kind: "extrude", label: "Выдавливание", parameters: { depth: 12 }, dependsOn: ["sketch-1"], suppressed: false });
+gCut = addFeature(gCut, { id: "cut-1", kind: "cut", label: "Вырез (сквозь)", parameters: {}, dependsOn: ["extrude-1"], suppressed: false });
+const evCut = evaluateFeatureGraph(gCut);
+check("граф с вырезом валиден", evCut.valid, JSON.stringify(evCut.issues));
+check(
+  "порядок: sketch → extrude → cut",
+  JSON.stringify(evCut.order) === JSON.stringify(["sketch-1", "extrude-1", "cut-1"]),
+  evCut.order.join(",")
+);
+const blocked = removeFeature(gCut, "extrude-1");
+check("удаление выдавливания блокируется (зависит cut)", !blocked.removed, blocked.reason ?? "");
+const cutRemoved = removeFeature(gCut, "cut-1");
+check("вырез удаляется", cutRemoved.removed);
+
+// --- сериализация двух эскизов ---
+const twoDoc = JSON.stringify({
+  schema: "mechcraft.project",
+  schemaVersion: 2,
+  units: "mm",
+  document: { name: "Два эскиза", createdWith: "test" },
+  sketches: [
+    { id: "sketch-1", name: "Эскиз 1", points: [], lines: [], circles: [], constraints: [] },
+    { id: "sketch-2", name: "Эскиз 2 · вырез", points: [], lines: [], circles: [], constraints: [] }
+  ],
+  features: [
+    { id: "cut-1", kind: "cut", label: "Вырез (сквозь)", parameters: {}, dependsOn: ["extrude-1"], suppressed: false }
+  ]
+});
+const rt2 = parseProject(twoDoc);
+check("v2: два эскиза переживают roundtrip", rt2.doc.sketches.length === 2, `len=${rt2.doc.sketches.length}`);
+check("v2: узел cut переживает roundtrip", rt2.doc.features.some(f => f.kind === "cut"));
+
+// ---------------------------------------------------------------------------
 console.log("");
 console.log(`Итого: ${passed} ok, ${failed} fail`);
 if (failed > 0) process.exit(1);

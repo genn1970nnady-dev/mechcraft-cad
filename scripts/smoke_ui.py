@@ -152,6 +152,69 @@ with sync_playwright() as p:
     )
     check("размер доступен после всех операций", doc is not None, str(doc))
 
+    # 7б. Булево вырез: + Вырез → второй эскиз → прямоугольник → объём падает
+    def volume_of(text):
+        import re as _re
+
+        m = _re.search(r"Объём:\s*([\d.]+)", text or "")
+        return float(m.group(1)) if m else None
+
+    ro0 = page.text_content("#readout") or ""
+    v0 = volume_of(ro0)
+    check("тело есть до выреза", v0 is not None and v0 > 0, ro0)
+    check("кнопка «+ Вырез» доступна", page.is_enabled("#addCut"))
+    page.click("#addCut")
+    page.wait_for_timeout(500)
+    tree_cut = page.text_content("#tree") or ""
+    check("дерево: эскиз выреза создан", "Эскиз 2 · вырез" in tree_cut, tree_cut)
+    check(
+        "режим эскиза выреза активен",
+        "active" in (page.get_attribute("#modeSketch", "class") or ""),
+    )
+    # Прямоугольник выреза: fit пустого эскиза даёт масштаб ×1.5 к демо-fit,
+    # клики (±60, ±45) дают прямоугольник того же размера, что и базовый,
+    # со сдвигом (+10, +10) мм — гарантированное частичное перекрытие.
+    page.click('button[data-tool="rect"]')
+    box2 = page.locator("#viewport").bounding_box()
+    cx2 = box2["x"] + box2["width"] / 2
+    cy2 = box2["y"] + box2["height"] / 2
+    page.mouse.click(cx2 - 60, cy2 - 45)
+    page.wait_for_timeout(200)
+    page.mouse.click(cx2 + 60, cy2 + 45)
+    page.wait_for_timeout(400)
+    status_cut = page.text_content("#status") or ""
+    check("статус: вырез применён", "вырезов: 1" in status_cut, status_cut)
+    page.click("#modeModel")
+    page.wait_for_timeout(600)
+    ro1 = page.text_content("#readout") or ""
+    v1 = volume_of(ro1)
+    check(
+        "объём уменьшился после выреза",
+        v0 is not None and v1 is not None and v1 < v0 - 1,
+        f"{v0} → {v1}",
+    )
+    tree_count = page.locator(".treeitem").count()
+    check("дерево из 4 узлов", tree_count == 4, str(tree_count))
+    check("кнопка «+ Вырез» заблокирована", not page.is_enabled("#addCut"))
+    page.click("#viewport", position={"x": 420, "y": 320})
+    page.wait_for_timeout(150)
+    page.keyboard.press("Control+z")
+    page.wait_for_timeout(400)
+    v_undo = volume_of(page.text_content("#readout") or "")
+    check(
+        "Ctrl+Z: вырез отменён (объём вернулся)",
+        v_undo is not None and v0 is not None and abs(v_undo - v0) < 1.0,
+        f"{v_undo} vs {v0}",
+    )
+    page.keyboard.press("Control+y")
+    page.wait_for_timeout(400)
+    v_redo = volume_of(page.text_content("#readout") or "")
+    check(
+        "Ctrl+Y: вырез снова применён",
+        v_redo is not None and v1 is not None and abs(v_redo - v1) < 1.0,
+        f"{v_redo} vs {v1}",
+    )
+
     # Политика «без облака»: приложение не ходит никуда, кроме локального сервера
     check(
         "офлайн-политика: внешних запросов нет",

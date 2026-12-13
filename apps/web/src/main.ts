@@ -6,6 +6,7 @@ import {
   addFeature,
   createFeatureGraph,
   evaluateFeatureGraph,
+  removeFeature,
   updateParameters,
   type FeatureGraph
 } from "@mechcraft/feature-graph";
@@ -54,6 +55,9 @@ app.innerHTML = `
         <div class="btnrow">
           <button id="modeModel" class="active">3D модель</button>
           <button id="modeSketch">Эскиз</button>
+        </div>
+        <div class="btnrow">
+          <button id="addCut" disabled>+ Вырез (сквозь)</button>
         </div>
         <h2>Инструменты эскиза</h2>
         <div class="btnrow">
@@ -207,7 +211,11 @@ function bufferGeometry(count: number): THREE.BufferGeometry {
 // ---------------------------------------------------------------------------
 
 const kernel: CadKernel = createLocalKernel();
-let sketch: Sketch = createSketch();
+let sketchBase: Sketch = createSketch();
+let sketchCut: Sketch | null = null;
+/** Активный для редактирования эскиз: базовый (Эскиз 1) или вырез (Эскиз 2). */
+let sketch: Sketch = sketchBase;
+let editingCut = false;
 let graph: FeatureGraph = createFeatureGraph();
 let mode: "model" | "sketch" = "model";
 let tool: "select" | "line" | "rect" | "circle" = "select";
@@ -296,6 +304,14 @@ function syncDepthInput(): void {
   depthInput.value = String(extrudeDepth());
 }
 
+/** Переключает редактируемый эскиз: базовый (Эскиз 1) или вырез (Эскиз 2). */
+function setActiveSketch(cut: boolean): void {
+  editingCut = cut && sketchCut !== null;
+  sketch = editingCut && sketchCut ? sketchCut : sketchBase;
+  selection.clear();
+  dimsSignature = "";
+}
+
 function entityLabel(id: string): string {
   const pi = sketch.points.findIndex(p => p.id === id);
   if (pi >= 0) return `Точка ${pi + 1}`;
@@ -318,23 +334,59 @@ function constraintLabel(c: SketchConstraint): string {
 }
 
 function renderTree(): void {
-  const lineCount = sketch.lines.length;
-  const circleCount = sketch.circles.length;
+  const baseLines = sketchBase.lines.length;
+  const baseCircles = sketchBase.circles.length;
+  const cutLines = sketchCut?.lines.length ?? 0;
+  const cutCircles = sketchCut?.circles.length ?? 0;
   const hasSolid = currentMeshData !== null;
+  const cutItem = sketchCut
+    ? `
+    <div class="treeitem ${mode === "sketch" && editingCut ? "active" : ""}" data-node="sketch-cut">
+      <span>✏️ Эскиз 2 · вырез</span>
+      <span class="muted">${cutLines} лин · ${cutCircles} окр</span>
+    </div>
+    <div class="treeitem" data-node="cut">
+      <span>✂️ Вырез (сквозь)</span>
+      <button class="treeremove" data-remove="cut" title="Удалить вырез">✕</button>
+    </div>`
+    : "";
   treeEl.innerHTML = `
-    <div class="treeitem ${mode === "sketch" ? "active" : ""}" data-node="sketch">
+    <div class="treeitem ${mode === "sketch" && !editingCut ? "active" : ""}" data-node="sketch">
       <span>✏️ Эскиз 1</span>
-      <span class="muted">${lineCount} лин · ${circleCount} окр</span>
+      <span class="muted">${baseLines} лин · ${baseCircles} окр</span>
     </div>
     <div class="treeitem ${mode === "model" ? "active" : ""}" data-node="model">
       <span>🧱 Выдавливание</span>
       <span class="muted">${hasSolid ? `${extrudeDepth()} мм` : "—"}</span>
-    </div>`;
+    </div>${cutItem}`;
   treeEl.querySelectorAll<HTMLElement>(".treeitem").forEach(item => {
     item.addEventListener("click", () => {
       const node = item.dataset.node;
-      if (node === "sketch") setMode("sketch");
-      else setMode("model");
+      if (node === "sketch") {
+        setActiveSketch(false);
+        setMode("sketch");
+      } else if (node === "sketch-cut") {
+        setActiveSketch(true);
+        setMode("sketch");
+      } else setMode("model");
+    });
+  });
+  treeEl.querySelectorAll<HTMLButtonElement>(".treeremove").forEach(btn => {
+    btn.addEventListener("click", e => {
+      e.stopPropagation();
+      if (btn.dataset.remove !== "cut") return;
+      const cutNode = graph.nodes.find(n => n.kind === "cut");
+      if (!cutNode) return;
+      const res = removeFeature(graph, cutNode.id);
+      if (!res.removed) {
+        setStatus(res.reason ?? "Нельзя удалить операцию", "error");
+        return;
+      }
+      graph = res.graph;
+      sketchCut = null;
+      setActiveSketch(false);
+      rebuild();
+      setStatus("Вырез удалён.", "ok");
     });
   });
 }
@@ -454,6 +506,7 @@ function updateActionButtons(): void {
   });
   el<HTMLButtonElement>("#modeModel").classList.toggle("active", mode === "model");
   el<HTMLButtonElement>("#modeSketch").classList.toggle("active", mode === "sketch");
+  el<HTMLButtonElement>("#addCut").disabled = mode !== "model" || sketchCut !== null;
 }
 
 function renderAll(): void {
@@ -676,6 +729,7 @@ function fitSketchView(): void {
 function setMode(next: "model" | "sketch"): void {
   if (mode === next) return;
   mode = next;
+  if (mode === "model" && editingCut) setActiveSketch(false);
   cancelPending();
   tool = "select";
   controls.enableRotate = mode === "model";
@@ -686,7 +740,9 @@ function setMode(next: "model" | "sketch"): void {
   else fitModelView();
   setStatus(
     mode === "sketch"
-      ? "Режим эскиза: рисуйте, выбирайте точки и накладывайте ограничения."
+      ? editingCut
+        ? "Эскиз выреза: нарисуйте замкнутый контур — тело вырежется насквозь."
+        : "Режим эскиза: рисуйте, выбирайте точки и накладывайте ограничения."
       : "Режим 3D: изменяйте размеры справа — тело пересоберётся."
   );
   renderAll();
@@ -1111,7 +1167,7 @@ function applyMesh(data: MeshData): void {
 // --- История (отмена/повтор) ---
 
 function stateSnapshot(): string {
-  return JSON.stringify({ sketch, graph, material });
+  return JSON.stringify({ sketch: sketchBase, sketchCut, graph, material });
 }
 
 function commitHistory(): void {
@@ -1136,12 +1192,16 @@ function restoreHistory(index: number): void {
   if (index < 0 || index >= history.length || index === historyIndex) return;
   const state = JSON.parse(history[index]) as {
     sketch: Sketch;
+    sketchCut?: Sketch | null;
     graph: FeatureGraph;
     material?: string;
   };
   restoring = true;
   historyIndex = index;
-  sketch = state.sketch;
+  sketchBase = state.sketch;
+  sketchCut = state.sketchCut ?? null;
+  editingCut = editingCut && sketchCut !== null;
+  sketch = editingCut && sketchCut ? sketchCut : sketchBase;
   graph = state.graph;
   if (state.material && MATERIALS[state.material]) {
     material = state.material;
@@ -1177,8 +1237,21 @@ function rebuildCore(): void {
     return;
   }
 
-  const solveResult = solveSketch(sketch);
+  const solveResult = solveSketch(sketchBase);
   lastSolve = solveResult;
+  if (
+    sketchCut &&
+    (sketchCut.points.length > 0 || sketchCut.lines.length > 0 || sketchCut.circles.length > 0)
+  ) {
+    const cutSolve = solveSketch(sketchCut);
+    if (!cutSolve.ok) {
+      setStatus("Эскиз выреза: конфликт ограничений — исправьте размеры.", "error");
+      renderTree();
+      renderReadout();
+      updateActionButtons();
+      return;
+    }
+  }
   updateOverlay();
 
   if (!solveResult.ok) {
@@ -1206,12 +1279,12 @@ function rebuildCore(): void {
     return;
   }
 
-  const { loops, issues } = extractProfileLoops(sketch);
+  const { loops, issues } = extractProfileLoops(sketchBase);
   if (loops.length === 0) {
     clearSolid();
     syncVisibility();
     setStatus(
-      sketch.points.length === 0
+      sketchBase.points.length === 0
         ? "Эскиз пуст — выберите инструмент слева и нарисуйте контур."
         : issues.length > 0
           ? issues.join("; ")
@@ -1225,14 +1298,21 @@ function rebuildCore(): void {
 
   try {
     const depth = extrudeDepth();
-    const result = kernel.extrudeProfile(loops, depth);
+    const cutNode = graph.nodes.find(n => n.kind === "cut");
+    const cutLoops =
+      cutNode && !cutNode.suppressed && sketchCut ? extractProfileLoops(sketchCut).loops : [];
+    const result =
+      cutLoops.length > 0
+        ? kernel.extrudeProfileWithCuts(loops, cutLoops, depth)
+        : kernel.extrudeProfile(loops, depth);
     applyMesh(result.mesh);
     syncVisibility();
     const dofText =
       solveResult.dof === 0 ? "эскиз полностью определён" : `свобод: ${solveResult.dof}`;
     const warn = [...issues, ...result.warnings];
+    const cutNote = cutLoops.length > 0 ? ` · вырезов: ${cutLoops.length}` : "";
     setStatus(
-      `Тело пересобрано: ${depth} мм · ${dofText}${warn.length ? ` · ⚠ ${warn.join("; ")}` : ""}`,
+      `Тело пересобрано: ${depth} мм${cutNote} · ${dofText}${warn.length ? ` · ⚠ ${warn.join("; ")}` : ""}`,
       "ok"
     );
   } catch (err) {
@@ -1260,7 +1340,10 @@ function currentProject(): ProjectDoc {
     units: "mm",
     document: { name: "Новый проект", createdWith: "MechCraft CAD 1.2 Parametric Core" },
     material,
-    sketches: [{ id: "sketch-1", name: "Эскиз 1", ...sketch }],
+    sketches: [
+      { id: "sketch-1", name: "Эскиз 1", ...sketchBase },
+      ...(sketchCut ? [{ id: "sketch-2", name: "Эскиз 2 · вырез", ...sketchCut }] : [])
+    ],
     features: graph.nodes.map(n => ({ ...n, dependsOn: [...n.dependsOn] }))
   };
 }
@@ -1274,7 +1357,10 @@ function download(blob: Blob, name: string): void {
 }
 
 function newProject(): void {
-  sketch = createSketch();
+  sketchBase = createSketch();
+  sketchCut = null;
+  editingCut = false;
+  sketch = sketchBase;
   graph = baseGraph();
   selection.clear();
   clearSolid();
@@ -1291,7 +1377,7 @@ function applyProject(doc: ProjectDoc, migratedFrom?: number): void {
   material = doc.material && MATERIALS[doc.material] ? doc.material : "PLA";
   materialSelect.value = material;
   const sketchDoc = doc.sketches[0];
-  sketch = sketchDoc
+  sketchBase = sketchDoc
     ? {
         points: sketchDoc.points.map(p => ({ ...p })),
         lines: sketchDoc.lines.map(l => ({ ...l })),
@@ -1299,6 +1385,17 @@ function applyProject(doc: ProjectDoc, migratedFrom?: number): void {
         constraints: sketchDoc.constraints.map(c => ({ ...c, targets: [...c.targets] }))
       }
     : createSketch();
+  const cutDoc = doc.sketches.find(s => s.id === "sketch-2") ?? doc.sketches[1];
+  sketchCut = cutDoc
+    ? {
+        points: cutDoc.points.map(p => ({ ...p })),
+        lines: cutDoc.lines.map(l => ({ ...l })),
+        circles: cutDoc.circles.map(c => ({ ...c })),
+        constraints: cutDoc.constraints.map(c => ({ ...c, targets: [...c.targets] }))
+      }
+    : null;
+  editingCut = false;
+  sketch = sketchBase;
   let nodes = doc.features.map(n => ({ ...n, dependsOn: [...n.dependsOn] }));
   if (!nodes.some(n => n.kind === "sketch")) {
     nodes = [
@@ -1334,6 +1431,25 @@ function applyProject(doc: ProjectDoc, migratedFrom?: number): void {
       ? { ...n, dependsOn: [sketchId] }
       : n
   );
+  // Нормализация выреза: узел cut и эскиз-2 существуют только вместе
+  const hasCutNode = nodes.some(n => n.kind === "cut");
+  const extrudeId = nodes.find(n => n.kind === "extrude" || n.kind === "body")?.id ?? "extrude-1";
+  if (sketchCut && !hasCutNode) {
+    nodes.push({
+      id: "cut-1",
+      kind: "cut",
+      label: "Вырез (сквозь)",
+      parameters: {},
+      dependsOn: [extrudeId],
+      suppressed: false
+    });
+  } else if (!sketchCut && hasCutNode) {
+    nodes = nodes.filter(n => n.kind !== "cut");
+  } else if (hasCutNode) {
+    nodes = nodes.map(n =>
+      n.kind === "cut" && n.dependsOn.length === 0 ? { ...n, dependsOn: [extrudeId] } : n
+    );
+  }
   graph = { nodes };
   selection.clear();
   resetHistory();
@@ -1522,6 +1638,26 @@ window.addEventListener("keydown", e => {
 // Панель инструментов: обработчики
 // ---------------------------------------------------------------------------
 
+el<HTMLButtonElement>("#addCut").addEventListener("click", () => {
+  if (sketchCut) return;
+  sketchCut = createSketch();
+  const extrudeId = graph.nodes.find(n => n.kind === "extrude" || n.kind === "body")?.id ?? "extrude-1";
+  graph = addFeature(graph, {
+    id: "cut-1",
+    kind: "cut",
+    label: "Вырез (сквозь)",
+    parameters: {},
+    dependsOn: [extrudeId],
+    suppressed: false
+  });
+  setActiveSketch(true);
+  rebuild();
+  setMode("sketch");
+  setStatus(
+    "Нарисуйте контур выреза — тело вырежется насквозь. Нажмите «3D модель» для результата.",
+    "ok"
+  );
+});
 el<HTMLButtonElement>("#modeModel").addEventListener("click", () => setMode("model"));
 el<HTMLButtonElement>("#modeSketch").addEventListener("click", () => setMode("sketch"));
 
@@ -1589,7 +1725,10 @@ el<HTMLButtonElement>("#stl").addEventListener("click", () => {
 // ---------------------------------------------------------------------------
 
 function seedDemo(): void {
-  sketch = createSketch();
+  sketchBase = createSketch();
+  sketchCut = null;
+  editingCut = false;
+  sketch = sketchBase;
   const p0 = { id: "p0", x: 0, y: 0, fixed: true };
   const p1 = { id: "p1", x: 60, y: 0 };
   const p2 = { id: "p2", x: 60, y: 40 };

@@ -8,6 +8,16 @@
  */
 
 import earcut from "earcut";
+import type { MultiPolygon, Polygon } from "polygon-clipping";
+import * as pcModule from "polygon-clipping";
+
+/**
+ * polygon-clipping — CJS-пакет: в ESM-окружении Node именованный экспорт
+ * может не детектироваться, поэтому берём функцию через default-interop.
+ */
+const difference: typeof pcModule.difference = (
+  pcModule as unknown as { default?: typeof pcModule }
+).default?.difference ?? pcModule.difference;
 
 export interface KernelStatus {
   available: boolean;
@@ -55,6 +65,12 @@ export interface CadKernel {
    * петли внутри него — отверстия. Петли вне контура игнорируются с предупреждением.
    */
   extrudeProfile(loops: ProfileLoop[], depth: number): ExtrudeResult;
+  /**
+   * Сквозной вырез (planar boolean): базовый профиль минус контуры выреза.
+   * Каждый контур выреза вырезается насквозь (0..depth). Точная операция
+   * для призматических тел (2.5D). Позже заменится B-rep-ядром (OCCT).
+   */
+  extrudeProfileWithCuts(base: ProfileLoop[], cuts: ProfileLoop[], depth: number): ExtrudeResult;
   measure(mesh: MeshData): MeshMeasure;
   /** Экспорт в ASCII STL. */
   exportSTL(mesh: MeshData, name?: string): string;
@@ -146,45 +162,170 @@ function prepareLoops(loops: ProfileLoop[], warnings: string[]): PreparedLoop[] 
   return prepared;
 }
 
-/** Канонический порядок: внешний контур, затем отверстия (важен для капов и earcut). */
-function orderedLoops(prepared: PreparedLoop[]): PreparedLoop[] {
-  const outline = prepared.find(l => !l.isHole);
-  if (!outline) return [];
-  return [outline, ...prepared.filter(l => l.isHole)];
+function assertDepth(depth: number): void {
+  if (!Number.isFinite(depth) || depth <= 0) {
+    throw new Error("Глубина выдавливания должна быть положительным числом");
+  }
 }
 
-function triangulateCaps(
-  ordered: PreparedLoop[]
-): { indices: number[]; vertexCount: number } {
-  const vertices: number[] = [];
-  const holes: number[] = [];
-  let offset = 0;
-  for (const [i, loop] of ordered.entries()) {
-    if (i > 0) holes.push(offset);
-    for (const [x, y] of loop.polygon) vertices.push(x, y);
-    offset += loop.polygon.length;
+/** Регион (полигон с отверстиями) в канонических ветрах: exterior CCW, holes CW. */
+interface Region {
+  exterior: Array<[number, number]>;
+  holes: Array<Array<[number, number]>>;
+}
+
+function preparedToRegion(prepared: PreparedLoop[]): Region {
+  const outline = prepared.find(l => !l.isHole);
+  if (!outline) throw new Error("Нет внешнего контура");
+  return { exterior: outline.polygon, holes: prepared.filter(l => l.isHole).map(l => l.polygon) };
+}
+
+function preparedToPolygon(prepared: PreparedLoop[]): Polygon {
+  const region = preparedToRegion(prepared);
+  return [region.exterior, ...region.holes];
+}
+
+/** Контур выреза → полигон (CCW); вырожденные контуры отбрасываются. */
+function loopToPolygon(loop: ProfileLoop): Polygon | null {
+  let poly: Array<[number, number]>;
+  if (loop.kind === "circle") {
+    if (loop.r <= 1e-9) return null;
+    poly = circleToPolygon(loop.center, loop.r);
+  } else {
+    if (loop.points.length < 3) return null;
+    poly = loop.points.map(p => [...p] as [number, number]);
   }
-  if (ordered.length === 0) return { indices: [], vertexCount: 0 };
-  const raw = earcut(vertices, holes, 2);
-  // Нормализуем ориентацию: верхняя крышка — CCW (нормаль +Z).
-  let ccw = true;
-  for (let t = 0; t + 2 < raw.length; t += 3) {
-    const ax = vertices[raw[t] * 2], ay = vertices[raw[t] * 2 + 1];
-    const bx = vertices[raw[t + 1] * 2], by = vertices[raw[t + 1] * 2 + 1];
-    const cx = vertices[raw[t + 2] * 2], cy = vertices[raw[t + 2] * 2 + 1];
-    const cross = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
-    if (Math.abs(cross) > 1e-14) {
-      ccw = cross > 0;
-      break;
+  if (Math.abs(signedArea(poly)) <= 1e-12) return null;
+  return [ensureWinding(poly, true)];
+}
+
+/** Результат boolean → регионы (Polygon и MultiPolygon на рантайме). */
+function toRegions(geom: MultiPolygon, warnings: string[]): Region[] {
+  const arr = geom as unknown as unknown[];
+  const probe = (arr?.[0] as unknown as Array<unknown> | undefined)?.[0] as unknown;
+  const polygons: Polygon[] =
+    typeof probe === "number" ? [geom as unknown as Polygon] : (arr as Polygon[]);
+  const regions: Region[] = [];
+  for (const polygon of polygons) {
+    if (!Array.isArray(polygon) || polygon.length === 0) continue;
+    const exterior = ensureWinding(polygon[0], true);
+    if (Math.abs(signedArea(exterior)) <= 1e-12) continue;
+    const holes = polygon
+      .slice(1)
+      .map(h => ensureWinding(h, false))
+      .filter(h => Math.abs(signedArea(h)) > 1e-12);
+    regions.push({ exterior, holes });
+  }
+  if (regions.length === 0 && polygons.length > 0) {
+    warnings.push("Вырез не оставил материала");
+  }
+  return regions;
+}
+
+/**
+ * Общий построитель призмы из регионов: крышки (earcut по региону)
+ * + боковые стенки. Для одного региона даёт байт-в-байт прежний результат.
+ */
+function buildPrism(regions: Region[], depth: number, warnings: string[]): ExtrudeResult {
+  if (regions.length === 0) {
+    throw new Error("Нет замкнутого контура для выдавливания");
+  }
+
+  // --- Крышки: по региону свой earcut, глобальные индексы ---
+  const flat2d: number[] = [];
+  const capIndices: number[] = [];
+  let vertexBase = 0;
+  for (const region of regions) {
+    const rings = [region.exterior, ...region.holes];
+    const vertices: number[] = [];
+    const holeStarts: number[] = [];
+    let offset = 0;
+    rings.forEach((ring, i) => {
+      if (i > 0) holeStarts.push(offset);
+      for (const [x, y] of ring) {
+        vertices.push(x, y);
+        flat2d.push(x, y);
+      }
+      offset += ring.length;
+    });
+    const local = earcut(vertices, holeStarts, 2);
+    // Нормализуем ориентацию: верхняя крышка — CCW (нормаль +Z).
+    let ccw = true;
+    for (let t = 0; t + 2 < local.length; t += 3) {
+      const ax = vertices[local[t] * 2], ay = vertices[local[t] * 2 + 1];
+      const bx = vertices[local[t + 1] * 2], by = vertices[local[t + 1] * 2 + 1];
+      const cx = vertices[local[t + 2] * 2], cy = vertices[local[t + 2] * 2 + 1];
+      const cross = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+      if (Math.abs(cross) > 1e-14) {
+        ccw = cross > 0;
+        break;
+      }
+    }
+    for (let t = 0; t + 2 < local.length; t += 3) {
+      const a = local[t], b = local[t + 1], c = local[t + 2];
+      if (ccw) capIndices.push(vertexBase + a, vertexBase + b, vertexBase + c);
+      else capIndices.push(vertexBase + a, vertexBase + c, vertexBase + b);
+    }
+    vertexBase += vertices.length / 2;
+  }
+  const vertexCount = vertexBase;
+  if (capIndices.length === 0) {
+    throw new Error("Контур не удалось триангулировать");
+  }
+
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const indices: number[] = [];
+
+  // --- Крышки: vertexCount вершин на z=0, vertexCount на z=depth ---
+  for (let i = 0; i < vertexCount; i++) {
+    positions.push(flat2d[i * 2], flat2d[i * 2 + 1], 0);
+    normals.push(0, 0, -1);
+  }
+  const topOffset = vertexCount;
+  for (let i = 0; i < vertexCount; i++) {
+    positions.push(flat2d[i * 2], flat2d[i * 2 + 1], depth);
+    normals.push(0, 0, 1);
+  }
+  // нижняя крышка — CW сверху (нормаль -Z), верхняя — CCW
+  for (let t = 0; t + 2 < capIndices.length; t += 3) {
+    const a = capIndices[t], b = capIndices[t + 1], c = capIndices[t + 2];
+    indices.push(a, c, b);
+    indices.push(topOffset + a, topOffset + b, topOffset + c);
+  }
+
+  // --- Боковые стенки: плоские грани, 4 уникальные вершины на ребро ---
+  let holeCount = 0;
+  for (const region of regions) {
+    holeCount += region.holes.length;
+    for (const poly of [region.exterior, ...region.holes]) {
+      for (let i = 0; i < poly.length; i++) {
+        const [x1, y1] = poly[i];
+        const [x2, y2] = poly[(i + 1) % poly.length];
+        const dx = x2 - x1;
+        const dy = y2 - y1;
+        const len = Math.hypot(dx, dy);
+        if (len < 1e-12) continue;
+        const nx = dy / len;
+        const ny = -dx / len;
+        const base = positions.length / 3;
+        positions.push(x1, y1, 0, x2, y2, 0, x2, y2, depth, x1, y1, depth);
+        for (let k = 0; k < 4; k++) normals.push(nx, ny, 0);
+        indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
+      }
     }
   }
-  const indices: number[] = [];
-  if (ccw) {
-    indices.push(...raw);
-  } else {
-    for (let t = 0; t + 2 < raw.length; t += 3) indices.push(raw[t], raw[t + 2], raw[t + 1]);
-  }
-  return { indices, vertexCount: vertices.length / 2 };
+
+  return {
+    mesh: {
+      positions: Float32Array.from(positions),
+      normals: Float32Array.from(normals),
+      indices: Uint32Array.from(indices)
+    },
+    outlineCount: regions.length,
+    holeCount,
+    warnings
+  };
 }
 
 export function createLocalKernel(): CadKernel {
@@ -199,75 +340,37 @@ export function createLocalKernel(): CadKernel {
 
     extrudeProfile(loops: ProfileLoop[], depth: number): ExtrudeResult {
       const warnings: string[] = [];
-      if (!Number.isFinite(depth) || depth <= 0) {
-        throw new Error("Глубина выдавливания должна быть положительным числом");
-      }
+      assertDepth(depth);
       const prepared = prepareLoops(loops, warnings);
       if (prepared.length === 0) {
         throw new Error("Нет замкнутого контура для выдавливания");
       }
-      const ordered = orderedLoops(prepared);
-      const { indices: capIndices, vertexCount } = triangulateCaps(ordered);
-      if (capIndices.length === 0) {
-        throw new Error("Контур не удалось триангулировать");
-      }
+      return buildPrism([preparedToRegion(prepared)], depth, warnings);
+    },
 
-      const positions: number[] = [];
-      const normals: number[] = [];
-      const indices: number[] = [];
-
-      // --- Крышки: vertexCount вершин на z=0, vertexCount на z=depth ---
-      const flat2d: number[] = [];
-      for (const loop of ordered)
-        for (const [x, y] of loop.polygon) flat2d.push(x, y);
-
-      for (let i = 0; i < vertexCount; i++) {
-        positions.push(flat2d[i * 2], flat2d[i * 2 + 1], 0);
-        normals.push(0, 0, -1);
+    extrudeProfileWithCuts(baseLoops: ProfileLoop[], cutLoops: ProfileLoop[], depth: number): ExtrudeResult {
+      const warnings: string[] = [];
+      assertDepth(depth);
+      const prepared = prepareLoops(baseLoops, warnings);
+      if (prepared.length === 0) {
+        throw new Error("Нет замкнутого контура для выдавливания");
       }
-      const topOffset = vertexCount;
-      for (let i = 0; i < vertexCount; i++) {
-        positions.push(flat2d[i * 2], flat2d[i * 2 + 1], depth);
-        normals.push(0, 0, 1);
+      let geom: MultiPolygon = [preparedToPolygon(prepared)];
+      let cutCount = 0;
+      for (const cut of cutLoops) {
+        const poly = loopToPolygon(cut);
+        if (!poly) continue;
+        cutCount++;
+        geom = difference(geom, poly);
       }
-      // нижняя крышка — CW сверху (нормаль -Z), верхняя — CCW
-      for (let t = 0; t + 2 < capIndices.length; t += 3) {
-        const a = capIndices[t], b = capIndices[t + 1], c = capIndices[t + 2];
-        indices.push(a, c, b);
-        indices.push(topOffset + a, topOffset + b, topOffset + c);
+      if (cutCount === 0) {
+        return buildPrism([preparedToRegion(prepared)], depth, warnings);
       }
-
-      // --- Боковые стенки: плоские грани, 4 уникальные вершины на ребро ---
-      for (const loop of prepared) {
-        const poly = loop.polygon;
-        for (let i = 0; i < poly.length; i++) {
-          const [x1, y1] = poly[i];
-          const [x2, y2] = poly[(i + 1) % poly.length];
-          const dx = x2 - x1;
-          const dy = y2 - y1;
-          const len = Math.hypot(dx, dy);
-          if (len < 1e-12) continue;
-          const nx = dy / len;
-          const ny = -dx / len;
-          const base = positions.length / 3;
-          positions.push(x1, y1, 0, x2, y2, 0, x2, y2, depth, x1, y1, depth);
-          for (let k = 0; k < 4; k++) normals.push(nx, ny, 0);
-          indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
-        }
+      const regions = toRegions(geom, warnings);
+      if (regions.length === 0) {
+        throw new Error("Вырез полностью удалил тело — измените контур выреза");
       }
-
-      const outlineCount = prepared.filter(l => !l.isHole).length;
-      const holeCount = prepared.filter(l => l.isHole).length;
-      return {
-        mesh: {
-          positions: Float32Array.from(positions),
-          normals: Float32Array.from(normals),
-          indices: Uint32Array.from(indices)
-        },
-        outlineCount,
-        holeCount,
-        warnings
-      };
+      return buildPrism(regions, depth, warnings);
     },
 
     measure(mesh: MeshData): MeshMeasure {

@@ -72,3 +72,15 @@ input[type=file] { display: none; }
   .topbar { padding: 0 9px; }
   .tag { display: none; }
 }
+
+/* Кнопка удаления узла выреза в дереве */
+.treeitem .treeremove {
+  margin-left: auto;
+  background: transparent;
+  border: none;
+  color: #8aa0b8;
+  cursor: pointer;
+  font-size: 12px;
+  padding: 2px 6px;
+}
+.treeitem .treeremove:hover { color: #ff7b72; }
