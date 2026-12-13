@@ -1,0 +1,1649 @@
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import "./style.css";
+import { createLocalKernel, type CadKernel, type MeshData } from "@mechcraft/cad-kernel";
+import {
+  addFeature,
+  createFeatureGraph,
+  evaluateFeatureGraph,
+  updateParameters,
+  type FeatureGraph
+} from "@mechcraft/feature-graph";
+import { parseProject, serializeProject, type ProjectDoc } from "@mechcraft/project-format";
+import {
+  addConstraint,
+  createSketch,
+  extractProfileLoops,
+  findCircle,
+  findLine,
+  findPoint,
+  removeConstraint,
+  setConstraintValue,
+  setPointFixed,
+  solveSketch,
+  type Sketch,
+  type SketchConstraint,
+  type SolveResult
+} from "@mechcraft/sketch-solver";
+
+// ---------------------------------------------------------------------------
+// DOM
+// ---------------------------------------------------------------------------
+
+const app = document.querySelector<HTMLDivElement>("#app");
+if (!app) throw new Error("Application root #app was not found");
+
+app.innerHTML = `
+  <div class="shell">
+    <header class="topbar">
+      <div class="brand">⚙ <b>MechCraft</b> CAD <span class="tag">1.2 PARAMETRIC CORE</span></div>
+      <div class="toolbar">
+        <button id="new">Новый</button>
+        <button id="undo" title="Отменить (Ctrl+Z)" disabled>↶</button>
+        <button id="redo" title="Повторить (Ctrl+Y)" disabled>↷</button>
+        <span id="historyLabel" class="muted" style="font-size:11px"></span>
+        <button id="save">Сохранить JSON</button>
+        <button id="open">Открыть</button>
+        <button id="stl" class="primary">Экспорт STL</button>
+        <input id="fileInput" type="file" accept=".json,application/json">
+      </div>
+    </header>
+    <main class="workspace">
+      <aside class="panel left">
+        <h2>Режим</h2>
+        <div class="btnrow">
+          <button id="modeModel" class="active">3D модель</button>
+          <button id="modeSketch">Эскиз</button>
+        </div>
+        <h2>Инструменты эскиза</h2>
+        <div class="btnrow">
+          <button data-tool="select" class="active">Выбор</button>
+          <button data-tool="line">Линия</button>
+        </div>
+        <div class="btnrow">
+          <button data-tool="rect">Прямоугольник</button>
+          <button data-tool="circle">Окружность</button>
+        </div>
+        <h2>Ограничения и размеры</h2>
+        <div class="btnrow">
+          <button id="cDistance" disabled>Расстояние</button>
+          <button id="cRadius" disabled>Радиус</button>
+        </div>
+        <div class="btnrow">
+          <button id="cHoriz" disabled>Горизонталь</button>
+          <button id="cVert" disabled>Вертикаль</button>
+        </div>
+        <div class="btnrow">
+          <button id="cCoinc" disabled>Совпадение</button>
+          <button id="cTangent" disabled>Касание</button>
+        </div>
+        <div class="btnrow">
+          <button id="cFix" disabled>Закрепить</button>
+          <button id="cDelete" disabled>Удалить ⌫</button>
+        </div>
+        <h2>Дерево модели</h2>
+        <div id="tree"></div>
+        <div class="status" id="status"></div>
+      </aside>
+      <section class="viewport" id="viewport">
+        <div class="viewport-hint" id="hint"></div>
+      </section>
+      <aside class="panel right">
+        <h2>Размеры</h2>
+        <div class="dimlist" id="dims"></div>
+        <h2>Выдавливание</h2>
+        <div class="rowfield">Глубина, мм <input id="depth" type="number" min="0.1" step="0.5" value="12"></div>
+        <h2>Материал</h2>
+        <div class="rowfield">Материал <select id="material" aria-label="Материал"></select></div>
+        <h2>Ограничения</h2>
+        <div class="clist" id="constraints"></div>
+        <h2>Инспектор</h2>
+        <div id="readout" class="small"></div>
+        <div class="small muted" id="kernelInfo" style="margin-top:8px"></div>
+      </aside>
+    </main>
+  </div>`;
+
+const viewport = el<HTMLElement>("#viewport");
+const statusEl = el<HTMLElement>("#status");
+const hintEl = el<HTMLElement>("#hint");
+const treeEl = el<HTMLElement>("#tree");
+const dimsEl = el<HTMLElement>("#dims");
+const constraintsEl = el<HTMLElement>("#constraints");
+const readoutEl = el<HTMLElement>("#readout");
+const kernelInfoEl = el<HTMLElement>("#kernelInfo");
+const depthInput = el<HTMLInputElement>("#depth");
+const fileInput = el<HTMLInputElement>("#fileInput");
+const materialSelect = el<HTMLSelectElement>("#material");
+const undoBtn = el<HTMLButtonElement>("#undo");
+const redoBtn = el<HTMLButtonElement>("#redo");
+const historyLabel = el<HTMLElement>("#historyLabel");
+
+function sel<T extends HTMLElement>(id: string): T {
+  const node = document.querySelector<T>(id);
+  if (!node) throw new Error(`Element ${id} not found`);
+  return node;
+}
+function el<T extends HTMLElement>(id: string): T {
+  return sel<T>(id);
+}
+
+// ---------------------------------------------------------------------------
+// Сцена Three.js
+// ---------------------------------------------------------------------------
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0d141e);
+const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 5000);
+camera.up.set(0, 0, 1);
+camera.position.set(145, -160, 125);
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+viewport.appendChild(renderer.domElement);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.target.set(30, 20, 5);
+scene.add(new THREE.HemisphereLight(0xdceaff, 0x40516a, 2));
+const keyLight = new THREE.DirectionalLight(0xffffff, 2);
+keyLight.position.set(-80, -100, 180);
+scene.add(keyLight);
+const grid = new THREE.GridHelper(300, 30, 0x47617e, 0x26384c);
+grid.rotation.x = Math.PI / 2;
+grid.position.z = -0.15;
+scene.add(grid);
+scene.add(new THREE.AxesHelper(45));
+
+const solidGroup = new THREE.Group();
+scene.add(solidGroup);
+const sketchGroup = new THREE.Group();
+scene.add(sketchGroup);
+
+const solidMaterial = new THREE.MeshStandardMaterial({
+  color: 0x5ca9df,
+  metalness: 0.25,
+  roughness: 0.4
+});
+
+// Геометрия эскиза (пересобирается при каждом решении)
+let pointCloud: THREE.Points | null = null;
+let edgeLines: THREE.LineSegments | null = null;
+
+// Предпросмотр инструментов
+const previewMaterial = new THREE.LineBasicMaterial({
+  color: 0xffe066,
+  depthTest: false,
+  transparent: true,
+  opacity: 0.95
+});
+const pointMaterial = new THREE.PointsMaterial({
+  size: 8,
+  sizeAttenuation: false,
+  vertexColors: true,
+  depthTest: false
+});
+const edgeMaterial = new THREE.LineBasicMaterial({ vertexColors: true, depthTest: false });
+const previewLine = new THREE.Line(
+  bufferGeometry(2),
+  previewMaterial
+);
+const previewRect = new THREE.Line(bufferGeometry(5), previewMaterial);
+const previewCircle = new THREE.LineLoop(bufferGeometry(64), previewMaterial);
+previewLine.renderOrder = 20;
+previewRect.renderOrder = 20;
+previewCircle.renderOrder = 20;
+previewLine.visible = false;
+previewRect.visible = false;
+previewCircle.visible = false;
+sketchGroup.add(previewLine, previewRect, previewCircle);
+
+function bufferGeometry(count: number): THREE.BufferGeometry {
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(count * 3), 3));
+  return geo;
+}
+
+// ---------------------------------------------------------------------------
+// Состояние приложения
+// ---------------------------------------------------------------------------
+
+const kernel: CadKernel = createLocalKernel();
+let sketch: Sketch = createSketch();
+let graph: FeatureGraph = createFeatureGraph();
+let mode: "model" | "sketch" = "model";
+let tool: "select" | "line" | "rect" | "circle" = "select";
+const selection = new Set<string>();
+let lastSolve: SolveResult | null = null;
+let solidMesh: THREE.Mesh | null = null;
+let currentMeshData: MeshData | null = null;
+
+// Материалы (плотность, г/см³)
+const MATERIALS: Record<string, { name: string; density: number }> = {
+  PLA: { name: "PLA", density: 1.24 },
+  ABS: { name: "ABS", density: 1.04 },
+  PETG: { name: "PETG", density: 1.27 },
+  PA: { name: "Полиамид", density: 1.15 },
+  AL: { name: "Алюминий", density: 2.7 },
+  STEEL: { name: "Сталь", density: 7.85 },
+  COPPER: { name: "Медь", density: 8.96 },
+  BRASS: { name: "Латунь", density: 8.5 },
+  TITANIUM: { name: "Титан", density: 4.51 }
+};
+let material = "PLA";
+
+// История (отмена/повтор): до 100 состояний
+const HISTORY_LIMIT = 100;
+let history: string[] = [];
+let historyIndex = -1;
+let restoring = false;
+
+// Состояние инструментов
+let chainStartId: string | null = null;
+let lastChainId: string | null = null;
+let rectFirst: { id: string; x: number; y: number } | null = null;
+let circleCenterId: string | null = null;
+let dragState: { id: string; moved: boolean; startX: number; startY: number } | null = null;
+let downPos: { x: number; y: number } | null = null;
+let cursorWorld: THREE.Vector3 | null = null;
+
+let idSeq = 0;
+function nextId(prefix: string): string {
+  idSeq += 1;
+  return `${prefix}${Date.now().toString(36)}${idSeq.toString(36)}`;
+}
+
+const HINT_MODEL = "ЛКМ — вращение · колёсико — масштаб · ПКМ — перемещение";
+const HINT_SKETCH =
+  "ЛКМ — выбор и создание · точки перетаскиваются · ПКМ/ESC — завершить цепочку · DEL — удалить";
+
+// ---------------------------------------------------------------------------
+// Статус, дерево, панели
+// ---------------------------------------------------------------------------
+
+function setStatus(text: string, kind: "info" | "error" | "ok" = "info"): void {
+  statusEl.textContent = text;
+  statusEl.classList.toggle("error", kind === "error");
+  statusEl.classList.toggle("ok", kind === "ok");
+}
+
+function baseGraph(): FeatureGraph {
+  let g = createFeatureGraph();
+  g = addFeature(g, {
+    id: "sketch-1",
+    kind: "sketch",
+    label: "Эскиз 1",
+    parameters: {},
+    dependsOn: [],
+    suppressed: false
+  });
+  g = addFeature(g, {
+    id: "extrude-1",
+    kind: "extrude",
+    label: "Выдавливание",
+    parameters: { depth: 12 },
+    dependsOn: ["sketch-1"],
+    suppressed: false
+  });
+  return g;
+}
+
+function extrudeDepth(): number {
+  const node = graph.nodes.find(n => n.kind === "extrude" || n.kind === "body");
+  const value = Number(node?.parameters.depth);
+  return Number.isFinite(value) && value > 0 ? value : 12;
+}
+
+function syncDepthInput(): void {
+  depthInput.value = String(extrudeDepth());
+}
+
+function entityLabel(id: string): string {
+  const pi = sketch.points.findIndex(p => p.id === id);
+  if (pi >= 0) return `Точка ${pi + 1}`;
+  const li = sketch.lines.findIndex(l => l.id === id);
+  if (li >= 0) return `Линия ${li + 1}`;
+  const ci = sketch.circles.findIndex(c => c.id === id);
+  if (ci >= 0) return `Окружность ${ci + 1}`;
+  return id;
+}
+
+function constraintLabel(c: SketchConstraint): string {
+  switch (c.type) {
+    case "coincident": return `Совпадение · ${entityLabel(c.targets[0])}–${entityLabel(c.targets[1])}`;
+    case "horizontal": return `Горизонталь · ${entityLabel(c.targets[0])}`;
+    case "vertical": return `Вертикаль · ${entityLabel(c.targets[0])}`;
+    case "tangent": return `Касание · ${entityLabel(c.targets[0])}–${entityLabel(c.targets[1])}`;
+    case "distance": return `Расстояние · ${entityLabel(c.targets[0])}–${entityLabel(c.targets[1])}`;
+    case "radius": return `Радиус · ${entityLabel(c.targets[0])}`;
+  }
+}
+
+function renderTree(): void {
+  const lineCount = sketch.lines.length;
+  const circleCount = sketch.circles.length;
+  const hasSolid = currentMeshData !== null;
+  treeEl.innerHTML = `
+    <div class="treeitem ${mode === "sketch" ? "active" : ""}" data-node="sketch">
+      <span>✏️ Эскиз 1</span>
+      <span class="muted">${lineCount} лин · ${circleCount} окр</span>
+    </div>
+    <div class="treeitem ${mode === "model" ? "active" : ""}" data-node="model">
+      <span>🧱 Выдавливание</span>
+      <span class="muted">${hasSolid ? `${extrudeDepth()} мм` : "—"}</span>
+    </div>`;
+  treeEl.querySelectorAll<HTMLElement>(".treeitem").forEach(item => {
+    item.addEventListener("click", () => {
+      const node = item.dataset.node;
+      if (node === "sketch") setMode("sketch");
+      else setMode("model");
+    });
+  });
+}
+
+let dimsSignature = "";
+function renderDims(force = false): void {
+  const dims = sketch.constraints.filter(c => c.type === "distance" || c.type === "radius");
+  const signature = dims.map(d => d.id).join("|");
+  if (force || signature !== dimsSignature) {
+    dimsSignature = signature;
+    if (dims.length === 0) {
+      dimsEl.innerHTML =
+        '<div class="empty-hint">Нет размеров. Выделите две точки → «Расстояние» или окружность → «Радиус».</div>';
+      return;
+    }
+    let dCount = 0;
+    let rCount = 0;
+    dimsEl.innerHTML = dims
+      .map(d => {
+        const label = d.type === "distance" ? `D${++dCount}` : `R${++rCount}`;
+        return `<div class="dimrow">
+          <span class="dlabel">${label}</span>
+          <input type="number" step="0.1" min="0.1" value="${d.value ?? 1}" data-did="${d.id}">
+          <span class="dunit">мм</span>
+        </div>`;
+      })
+      .join("");
+    dimsEl.querySelectorAll<HTMLInputElement>("input[data-did]").forEach(input => {
+      input.addEventListener("input", () => {
+        const value = Number(input.value);
+        if (setConstraintValue(sketch, input.dataset.did ?? "", value)) {
+          rebuild();
+        }
+      });
+    });
+    return;
+  }
+  // Обновить значения без пересборки DOM (не ломаем фокус ввода)
+  dimsEl.querySelectorAll<HTMLInputElement>("input[data-did]").forEach(input => {
+    const c = sketch.constraints.find(k => k.id === input.dataset.did);
+    if (c && document.activeElement !== input) input.value = String(c.value ?? "");
+  });
+}
+
+function renderConstraints(): void {
+  const geo = sketch.constraints.filter(
+    c => c.type !== "distance" && c.type !== "radius"
+  );
+  if (geo.length === 0) {
+    constraintsEl.innerHTML =
+      '<div class="empty-hint">Нет ограничений. Выделите объекты и примените кнопки слева.</div>';
+    return;
+  }
+  constraintsEl.innerHTML = geo
+    .map(
+      c => `<div class="crow">
+        <span>${constraintLabel(c)}</span>
+        <button data-kid="${c.id}" title="Убрать ограничение">✕</button>
+      </div>`
+    )
+    .join("");
+  constraintsEl.querySelectorAll<HTMLButtonElement>("button[data-kid]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      if (removeConstraint(sketch, btn.dataset.kid ?? "")) {
+        renderConstraints();
+        rebuild();
+      }
+    });
+  });
+}
+
+function renderReadout(): void {
+  const lines: string[] = [];
+  if (currentMeshData) {
+    const m = kernel.measure(currentMeshData);
+    const sx = m.bbox.max[0] - m.bbox.min[0];
+    const sy = m.bbox.max[1] - m.bbox.min[1];
+    const sz = m.bbox.max[2] - m.bbox.min[2];
+    lines.push(`Габарит: ${sx.toFixed(1)} × ${sy.toFixed(1)} × ${sz.toFixed(1)} мм`);
+    lines.push(`Объём: ${m.volume.toFixed(1)} мм³`);
+    const mat = MATERIALS[material] ?? MATERIALS.PLA;
+    lines.push(`Масса (${mat.name}): ${((m.volume / 1000) * mat.density).toFixed(2)} г`);
+    lines.push(`Площадь: ${m.area.toFixed(1)} мм²`);
+  } else {
+    lines.push("Тело не построено.");
+  }
+  if (lastSolve) {
+    lines.push(
+      lastSolve.dof === 0
+        ? "Эскиз полностью определён (0 свобод)"
+        : `Свободных степеней: ${lastSolve.dof}`
+    );
+    lines.push(`Итераций решателя: ${lastSolve.iterations}`);
+  }
+  readoutEl.innerHTML = lines.join("<br>");
+}
+
+function updateActionButtons(): void {
+  const points = [...selection].filter(id => findPoint(sketch, id));
+  const lines = [...selection].filter(id => findLine(sketch, id));
+  const circles = [...selection].filter(id => findCircle(sketch, id));
+  const inSketch = mode === "sketch";
+  const on = (id: string, active: boolean) => {
+    el<HTMLButtonElement>(id).disabled = !inSketch || !active;
+  };
+  on("#cDistance", points.length === 2);
+  on("#cRadius", circles.length === 1);
+  on("#cHoriz", lines.length >= 1);
+  on("#cVert", lines.length >= 1);
+  on("#cCoinc", points.length === 2);
+  on("#cTangent", lines.length === 1 && circles.length === 1 && selection.size === 2);
+  on("#cFix", points.length >= 1);
+  on("#cDelete", selection.size >= 1);
+  document.querySelectorAll<HTMLButtonElement>("button[data-tool]").forEach(btn => {
+    btn.disabled = !inSketch;
+    btn.classList.toggle("active", btn.dataset.tool === tool && inSketch);
+  });
+  el<HTMLButtonElement>("#modeModel").classList.toggle("active", mode === "model");
+  el<HTMLButtonElement>("#modeSketch").classList.toggle("active", mode === "sketch");
+}
+
+function renderAll(): void {
+  renderTree();
+  renderDims(true);
+  renderConstraints();
+  updateActionButtons();
+  updateOverlay();
+}
+
+// ---------------------------------------------------------------------------
+// Отрисовка эскиза
+// ---------------------------------------------------------------------------
+
+function disposeObj(obj: THREE.Points | THREE.LineSegments | null): void {
+  if (!obj) return;
+  obj.geometry.dispose();
+  sketchGroup.remove(obj);
+}
+
+function updateOverlay(): void {
+  disposeObj(pointCloud);
+  disposeObj(edgeLines);
+
+  const points = sketch.points;
+  const pPos = new Float32Array(points.length * 3);
+  const pCol = new Float32Array(points.length * 3);
+  points.forEach((p, i) => {
+    pPos[i * 3] = p.x;
+    pPos[i * 3 + 1] = p.y;
+    pPos[i * 3 + 2] = 0;
+    const selected = selection.has(p.id);
+    const c = selected
+      ? [1.0, 0.88, 0.4]
+      : p.fixed
+        ? [1.0, 0.7, 0.33]
+        : [0.62, 0.85, 1.0];
+    pCol[i * 3] = c[0];
+    pCol[i * 3 + 1] = c[1];
+    pCol[i * 3 + 2] = c[2];
+  });
+  const pGeo = new THREE.BufferGeometry();
+  pGeo.setAttribute("position", new THREE.BufferAttribute(pPos, 3));
+  pGeo.setAttribute("color", new THREE.BufferAttribute(pCol, 3));
+  pointCloud = new THREE.Points(pGeo, pointMaterial);
+  pointCloud.renderOrder = 11;
+  sketchGroup.add(pointCloud);
+
+  const segs: Array<{ a: [number, number]; b: [number, number]; color: [number, number, number] }> = [];
+  const colorOf = (id: string, base: [number, number, number]): [number, number, number] =>
+    selection.has(id) ? [1.0, 0.88, 0.4] : base;
+  for (const line of sketch.lines) {
+    const pa = findPoint(sketch, line.a);
+    const pb = findPoint(sketch, line.b);
+    if (!pa || !pb) continue;
+    segs.push({ a: [pa.x, pa.y], b: [pb.x, pb.y], color: colorOf(line.id, [0.35, 0.72, 1.0]) });
+  }
+  const SEG = 64;
+  for (const circle of sketch.circles) {
+    const center = findPoint(sketch, circle.center);
+    if (!center || circle.r <= 0) continue;
+    const color = colorOf(circle.id, [0.5, 0.88, 0.76]);
+    for (let i = 0; i < SEG; i++) {
+      const a1 = (i / SEG) * Math.PI * 2;
+      const a2 = ((i + 1) / SEG) * Math.PI * 2;
+      segs.push({
+        a: [center.x + circle.r * Math.cos(a1), center.y + circle.r * Math.sin(a1)],
+        b: [center.x + circle.r * Math.cos(a2), center.y + circle.r * Math.sin(a2)],
+        color
+      });
+    }
+  }
+  const ePos = new Float32Array(segs.length * 6);
+  const eCol = new Float32Array(segs.length * 6);
+  segs.forEach((s, i) => {
+    ePos.set([s.a[0], s.a[1], 0, s.b[0], s.b[1], 0], i * 6);
+    eCol.set([...s.color, ...s.color], i * 6);
+  });
+  const eGeo = new THREE.BufferGeometry();
+  eGeo.setAttribute("position", new THREE.BufferAttribute(ePos, 3));
+  eGeo.setAttribute("color", new THREE.BufferAttribute(eCol, 3));
+  edgeLines = new THREE.LineSegments(eGeo, edgeMaterial);
+  edgeLines.renderOrder = 10;
+  sketchGroup.add(edgeLines);
+}
+
+// ---------------------------------------------------------------------------
+// Геометрия камеры и экранные преобразования
+// ---------------------------------------------------------------------------
+
+function resize(): void {
+  const width = Math.max(1, viewport.clientWidth);
+  const height = Math.max(1, viewport.clientHeight);
+  camera.aspect = width / height;
+  camera.updateProjectionMatrix();
+  renderer.setSize(width, height);
+}
+new ResizeObserver(resize).observe(viewport);
+resize();
+
+function screenPos(e: PointerEvent | MouseEvent): { x: number; y: number } {
+  const rect = renderer.domElement.getBoundingClientRect();
+  return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+}
+
+function projectToScreen(x: number, y: number, z = 0): { x: number; y: number } {
+  const v = new THREE.Vector3(x, y, z).project(camera);
+  const rect = renderer.domElement.getBoundingClientRect();
+  return { x: ((v.x + 1) / 2) * rect.width, y: ((1 - v.y) / 2) * rect.height };
+}
+
+function unprojectToPlane(sx: number, sy: number): THREE.Vector3 | null {
+  const rect = renderer.domElement.getBoundingClientRect();
+  const ndc = new THREE.Vector3(
+    (sx / rect.width) * 2 - 1,
+    -(sy / rect.height) * 2 + 1,
+    0.5
+  ).unproject(camera);
+  const dir = ndc.sub(camera.position).normalize();
+  if (Math.abs(dir.z) < 1e-9) return null;
+  const t = -camera.position.z / dir.z;
+  if (t < 0) return null;
+  return camera.position.clone().add(dir.multiplyScalar(t));
+}
+
+const PICK_POINT_PX = 11;
+const PICK_EDGE_PX = 7;
+
+function pickPoint(sx: number, sy: number, excludeId?: string): string | null {
+  let best: string | null = null;
+  let bestDist = PICK_POINT_PX;
+  for (const p of sketch.points) {
+    if (p.id === excludeId) continue;
+    const s = projectToScreen(p.x, p.y);
+    const d = Math.hypot(s.x - sx, s.y - sy);
+    if (d < bestDist) {
+      bestDist = d;
+      best = p.id;
+    }
+  }
+  return best;
+}
+
+function distToSegment(px: number, py: number, ax: number, ay: number, bx: number, by: number): number {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const len2 = dx * dx + dy * dy;
+  if (len2 < 1e-12) return Math.hypot(px - ax, py - ay);
+  let t = ((px - ax) * dx + (py - ay) * dy) / len2;
+  t = Math.max(0, Math.min(1, t));
+  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+}
+
+function pickEntity(sx: number, sy: number): string | null {
+  const pointHit = pickPoint(sx, sy);
+  if (pointHit) return pointHit;
+  for (const line of sketch.lines) {
+    const pa = findPoint(sketch, line.a);
+    const pb = findPoint(sketch, line.b);
+    if (!pa || !pb) continue;
+    const a = projectToScreen(pa.x, pa.y);
+    const b = projectToScreen(pb.x, pb.y);
+    if (distToSegment(sx, sy, a.x, a.y, b.x, b.y) < PICK_EDGE_PX) return line.id;
+  }
+  for (const circle of sketch.circles) {
+    const center = findPoint(sketch, circle.center);
+    if (!center || circle.r <= 0) continue;
+    const c = projectToScreen(center.x, center.y);
+    const edge = projectToScreen(center.x + circle.r, center.y);
+    const rPx = Math.hypot(edge.x - c.x, edge.y - c.y);
+    const d = Math.hypot(sx - c.x, sy - c.y);
+    if (Math.abs(d - rPx) < PICK_EDGE_PX) return circle.id;
+  }
+  return null;
+}
+
+function fitModelView(): void {
+  let box: THREE.Box3;
+  if (solidMesh) {
+    box = new THREE.Box3().setFromObject(solidMesh);
+  } else {
+    box = new THREE.Box3(new THREE.Vector3(-20, -20, 0), new THREE.Vector3(80, 60, 30));
+  }
+  const center = box.getCenter(new THREE.Vector3());
+  const size = box.getSize(new THREE.Vector3());
+  const m = Math.max(size.x, size.y, size.z, 20);
+  camera.up.set(0, 0, 1);
+  camera.position.copy(center).add(new THREE.Vector3(m * 1.7, -m * 1.9, m * 1.55));
+  camera.near = Math.max(0.01, m / 1000);
+  camera.far = m * 100;
+  camera.updateProjectionMatrix();
+  controls.target.copy(center);
+  controls.update();
+}
+
+function fitSketchView(): void {
+  const box = new THREE.Box3();
+  let has = false;
+  for (const p of sketch.points) {
+    box.expandByPoint(new THREE.Vector3(p.x, p.y, 0));
+    has = true;
+  }
+  if (!has) box.set(new THREE.Vector3(-20, -20, 0), new THREE.Vector3(100, 80, 0));
+  const center = box.getCenter(new THREE.Vector3());
+  const size = box.getSize(new THREE.Vector3());
+  const span = Math.max(size.x, size.y, 40);
+  camera.up.set(0, 0, 1);
+  camera.position.set(center.x, center.y, span * 2.2);
+  camera.near = 0.1;
+  camera.far = 5000;
+  camera.updateProjectionMatrix();
+  controls.target.set(center.x, center.y, 0);
+  controls.update();
+}
+
+// ---------------------------------------------------------------------------
+// Режимы и инструменты
+// ---------------------------------------------------------------------------
+
+function setMode(next: "model" | "sketch"): void {
+  if (mode === next) return;
+  mode = next;
+  cancelPending();
+  tool = "select";
+  controls.enableRotate = mode === "model";
+  hintEl.textContent = mode === "model" ? HINT_MODEL : HINT_SKETCH;
+  renderer.domElement.classList.toggle("tool-cursor", mode === "sketch");
+  syncVisibility();
+  if (mode === "sketch") fitSketchView();
+  else fitModelView();
+  setStatus(
+    mode === "sketch"
+      ? "Режим эскиза: рисуйте, выбирайте точки и накладывайте ограничения."
+      : "Режим 3D: изменяйте размеры справа — тело пересоберётся."
+  );
+  renderAll();
+}
+
+function syncVisibility(): void {
+  const hasSolid = currentMeshData !== null;
+  sketchGroup.visible = mode === "sketch" || !hasSolid;
+  if (solidMesh) solidMesh.visible = mode === "model";
+}
+
+function setTool(next: "select" | "line" | "rect" | "circle"): void {
+  cancelPending();
+  tool = next;
+  updateActionButtons();
+}
+
+function cancelPending(): void {
+  chainStartId = null;
+  lastChainId = null;
+  rectFirst = null;
+  circleCenterId = null;
+  previewLine.visible = false;
+  previewRect.visible = false;
+  previewCircle.visible = false;
+}
+
+// ---------------------------------------------------------------------------
+// Создание сущностей
+// ---------------------------------------------------------------------------
+
+function ensurePoint(sx: number, sy: number, world: THREE.Vector3): string {
+  const snapped = pickPoint(sx, sy);
+  if (snapped) return snapped;
+  const isFirst = sketch.points.length === 0;
+  const id = nextId("p");
+  sketch.points.push({ id, x: world.x, y: world.y, fixed: isFirst || undefined });
+  return id;
+}
+
+function addLineEntity(a: string, b: string): void {
+  sketch.lines.push({ id: nextId("l"), a, b });
+}
+
+function applyConstraint(constraint: SketchConstraint): string | null {
+  const error = addConstraint(sketch, constraint);
+  return error;
+}
+
+// ---------------------------------------------------------------------------
+// Клик инструментом
+// ---------------------------------------------------------------------------
+
+function handleToolClick(sx: number, sy: number, world: THREE.Vector3, shiftKey: boolean): void {
+  if (tool === "select") {
+    const hit = pickEntity(sx, sy);
+    if (!hit) {
+      if (!shiftKey) selection.clear();
+    } else if (shiftKey) {
+      if (selection.has(hit)) selection.delete(hit);
+      else selection.add(hit);
+    } else {
+      selection.clear();
+      selection.add(hit);
+    }
+    updateActionButtons();
+    updateOverlay();
+    return;
+  }
+
+  if (tool === "line") {
+    if (chainStartId === null || lastChainId === null) {
+      const startId = ensurePoint(sx, sy, world);
+      chainStartId = startId;
+      lastChainId = startId;
+      setStatus("Линия: укажите следующую точку. ПКМ или ESC — завершить.");
+      return;
+    }
+    const endId = ensurePoint(sx, sy, world);
+    if (endId === lastChainId) {
+      finishChain();
+      return;
+    }
+    addLineEntity(lastChainId, endId);
+    lastChainId = endId;
+    if (endId === chainStartId) {
+      finishChain();
+      return;
+    }
+    setStatus("Продолжение цепочки: кликните следующую точку.");
+    rebuild();
+    return;
+  }
+
+  if (tool === "rect") {
+    if (!rectFirst) {
+      const id = ensurePoint(sx, sy, world);
+      const p = findPoint(sketch, id);
+      if (!p) return;
+      rectFirst = { id, x: p.x, y: p.y };
+      setStatus("Прямоугольник: укажите противоположный угол.");
+      return;
+    }
+    const cornerId = ensurePoint(sx, sy, world);
+    const corner = findPoint(sketch, cornerId);
+    const first = findPoint(sketch, rectFirst.id);
+    if (!corner || !first) {
+      rectFirst = null;
+      return;
+    }
+    const x1 = first.x;
+    const y1 = first.y;
+    const x2 = corner.x;
+    const y2 = corner.y;
+    if (Math.abs(x2 - x1) < 1e-9 || Math.abs(y2 - y1) < 1e-9) {
+      setStatus("Углы прямоугольника должны различаться по X и Y.", "error");
+      rectFirst = null;
+      return;
+    }
+    const pA = nextId("p"); // (x2, y1)
+    const pB = nextId("p"); // (x1, y2)
+    sketch.points.push({ id: pA, x: x2, y: y1 });
+    sketch.points.push({ id: pB, x: x1, y: y2 });
+    const l1 = nextId("l");
+    const l2 = nextId("l");
+    const l3 = nextId("l");
+    const l4 = nextId("l");
+    sketch.lines.push({ id: l1, a: rectFirst.id, b: pA });
+    sketch.lines.push({ id: l2, a: pA, b: cornerId });
+    sketch.lines.push({ id: l3, a: cornerId, b: pB });
+    sketch.lines.push({ id: l4, a: pB, b: rectFirst.id });
+    const errors: string[] = [];
+    for (const [type, targets] of [
+      ["horizontal", [l1, l3]],
+      ["vertical", [l2, l4]]
+    ] as const) {
+      const err = applyConstraint({ id: nextId("k"), type, targets: [...targets] });
+      if (err) errors.push(err);
+    }
+    rectFirst = null;
+    setStatus(
+      errors.length > 0
+        ? `Прямоугольник построен, но: ${errors.join("; ")}`
+        : "Прямоугольник построен (горизонтали/вертикали наложены).",
+      errors.length > 0 ? "error" : "ok"
+    );
+    rebuild();
+    return;
+  }
+
+  if (tool === "circle") {
+    if (!circleCenterId) {
+      circleCenterId = ensurePoint(sx, sy, world);
+      setStatus("Окружность: укажите точку на радиусе.");
+      return;
+    }
+    const center = findPoint(sketch, circleCenterId);
+    if (!center) {
+      circleCenterId = null;
+      return;
+    }
+    const r = Math.hypot(world.x - center.x, world.y - center.y);
+    if (r < 0.5) {
+      setStatus("Радиус слишком мал — укажите точку дальше от центра.", "error");
+      return;
+    }
+    sketch.circles.push({ id: nextId("c"), center: circleCenterId, r });
+    circleCenterId = null;
+    setStatus("Окружность построена. Наложите радиус, чтобы закрепить размер.", "ok");
+    rebuild();
+  }
+}
+
+function finishChain(): void {
+  chainStartId = null;
+  lastChainId = null;
+  previewLine.visible = false;
+  rebuild();
+}
+
+// ---------------------------------------------------------------------------
+// Перетаскивание точек
+// ---------------------------------------------------------------------------
+
+function movePoint(id: string, world: THREE.Vector3): void {
+  const p = findPoint(sketch, id);
+  if (!p) return;
+  p.x = world.x;
+  p.y = world.y;
+  solveSketch(sketch);
+  updateOverlay();
+}
+
+function snapDraggedPoint(id: string): boolean {
+  const p = findPoint(sketch, id);
+  if (!p) return false;
+  const s = projectToScreen(p.x, p.y);
+  let best: string | null = null;
+  let bestDist = PICK_POINT_PX;
+  for (const other of sketch.points) {
+    if (other.id === id) continue;
+    const os = projectToScreen(other.x, other.y);
+    const d = Math.hypot(os.x - s.x, os.y - s.y);
+    if (d < bestDist) {
+      bestDist = d;
+      best = other.id;
+    }
+  }
+  if (!best) return false;
+  const exists = sketch.constraints.some(
+    c =>
+      c.type === "coincident" &&
+      ((c.targets[0] === id && c.targets[1] === best) ||
+        (c.targets[0] === best && c.targets[1] === id))
+  );
+  if (exists) return false;
+  const error = applyConstraint({ id: nextId("k"), type: "coincident", targets: [id, best] });
+  if (error) return false;
+  setStatus(`Совпадение: ${entityLabel(id)} ↔ ${entityLabel(best)}`, "ok");
+  return true;
+}
+
+// ---------------------------------------------------------------------------
+// Действия ограничений
+// ---------------------------------------------------------------------------
+
+function selectedOf(kind: "point" | "line" | "circle"): string[] {
+  return [...selection].filter(id => {
+    if (kind === "point") return findPoint(sketch, id) !== undefined;
+    if (kind === "line") return findLine(sketch, id) !== undefined;
+    return findCircle(sketch, id) !== undefined;
+  });
+}
+
+function afterConstraintChange(focusLastDim = false): void {
+  renderConstraints();
+  renderDims(true);
+  if (focusLastDim) {
+    const inputs = dimsEl.querySelectorAll<HTMLInputElement>("input[data-did]");
+    const input = inputs[inputs.length - 1];
+    if (input) {
+      input.focus();
+      input.select();
+    }
+  }
+  rebuild();
+}
+
+function actionDistance(): void {
+  const pts = selectedOf("point");
+  if (pts.length !== 2) {
+    setStatus("Расстояние: выделите ровно две точки.", "error");
+    return;
+  }
+  const a = findPoint(sketch, pts[0]);
+  const b = findPoint(sketch, pts[1]);
+  if (!a || !b) return;
+  const d = Math.hypot(b.x - a.x, b.y - a.y);
+  if (d < 1e-9) {
+    setStatus("Точки совпадают — расстояние не определено.", "error");
+    return;
+  }
+  const error = applyConstraint({
+    id: nextId("k"),
+    type: "distance",
+    targets: [pts[0], pts[1]],
+    value: Math.round(d * 1000) / 1000
+  });
+  if (error) {
+    setStatus(error, "error");
+    return;
+  }
+  setStatus("Размер добавлен — измените значение справа.", "ok");
+  afterConstraintChange(true);
+}
+
+function actionRadius(): void {
+  const circles = selectedOf("circle");
+  if (circles.length !== 1) {
+    setStatus("Радиус: выделите одну окружность.", "error");
+    return;
+  }
+  const c = findCircle(sketch, circles[0]);
+  if (!c || c.r <= 0) return;
+  const error = applyConstraint({
+    id: nextId("k"),
+    type: "radius",
+    targets: [circles[0]],
+    value: Math.round(c.r * 1000) / 1000
+  });
+  if (error) {
+    setStatus(error, "error");
+    return;
+  }
+  setStatus("Размер добавлен — измените значение справа.", "ok");
+  afterConstraintChange(true);
+}
+
+function actionHorizontalVertical(type: "horizontal" | "vertical"): void {
+  const lines = selectedOf("line");
+  if (lines.length === 0) {
+    setStatus(type === "horizontal" ? "Выделите линию для горизонтальности." : "Выделите линию для вертикальности.", "error");
+    return;
+  }
+  const errors: string[] = [];
+  for (const lineId of lines) {
+    const error = applyConstraint({ id: nextId("k"), type, targets: [lineId] });
+    if (error) errors.push(error);
+  }
+  setStatus(
+    errors.length === 0 ? `${type === "horizontal" ? "Горизонталь" : "Вертикаль"}: наложено (${lines.length}).` : errors.join("; "),
+    errors.length === 0 ? "ok" : "error"
+  );
+  if (errors.length === 0) afterConstraintChange();
+}
+
+function actionCoincident(): void {
+  const pts = selectedOf("point");
+  if (pts.length !== 2) {
+    setStatus("Совпадение: выделите ровно две точки.", "error");
+    return;
+  }
+  const error = applyConstraint({ id: nextId("k"), type: "coincident", targets: pts });
+  if (error) {
+    setStatus(error, "error");
+    return;
+  }
+  setStatus("Точки объединены (совпадение).", "ok");
+  afterConstraintChange();
+}
+
+function actionTangent(): void {
+  const lines = selectedOf("line");
+  const circles = selectedOf("circle");
+  if (lines.length !== 1 || circles.length !== 1 || selection.size !== 2) {
+    setStatus("Касание: выделите одну линию и одну окружность.", "error");
+    return;
+  }
+  const error = applyConstraint({
+    id: nextId("k"),
+    type: "tangent",
+    targets: [lines[0], circles[0]]
+  });
+  if (error) {
+    setStatus(error, "error");
+    return;
+  }
+  setStatus("Касание наложено.", "ok");
+  afterConstraintChange();
+}
+
+function actionFix(): void {
+  const pts = selectedOf("point");
+  if (pts.length === 0) {
+    setStatus("Закрепление: выделите точки.", "error");
+    return;
+  }
+  const anyFree = pts.some(id => !findPoint(sketch, id)?.fixed);
+  for (const id of pts) setPointFixed(sketch, id, anyFree);
+  setStatus(anyFree ? "Точки закреплены." : "Точки откреплены.", "ok");
+  selection.clear();
+  updateActionButtons();
+  rebuild();
+}
+
+function deleteSelection(): void {
+  if (selection.size === 0) return;
+  const points = selectedOf("point");
+
+  for (const pid of points) {
+    const usedByLine = sketch.lines.some(
+      l => (l.a === pid || l.b === pid) && !selection.has(l.id)
+    );
+    const usedByCircle = sketch.circles.some(
+      c => c.center === pid && !selection.has(c.id)
+    );
+    if (usedByLine || usedByCircle) {
+      setStatus(`Нельзя удалить ${entityLabel(pid)}: к ней привязаны другие объекты.`, "error");
+      return;
+    }
+  }
+  sketch.lines = sketch.lines.filter(l => !selection.has(l.id));
+  sketch.circles = sketch.circles.filter(c => !selection.has(c.id));
+  sketch.points = sketch.points.filter(p => !selection.has(p.id));
+  const alive = (id: string) =>
+    findPoint(sketch, id) || findLine(sketch, id) || findCircle(sketch, id);
+  sketch.constraints = sketch.constraints.filter(c => c.targets.every(alive));
+  selection.clear();
+  setStatus("Объекты удалены.", "ok");
+  renderAll();
+  rebuild();
+}
+
+// ---------------------------------------------------------------------------
+// Ключевой конвейер: решение → контуры → тело
+// ---------------------------------------------------------------------------
+
+function clearSolid(): void {
+  if (solidMesh) {
+    solidMesh.geometry.dispose();
+    solidGroup.remove(solidMesh);
+    solidMesh = null;
+  }
+  currentMeshData = null;
+}
+
+function applyMesh(data: MeshData): void {
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.BufferAttribute(data.positions, 3));
+  geo.setAttribute("normal", new THREE.BufferAttribute(data.normals, 3));
+  geo.setIndex(new THREE.BufferAttribute(data.indices, 1));
+  if (solidMesh) {
+    solidMesh.geometry.dispose();
+    solidMesh.geometry = geo;
+  } else {
+    solidMesh = new THREE.Mesh(geo, solidMaterial);
+    solidGroup.add(solidMesh);
+  }
+  currentMeshData = data;
+}
+
+// --- История (отмена/повтор) ---
+
+function stateSnapshot(): string {
+  return JSON.stringify({ sketch, graph, material });
+}
+
+function commitHistory(): void {
+  if (restoring) return;
+  const snap = stateSnapshot();
+  if (historyIndex >= 0 && history[historyIndex] === snap) return;
+  history.splice(historyIndex + 1);
+  history.push(snap);
+  if (history.length > HISTORY_LIMIT) history.shift();
+  historyIndex = history.length - 1;
+  updateHistoryUI();
+}
+
+function updateHistoryUI(): void {
+  undoBtn.disabled = historyIndex <= 0;
+  redoBtn.disabled = historyIndex >= history.length - 1;
+  historyLabel.textContent =
+    history.length > 0 ? `${historyIndex + 1}/${history.length}` : "";
+}
+
+function restoreHistory(index: number): void {
+  if (index < 0 || index >= history.length || index === historyIndex) return;
+  const state = JSON.parse(history[index]) as {
+    sketch: Sketch;
+    graph: FeatureGraph;
+    material?: string;
+  };
+  restoring = true;
+  historyIndex = index;
+  sketch = state.sketch;
+  graph = state.graph;
+  if (state.material && MATERIALS[state.material]) {
+    material = state.material;
+    materialSelect.value = material;
+  }
+  selection.clear();
+  syncDepthInput();
+  renderAll();
+  rebuild();
+  restoring = false;
+  updateHistoryUI();
+  setStatus(`История: состояние ${index + 1}/${history.length}.`, "ok");
+}
+
+function undo(): void {
+  if (historyIndex > 0) restoreHistory(historyIndex - 1);
+}
+
+function redo(): void {
+  if (historyIndex < history.length - 1) restoreHistory(historyIndex + 1);
+}
+
+function resetHistory(): void {
+  history = [];
+  historyIndex = -1;
+  updateHistoryUI();
+}
+
+function rebuildCore(): void {
+  const evaluation = evaluateFeatureGraph(graph);
+  if (!evaluation.valid) {
+    setStatus(`Граф операций: ${evaluation.issues.map(i => i.message).join("; ")}`, "error");
+    return;
+  }
+
+  const solveResult = solveSketch(sketch);
+  lastSolve = solveResult;
+  updateOverlay();
+
+  if (!solveResult.ok) {
+    const kinds = solveResult.conflicts.length;
+    setStatus(
+      solveResult.converged
+        ? `Конфликт ограничений (${kinds}) — проверьте размеры.`
+        : "Решатель не сошёлся — проверьте ограничения.",
+      "error"
+    );
+    renderTree();
+    renderReadout();
+    updateActionButtons();
+    return;
+  }
+
+  const extrudeNode = graph.nodes.find(n => n.kind === "extrude" || n.kind === "body");
+  if (extrudeNode?.suppressed) {
+    clearSolid();
+    syncVisibility();
+    setStatus("Выдавливание подавлено — тело скрыто.");
+    renderTree();
+    renderReadout();
+    updateActionButtons();
+    return;
+  }
+
+  const { loops, issues } = extractProfileLoops(sketch);
+  if (loops.length === 0) {
+    clearSolid();
+    syncVisibility();
+    setStatus(
+      sketch.points.length === 0
+        ? "Эскиз пуст — выберите инструмент слева и нарисуйте контур."
+        : issues.length > 0
+          ? issues.join("; ")
+          : "Нет замкнутого контура для выдавливания."
+    );
+    renderTree();
+    renderReadout();
+    updateActionButtons();
+    return;
+  }
+
+  try {
+    const depth = extrudeDepth();
+    const result = kernel.extrudeProfile(loops, depth);
+    applyMesh(result.mesh);
+    syncVisibility();
+    const dofText =
+      solveResult.dof === 0 ? "эскиз полностью определён" : `свобод: ${solveResult.dof}`;
+    const warn = [...issues, ...result.warnings];
+    setStatus(
+      `Тело пересобрано: ${depth} мм · ${dofText}${warn.length ? ` · ⚠ ${warn.join("; ")}` : ""}`,
+      "ok"
+    );
+  } catch (err) {
+    setStatus(err instanceof Error ? err.message : String(err), "error");
+  }
+
+  renderTree();
+  renderReadout();
+  updateActionButtons();
+}
+
+function rebuild(): void {
+  rebuildCore();
+  commitHistory();
+}
+
+// ---------------------------------------------------------------------------
+// Файлы: новый / сохранить / открыть / STL
+// ---------------------------------------------------------------------------
+
+function currentProject(): ProjectDoc {
+  return {
+    schema: "mechcraft.project",
+    schemaVersion: 2,
+    units: "mm",
+    document: { name: "Новый проект", createdWith: "MechCraft CAD 1.2 Parametric Core" },
+    material,
+    sketches: [{ id: "sketch-1", name: "Эскиз 1", ...sketch }],
+    features: graph.nodes.map(n => ({ ...n, dependsOn: [...n.dependsOn] }))
+  };
+}
+
+function download(blob: Blob, name: string): void {
+  const anchor = document.createElement("a");
+  anchor.href = URL.createObjectURL(blob);
+  anchor.download = name;
+  anchor.click();
+  URL.revokeObjectURL(anchor.href);
+}
+
+function newProject(): void {
+  sketch = createSketch();
+  graph = baseGraph();
+  selection.clear();
+  clearSolid();
+  resetHistory();
+  syncDepthInput();
+  renderAll();
+  syncVisibility();
+  setStatus("Новый проект. Нарисуйте контур в режиме эскиза.");
+  renderReadout();
+  commitHistory();
+}
+
+function applyProject(doc: ProjectDoc, migratedFrom?: number): void {
+  material = doc.material && MATERIALS[doc.material] ? doc.material : "PLA";
+  materialSelect.value = material;
+  const sketchDoc = doc.sketches[0];
+  sketch = sketchDoc
+    ? {
+        points: sketchDoc.points.map(p => ({ ...p })),
+        lines: sketchDoc.lines.map(l => ({ ...l })),
+        circles: sketchDoc.circles.map(c => ({ ...c })),
+        constraints: sketchDoc.constraints.map(c => ({ ...c, targets: [...c.targets] }))
+      }
+    : createSketch();
+  let nodes = doc.features.map(n => ({ ...n, dependsOn: [...n.dependsOn] }));
+  if (!nodes.some(n => n.kind === "sketch")) {
+    nodes = [
+      { id: "sketch-1", kind: "sketch", label: "Эскиз 1", parameters: {}, dependsOn: [], suppressed: false },
+      ...nodes
+    ];
+  }
+  if (!nodes.some(n => n.kind === "extrude" || n.kind === "body")) {
+    nodes.push({
+      id: "extrude-1",
+      kind: "extrude",
+      label: "Выдавливание",
+      parameters: { depth: 12 },
+      dependsOn: [nodes.find(n => n.kind === "sketch")?.id ?? "sketch-1"],
+      suppressed: false
+    });
+  }
+  // Нормализуем legacy body → extrude и достраиваем зависимости
+  const sketchId = nodes.find(n => n.kind === "sketch")?.id ?? "sketch-1";
+  nodes = nodes.map(n =>
+    n.kind === "body"
+      ? {
+          ...n,
+          kind: "extrude",
+          label: "Выдавливание",
+          parameters: { depth: Number(n.parameters.depth) || 12 },
+          dependsOn: n.dependsOn.length > 0 ? n.dependsOn : [sketchId]
+        }
+      : n
+  );
+  nodes = nodes.map(n =>
+    n.kind === "extrude" && n.dependsOn.length === 0
+      ? { ...n, dependsOn: [sketchId] }
+      : n
+  );
+  graph = { nodes };
+  selection.clear();
+  resetHistory();
+  syncDepthInput();
+  renderAll();
+  rebuild();
+  fitModelView();
+  setStatus(
+    migratedFrom
+      ? `Проект открыт (миграция схемы v${migratedFrom} → v2).`
+      : "Проект открыт.",
+    "ok"
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Указатели: выбор, перетаскивание, создание
+// ---------------------------------------------------------------------------
+
+function updatePreview(): void {
+  previewLine.visible = false;
+  previewRect.visible = false;
+  previewCircle.visible = false;
+  if (mode !== "sketch" || !cursorWorld) return;
+  const w = cursorWorld;
+
+  if (tool === "line" && lastChainId) {
+    const p = findPoint(sketch, lastChainId);
+    if (p) {
+      setPositions(previewLine, [[p.x, p.y, 0], [w.x, w.y, 0]]);
+      previewLine.visible = true;
+    }
+    return;
+  }
+  if (tool === "rect" && rectFirst) {
+    setPositions(previewRect, [
+      [rectFirst.x, rectFirst.y, 0],
+      [w.x, rectFirst.y, 0],
+      [w.x, w.y, 0],
+      [rectFirst.x, w.y, 0],
+      [rectFirst.x, rectFirst.y, 0]
+    ]);
+    previewRect.visible = true;
+    return;
+  }
+  if (tool === "circle" && circleCenterId) {
+    const center = findPoint(sketch, circleCenterId);
+    if (center) {
+      const r = Math.hypot(w.x - center.x, w.y - center.y);
+      const pts: Array<[number, number, number]> = [];
+      for (let i = 0; i < 64; i++) {
+        const a = (i / 64) * Math.PI * 2;
+        pts.push([center.x + r * Math.cos(a), center.y + r * Math.sin(a), 0]);
+      }
+      setPositions(previewCircle, pts);
+      previewCircle.visible = true;
+    }
+  }
+}
+
+function setPositions(obj: THREE.Line | THREE.LineLoop, pts: Array<[number, number, number]>): void {
+  const attr = obj.geometry.getAttribute("position") as THREE.BufferAttribute;
+  pts.forEach((p, i) => attr.setXYZ(i, p[0], p[1], p[2]));
+  attr.needsUpdate = true;
+}
+
+renderer.domElement.addEventListener("pointerdown", e => {
+  if (e.button !== 0 || mode !== "sketch") return;
+  const pos = screenPos(e);
+  downPos = { x: e.clientX, y: e.clientY };
+  if (tool === "select") {
+    const hit = pickPoint(pos.x, pos.y);
+    if (hit) {
+      dragState = { id: hit, moved: false, startX: e.clientX, startY: e.clientY };
+    }
+  }
+});
+
+window.addEventListener("pointermove", e => {
+  const pos = screenPos(e);
+  cursorWorld = unprojectToPlane(pos.x, pos.y);
+
+  if (dragState) {
+    const dx = e.clientX - dragState.startX;
+    const dy = e.clientY - dragState.startY;
+    if (!dragState.moved && Math.hypot(dx, dy) > 4) dragState.moved = true;
+    if (dragState.moved && cursorWorld) {
+      movePoint(dragState.id, cursorWorld);
+    }
+    return;
+  }
+  if (mode === "sketch") updatePreview();
+});
+
+window.addEventListener("pointerup", e => {
+  if (e.button !== 0) return;
+  // Клики вне канваса (панели, тулбар) не должны попадать в обработчик эскиза.
+  if (downPos === null) return;
+  const pos = screenPos(e);
+  const world = unprojectToPlane(pos.x, pos.y);
+
+  if (dragState) {
+    const { id, moved } = dragState;
+    dragState = null;
+    downPos = null;
+    if (moved) {
+      const snapped = snapDraggedPoint(id);
+      rebuild();
+      if (snapped) renderConstraints();
+    } else {
+      if (e.shiftKey) {
+        if (selection.has(id)) selection.delete(id);
+        else selection.add(id);
+      } else {
+        selection.clear();
+        selection.add(id);
+      }
+      updateActionButtons();
+      updateOverlay();
+    }
+    return;
+  }
+
+  if (mode !== "sketch" || !world) {
+    downPos = null;
+    return;
+  }
+  if (Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y) > 4) {
+    downPos = null;
+    return; // это было панорамирование/другое действие
+  }
+  downPos = null;
+  handleToolClick(pos.x, pos.y, world, e.shiftKey);
+});
+
+renderer.domElement.addEventListener("contextmenu", e => {
+  e.preventDefault();
+  if (chainStartId) finishChain();
+  else cancelPending();
+});
+
+window.addEventListener("keydown", e => {
+  const target = e.target as HTMLElement | null;
+  if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT"))
+    return;
+
+  // Комбинации с Ctrl/Cmd
+  if (e.ctrlKey || e.metaKey) {
+    if (e.code === "KeyZ") {
+      e.preventDefault();
+      if (e.shiftKey) redo();
+      else undo();
+    } else if (e.code === "KeyY") {
+      e.preventDefault();
+      redo();
+    } else if (e.code === "KeyS") {
+      e.preventDefault();
+      saveProject();
+    } else if (e.code === "KeyO") {
+      e.preventDefault();
+      fileInput.click();
+    }
+    return;
+  }
+
+  if (e.key === "Escape") {
+    if (chainStartId) finishChain();
+    else cancelPending();
+    if (tool !== "select") setTool("select");
+  } else if (e.key === "Delete" || e.key === "Backspace") {
+    if (mode === "sketch" && selection.size > 0) {
+      e.preventDefault();
+      deleteSelection();
+    }
+  } else if (e.code === "Digit2") {
+    setMode("sketch");
+  } else if (e.code === "Digit3") {
+    setMode("model");
+  } else if (e.code === "KeyF") {
+    if (mode === "sketch") fitSketchView();
+    else fitModelView();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Панель инструментов: обработчики
+// ---------------------------------------------------------------------------
+
+el<HTMLButtonElement>("#modeModel").addEventListener("click", () => setMode("model"));
+el<HTMLButtonElement>("#modeSketch").addEventListener("click", () => setMode("sketch"));
+
+document.querySelectorAll<HTMLButtonElement>("button[data-tool]").forEach(btn => {
+  btn.addEventListener("click", () => {
+    const tool = btn.dataset.tool;
+    if (tool === "select" || tool === "line" || tool === "rect" || tool === "circle")
+      setTool(tool);
+  });
+});
+
+el<HTMLButtonElement>("#cDistance").addEventListener("click", actionDistance);
+el<HTMLButtonElement>("#cRadius").addEventListener("click", actionRadius);
+el<HTMLButtonElement>("#cHoriz").addEventListener("click", () => actionHorizontalVertical("horizontal"));
+el<HTMLButtonElement>("#cVert").addEventListener("click", () => actionHorizontalVertical("vertical"));
+el<HTMLButtonElement>("#cCoinc").addEventListener("click", actionCoincident);
+el<HTMLButtonElement>("#cTangent").addEventListener("click", actionTangent);
+el<HTMLButtonElement>("#cFix").addEventListener("click", actionFix);
+el<HTMLButtonElement>("#cDelete").addEventListener("click", deleteSelection);
+
+depthInput.addEventListener("input", () => {
+  const value = Number(depthInput.value);
+  if (!Number.isFinite(value) || value <= 0) return;
+  const node = graph.nodes.find(n => n.kind === "extrude" || n.kind === "body");
+  if (!node) return;
+  graph = updateParameters(graph, node.id, { depth: value });
+  rebuild();
+});
+
+function saveProject(): void {
+  const json = serializeProject(currentProject());
+  download(new Blob([json], { type: "application/json" }), "mechcraft-project.mcad.json");
+  setStatus("Проект сохранён (схема v2: эскиз + ограничения + размеры).", "ok");
+}
+
+el<HTMLButtonElement>("#new").addEventListener("click", newProject);
+el<HTMLButtonElement>("#save").addEventListener("click", saveProject);
+el<HTMLButtonElement>("#undo").addEventListener("click", undo);
+el<HTMLButtonElement>("#redo").addEventListener("click", redo);
+el<HTMLButtonElement>("#open").addEventListener("click", () => fileInput.click());
+fileInput.addEventListener("change", async () => {
+  const file = fileInput.files?.[0];
+  if (!file) return;
+  try {
+    const text = await file.text();
+    const parsed = parseProject(text);
+    applyProject(parsed.doc, parsed.migratedFrom);
+  } catch (err) {
+    setStatus(err instanceof Error ? err.message : "Ошибка открытия файла", "error");
+  }
+  fileInput.value = "";
+});
+el<HTMLButtonElement>("#stl").addEventListener("click", () => {
+  if (!currentMeshData) {
+    setStatus("Нет тела для экспорта — сначала постройте модель.", "error");
+    return;
+  }
+  const stl = kernel.exportSTL(currentMeshData, "mechcraft-model");
+  download(new Blob([stl], { type: "model/stl" }), "mechcraft-model.stl");
+  setStatus("STL экспортирован.", "ok");
+});
+
+// ---------------------------------------------------------------------------
+// Демо-проект: плита 60×40×12 с отверстием Ø12
+// ---------------------------------------------------------------------------
+
+function seedDemo(): void {
+  sketch = createSketch();
+  const p0 = { id: "p0", x: 0, y: 0, fixed: true };
+  const p1 = { id: "p1", x: 60, y: 0 };
+  const p2 = { id: "p2", x: 60, y: 40 };
+  const p3 = { id: "p3", x: 0, y: 40 };
+  const pc = { id: "pc", x: 30, y: 20, fixed: true };
+  sketch.points.push(p0, p1, p2, p3, pc);
+  sketch.lines.push(
+    { id: "l0", a: "p0", b: "p1" },
+    { id: "l1", a: "p1", b: "p2" },
+    { id: "l2", a: "p2", b: "p3" },
+    { id: "l3", a: "p3", b: "p0" }
+  );
+  sketch.circles.push({ id: "c0", center: "pc", r: 6 });
+  sketch.constraints.push(
+    { id: "k-h0", type: "horizontal", targets: ["l0"] },
+    { id: "k-v1", type: "vertical", targets: ["l1"] },
+    { id: "k-h2", type: "horizontal", targets: ["l2"] },
+    { id: "k-v3", type: "vertical", targets: ["l3"] },
+    { id: "k-dw", type: "distance", targets: ["p0", "p1"], value: 60 },
+    { id: "k-dh", type: "distance", targets: ["p1", "p2"], value: 40 },
+    { id: "k-dr", type: "radius", targets: ["c0"], value: 6 }
+  );
+  graph = baseGraph();
+}
+
+// ---------------------------------------------------------------------------
+// Запуск
+// ---------------------------------------------------------------------------
+
+for (const [key, info] of Object.entries(MATERIALS)) {
+  const option = document.createElement("option");
+  option.value = key;
+  option.textContent = `${info.name} (${info.density} г/см³)`;
+  materialSelect.append(option);
+}
+materialSelect.value = material;
+materialSelect.addEventListener("change", () => {
+  material = materialSelect.value;
+  rebuild();
+});
+
+seedDemo();
+syncDepthInput();
+hintEl.textContent = HINT_MODEL;
+kernelInfoEl.textContent = kernel.status().message;
+controls.enableRotate = true;
+renderAll();
+rebuild();
+fitModelView();
+setStatus("Демо-деталь: плита 60×40×12 с отверстием Ø12. Измените размер справа — тело пересоберётся.", "ok");
+
+function animate(): void {
+  requestAnimationFrame(animate);
+  controls.update();
+  renderer.render(scene, camera);
+}
+animate();

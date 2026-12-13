@@ -1,0 +1,23 @@
+{
+  "name": "@mechcraft/project-format",
+  "private": true,
+  "license": "MPL-2.0",
+  "version": "1.2.0",
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "tsc -p tsconfig.build.json"
+  },
+  "dependencies": {
+    "@mechcraft/feature-graph": "*",
+    "@mechcraft/sketch-solver": "*"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.3"
+  }
+}

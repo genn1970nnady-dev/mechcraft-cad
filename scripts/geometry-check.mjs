@@ -1,0 +1,252 @@
+/**
+ * Регрессионные проверки параметрического ядра MechCraft CAD.
+ * Запуск: npm test (сначала собирает пакеты в dist).
+ *
+ * Покрывает: решатель ограничений, контуры профиля, экструзию ядра,
+ * измерения, STL, граф операций, миграцию формата проекта.
+ */
+
+import {
+  createSketch,
+  addConstraint,
+  solveSketch,
+  extractProfileLoops,
+  findPoint,
+  findCircle,
+  setConstraintValue
+} from "../packages/sketch-solver/dist/index.js";
+import { createLocalKernel } from "../packages/cad-kernel/dist/index.js";
+import {
+  createFeatureGraph,
+  addFeature,
+  removeFeature,
+  evaluateFeatureGraph
+} from "../packages/feature-graph/dist/index.js";
+import { parseProject, serializeProject } from "../packages/project-format/dist/index.js";
+
+let passed = 0;
+let failed = 0;
+function check(name, cond, detail = "") {
+  if (cond) {
+    passed++;
+    console.log(`  ok  ${name}`);
+  } else {
+    failed++;
+    console.error(`  FAIL ${name}${detail ? ` — ${detail}` : ""}`);
+  }
+}
+const near = (a, b, tol = 1e-6) => Math.abs(a - b) <= tol;
+
+// ---------------------------------------------------------------------------
+console.log("1. Решатель: демо-плита (прямоугольник + отверстие)");
+// ---------------------------------------------------------------------------
+const sketch = createSketch();
+sketch.points.push(
+  { id: "p0", x: 0, y: 0, fixed: true },
+  { id: "p1", x: 55, y: 3 }, // намеренно «криво» — решатель должен привести к размерам
+  { id: "p2", x: 62, y: 41 },
+  { id: "p3", x: -2, y: 38 },
+  { id: "pc", x: 31, y: 19, fixed: true }
+);
+sketch.lines.push(
+  { id: "l0", a: "p0", b: "p1" },
+  { id: "l1", a: "p1", b: "p2" },
+  { id: "l2", a: "p2", b: "p3" },
+  { id: "l3", a: "p3", b: "p0" }
+);
+sketch.circles.push({ id: "c0", center: "pc", r: 5 });
+for (const [id, type, targets] of [
+  ["k-h0", "horizontal", ["l0"]],
+  ["k-v1", "vertical", ["l1"]],
+  ["k-h2", "horizontal", ["l2"]],
+  ["k-v3", "vertical", ["l3"]]
+]) {
+  check(`наложение ${type}`, addConstraint(sketch, { id, type, targets }) === null);
+}
+check("наложение distance (ширина)", addConstraint(sketch, { id: "k-dw", type: "distance", targets: ["p0", "p1"], value: 60 }) === null);
+check("наложение distance (высота)", addConstraint(sketch, { id: "k-dh", type: "distance", targets: ["p1", "p2"], value: 40 }) === null);
+check("наложение radius", addConstraint(sketch, { id: "k-dr", type: "radius", targets: ["c0"], value: 6 }) === null);
+
+const s1 = solveSketch(sketch);
+check("решение сошлось", s1.ok, `converged=${s1.converged} residual=${s1.residual}`);
+check("полностью определён (dof=0)", s1.dof === 0, `dof=${s1.dof}`);
+check("p1.x = 60", near(findPoint(sketch, "p1").x, 60, 1e-6), `got ${findPoint(sketch, "p1").x}`);
+check("p1.y = 0", near(findPoint(sketch, "p1").y, 0, 1e-6));
+check("p2 = (60,40)", near(findPoint(sketch, "p2").x, 60, 1e-6) && near(findPoint(sketch, "p2").y, 40, 1e-6));
+check("p3 = (0,40)", near(findPoint(sketch, "p3").x, 0, 1e-6) && near(findPoint(sketch, "p3").y, 40, 1e-6));
+check("радиус = 6", near(findCircle(sketch, "c0").r, 6, 1e-6));
+
+// ---------------------------------------------------------------------------
+console.log("2. Параметрическая пересборка: ширина 60 → 80");
+// ---------------------------------------------------------------------------
+check("изменение размера принято", setConstraintValue(sketch, "k-dw", 80));
+const s2 = solveSketch(sketch);
+check("пересборка сошлась", s2.ok);
+check("p1.x = 80", near(findPoint(sketch, "p1").x, 80, 1e-6));
+check("p2.x = 80", near(findPoint(sketch, "p2").x, 80, 1e-6));
+check("высота не изменилась", near(findPoint(sketch, "p2").y, 40, 1e-6));
+
+// ---------------------------------------------------------------------------
+console.log("3. Конфликт ограничений");
+// ---------------------------------------------------------------------------
+addConstraint(sketch, { id: "k-conflict", type: "distance", targets: ["p0", "p1"], value: 50 });
+const s3 = solveSketch(sketch);
+check("конфликт обнаружен", !s3.ok && s3.conflicts.length >= 1, JSON.stringify(s3.conflicts));
+// убираем конфликтный размер
+sketch.constraints = sketch.constraints.filter(c => c.id !== "k-conflict");
+const s3b = solveSketch(sketch);
+check("после удаления — снова ок", s3b.ok);
+
+// ---------------------------------------------------------------------------
+console.log("4. Касание линии и окружности");
+// ---------------------------------------------------------------------------
+const tan = createSketch();
+tan.points.push(
+  { id: "tc", x: 0, y: 0, fixed: true },
+  { id: "ta", x: 9, y: -6 },
+  { id: "tb", x: 11, y: 4 }
+);
+tan.circles.push({ id: "tcirc", center: "tc", r: 10 });
+tan.lines.push({ id: "tline", a: "ta", b: "tb" });
+addConstraint(tan, { id: "k-r", type: "radius", targets: ["tcirc"], value: 10 });
+addConstraint(tan, { id: "k-t", type: "tangent", targets: ["tline", "tcirc"] });
+const s4 = solveSketch(tan);
+check("касание решилось", s4.ok, `residual=${s4.residual}`);
+const ta = findPoint(tan, "ta");
+const tb = findPoint(tan, "tb");
+const dx = tb.x - ta.x;
+const dy = tb.y - ta.y;
+const dist = Math.abs((0 - ta.x) * dy - (0 - ta.y) * dx) / Math.hypot(dx, dy);
+check("расстояние центр–линия = r", near(dist, 10, 1e-6), `got ${dist}`);
+
+// ---------------------------------------------------------------------------
+console.log("5. Контуры профиля");
+// ---------------------------------------------------------------------------
+const loops = extractProfileLoops(sketch);
+check("найден 1 полигон + 1 окружность",
+  loops.loops.filter(l => l.kind === "polygon").length === 1 &&
+  loops.loops.filter(l => l.kind === "circle").length === 1,
+  JSON.stringify(loops.issues));
+const poly = loops.loops.find(l => l.kind === "polygon");
+check("полигон из 4 вершин", poly && poly.points.length === 4);
+check("без предупреждений", loops.issues.length === 0, loops.issues.join("; "));
+
+const open = createSketch();
+open.points.push({ id: "a", x: 0, y: 0 }, { id: "b", x: 10, y: 0 }, { id: "c", x: 10, y: 10 });
+open.lines.push({ id: "l1", a: "a", b: "b" }, { id: "l2", a: "b", b: "c" });
+const openLoops = extractProfileLoops(open);
+check("незамкнутый контур отмечен", openLoops.issues.some(i => i.includes("Незамкнутый")));
+
+// ---------------------------------------------------------------------------
+console.log("6. Ядро: экструзия, объём, измерения");
+// ---------------------------------------------------------------------------
+const kernel = createLocalKernel();
+check("ядро доступно", kernel.status().available);
+const box80x50 = kernel.extrudeProfile(
+  [
+    { kind: "polygon", points: [[0, 0], [80, 0], [80, 50], [0, 50]] },
+    { kind: "circle", center: [40, 25], r: 6 }
+  ],
+  10
+);
+const expected = (80 * 50 - Math.PI * 36) * 10;
+const m1 = kernel.measure(box80x50.mesh);
+const relErr = Math.abs(m1.volume - expected) / expected;
+check("объём ≈ (4000 − π·36)·10", relErr < 0.01, `got ${m1.volume}, expected ${expected}, err ${(relErr * 100).toFixed(2)}%`);
+check("границы Z: 0..10", near(m1.bbox.min[2], 0, 1e-5) && near(m1.bbox.max[2], 10, 1e-5));
+check("площадь > 0", m1.area > 0);
+check("1 отверстие учтено", box80x50.holeCount === 1);
+
+const stl = kernel.exportSTL(box80x50.mesh, "test");
+const facets = (stl.match(/facet normal/g) || []).length;
+const triangles = box80x50.mesh.indices.length / 3;
+check("STL: число граней = числу треугольников", facets === triangles, `${facets} vs ${triangles}`);
+check("STL: начинается с solid", stl.startsWith("solid test"));
+check("STL: заканчивается endsolid", stl.trimEnd().endsWith("endsolid test"));
+
+// ---------------------------------------------------------------------------
+console.log("7. Полный конвейер: эскиз → тело (изменение 80 → пересборка)");
+// ---------------------------------------------------------------------------
+const rebuilt = kernel.extrudeProfile(extractProfileLoops(sketch).loops, 12);
+const expected2 = (80 * 40 - Math.PI * 36) * 12;
+const m2 = kernel.measure(rebuilt.mesh);
+const relErr2 = Math.abs(m2.volume - expected2) / expected2;
+check("объём после смены ширины", relErr2 < 0.01, `got ${m2.volume}, expected ${expected2}`);
+check("габарит X = 80", near(m2.bbox.max[0] - m2.bbox.min[0], 80, 1e-4));
+
+setConstraintValue(sketch, "k-dw", 60);
+solveSketch(sketch);
+const back = kernel.extrudeProfile(extractProfileLoops(sketch).loops, 12);
+const m3 = kernel.measure(back.mesh);
+const expected3 = (60 * 40 - Math.PI * 36) * 12;
+check("возврат к 60 восстанавливает объём", Math.abs(m3.volume - expected3) / expected3 < 0.01, `got ${m3.volume}`);
+
+// ---------------------------------------------------------------------------
+console.log("8. Граф операций");
+// ---------------------------------------------------------------------------
+let g = createFeatureGraph();
+g = addFeature(g, { id: "sketch-1", kind: "sketch", label: "Эскиз", parameters: {}, dependsOn: [], suppressed: false });
+g = addFeature(g, { id: "extrude-1", kind: "extrude", label: "Выдавливание", parameters: { depth: 12 }, dependsOn: ["sketch-1"], suppressed: false });
+const ev = evaluateFeatureGraph(g);
+check("граф валиден", ev.valid, JSON.stringify(ev.issues));
+check("порядок: sketch до extrude",
+  ev.order.indexOf("sketch-1") < ev.order.indexOf("extrude-1"), ev.order.join(","));
+
+const guarded = removeFeature(g, "sketch-1");
+check("удаление защищено зависимостями", !guarded.removed && guarded.reason !== undefined);
+
+const cyc = addFeature(addFeature(g, { id: "x", kind: "f", label: "X", parameters: {}, dependsOn: ["y"], suppressed: false }), { id: "y", kind: "f", label: "Y", parameters: {}, dependsOn: ["x"], suppressed: false });
+const evCyc = evaluateFeatureGraph(cyc);
+check("цикл обнаружен", evCyc.issues.some(i => i.code === "cycle"));
+
+const bad = addFeature(g, { id: "bad", kind: "f", label: "Bad", parameters: { depth: NaN }, dependsOn: [], suppressed: false });
+const evBad = evaluateFeatureGraph(bad);
+check("NaN-параметр обнаружен", evBad.issues.some(i => i.code === "invalid-parameter"));
+
+// ---------------------------------------------------------------------------
+console.log("9. Формат проекта: v2 roundtrip и миграция v1");
+// ---------------------------------------------------------------------------
+const doc = {
+  schema: "mechcraft.project",
+  schemaVersion: 2,
+  units: "mm",
+  document: { name: "Тест", createdWith: "check" },
+  sketches: [{ id: "sketch-1", name: "Эскиз 1", ...sketch }],
+  features: g.nodes
+};
+const roundtrip = parseProject(serializeProject(doc));
+check("v2 открывается без миграции", roundtrip.migratedFrom === undefined);
+check("v2: параметры размеров сохранены",
+  roundtrip.doc.sketches[0].constraints.some(c => c.type === "distance" && c.value === 60));
+check("v2: граф сохранён", roundtrip.doc.features.length === g.nodes.length);
+
+const v1 = JSON.stringify({
+  schema: "mechcraft.project",
+  schemaVersion: 1,
+  units: "mm",
+  document: { name: "Старый", createdWith: "MechCraft CAD 1.1 Feature Graph" },
+  features: [
+    {
+      id: "base-body",
+      type: "body",
+      parameters: { width: 60, height: 40, depth: 12, label: "Базовое тело (демо)", dependsOn: "", suppressed: false }
+    }
+  ]
+});
+const migrated = parseProject(v1);
+check("v1 мигрирует", migrated.migratedFrom === 1);
+check("v1: body → extrude с depth=12",
+  migrated.doc.features[0].kind === "extrude" && migrated.doc.features[0].parameters.depth === 12);
+
+let rejected = false;
+try {
+  parseProject("{не json");
+} catch {
+  rejected = true;
+}
+check("битый JSON отклоняется", rejected);
+
+// ---------------------------------------------------------------------------
+console.log("");
+console.log(`Итого: ${passed} ok, ${failed} fail`);
+if (failed > 0) process.exit(1);

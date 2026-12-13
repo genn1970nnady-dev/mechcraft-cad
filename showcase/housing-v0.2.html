@@ -1,0 +1,3068 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta http-equiv="Content-Security-Policy"
+content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; img-src data: blob:">
+
+<title>MechCraft v0.2 — Offline Engineering CAD</title>
+
+<style>
+:root{
+ --bg:#090e15;
+ --panel:#111a25;
+ --panel2:#172332;
+ --panel3:#1d2d40;
+ --line:#2a3a4e;
+ --text:#dce8f5;
+ --muted:#8da3bb;
+ --green:#42dcc5;
+ --blue:#64a6ff;
+ --orange:#ffbb65;
+ --red:#ff7878;
+}
+
+*{box-sizing:border-box}
+
+body{
+ margin:0;
+ background:var(--bg);
+ color:var(--text);
+ font-family:"Segoe UI",Arial,sans-serif;
+ font-size:13px;
+ height:100dvh;
+ overflow:hidden;
+}
+
+button,input,select{font:inherit}
+
+button{
+ cursor:pointer;
+ color:var(--text);
+ background:var(--panel2);
+ border:1px solid var(--line);
+ border-radius:5px;
+ padding:8px 12px;
+ transition:background .15s,border-color .15s;
+}
+
+button:hover{
+ background:#244151;
+ border-color:var(--green);
+}
+
+button:disabled{
+ opacity:.35;
+ cursor:not-allowed;
+}
+
+button.active{
+ background:#163d39;
+ color:var(--green);
+ border-color:#357f75;
+}
+
+button:focus-visible,input:focus-visible,select:focus-visible{
+ outline:2px solid var(--green);
+}
+
+input,select{
+ width:100%;
+ min-width:0;
+ background:#0b131d;
+ color:#e0ecfa;
+ border:1px solid #324760;
+ padding:9px;
+ border-radius:5px;
+}
+
+input[type=range]{
+ padding:0;
+ margin-top:9px;
+ accent-color:var(--green);
+}
+
+[hidden]{display:none!important}
+
+.app{
+ display:flex;
+ flex-direction:column;
+ height:100dvh;
+}
+
+.titlebar{
+ display:flex;
+ align-items:center;
+ gap:20px;
+ padding:0 16px;
+ min-height:53px;
+ background:#0d151f;
+ border-bottom:1px solid var(--line);
+}
+
+.brand{
+ display:flex;
+ gap:10px;
+ align-items:center;
+ font-size:21px;
+ font-weight:750;
+ letter-spacing:-.7px;
+ white-space:nowrap;
+}
+
+.brand span{color:var(--green)}
+
+.logo{
+ width:34px;
+ height:34px;
+}
+
+.version{
+ color:var(--muted);
+ font-size:11px;
+}
+
+.filename{
+ flex:1;
+ text-align:center;
+ color:#9bb0c9;
+ overflow:hidden;
+ text-overflow:ellipsis;
+ white-space:nowrap;
+}
+
+.offline{
+ display:flex;
+ align-items:center;
+ gap:8px;
+ background:#102d28;
+ color:var(--green);
+ border:1px solid #28554c;
+ border-radius:20px;
+ padding:6px 12px;
+ font-size:11px;
+ font-weight:600;
+ white-space:nowrap;
+}
+
+.dot{
+ width:7px;
+ height:7px;
+ border-radius:50%;
+ background:var(--green);
+ box-shadow:0 0 8px #42dcc577;
+}
+
+.menu{
+ display:flex;
+ align-items:center;
+ gap:4px;
+ padding:5px 12px;
+ background:var(--panel);
+ border-bottom:1px solid var(--line);
+ overflow-x:auto;
+}
+
+.menu button{
+ background:transparent;
+ border:1px solid transparent;
+ white-space:nowrap;
+ padding:6px 11px;
+ font-size:12px;
+}
+
+.menu button:hover{
+ background:var(--panel3);
+ border-color:var(--line);
+}
+
+.spacer{flex:1}
+
+.tabs{
+ display:flex;
+ align-items:center;
+ gap:3px;
+ padding:6px 12px 0;
+ background:#101923;
+ border-bottom:1px solid var(--line);
+ overflow-x:auto;
+}
+
+.tabs button{
+ border-radius:6px 6px 0 0;
+ background:transparent;
+ border-color:transparent;
+ color:var(--muted);
+ white-space:nowrap;
+ padding:10px 18px;
+}
+
+.tabs button.active{
+ border:1px solid #2c514f;
+ border-bottom:2px solid var(--green);
+ background:#18312f;
+ color:var(--green);
+}
+
+.ribbon{
+ background:var(--panel2);
+ display:flex;
+ align-items:stretch;
+ gap:8px;
+ padding:9px 12px;
+ overflow-x:auto;
+ border-bottom:1px solid var(--line);
+}
+
+.group{
+ display:flex;
+ gap:5px;
+ align-items:center;
+ padding-right:10px;
+ border-right:1px solid #35465b;
+}
+
+.group:last-child{border:0}
+
+.command{
+ display:flex;
+ flex-direction:column;
+ align-items:center;
+ justify-content:center;
+ gap:6px;
+ min-width:74px;
+ min-height:65px;
+ padding:7px;
+ font-size:11px;
+ white-space:nowrap;
+ background:#1a293a;
+}
+
+.command b{
+ color:var(--green);
+ font-size:23px;
+ font-weight:400;
+ line-height:1;
+}
+
+.workspace{
+ display:grid;
+ grid-template-columns:235px minmax(0,1fr) 270px;
+ min-height:0;
+ flex:1;
+}
+
+.tree-panel,.properties{
+ background:var(--panel);
+ overflow:auto;
+ padding:15px;
+ min-width:0;
+}
+
+.tree-panel{border-right:1px solid var(--line)}
+.properties{border-left:1px solid var(--line)}
+
+.panel-title{
+ font-size:11px;
+ color:#93abc5;
+ font-weight:600;
+ text-transform:uppercase;
+ letter-spacing:1.3px;
+ margin:5px 0 16px;
+}
+
+.tree{
+ display:flex;
+ flex-direction:column;
+ gap:3px;
+}
+
+.tree button{
+ text-align:left;
+ background:transparent;
+ border:1px solid transparent;
+ padding:8px;
+ font-size:12px;
+ color:#b5c9de;
+}
+
+.tree button:hover{
+ background:#1c3043;
+}
+
+.tree button.selected{
+ background:#163a36;
+ color:var(--green);
+ border-color:#24574e;
+}
+
+.tree .child{padding-left:24px}
+.tree .deep{padding-left:38px}
+
+.tree-icon{
+ display:inline-block;
+ width:19px;
+ color:var(--blue);
+}
+
+.divider{
+ height:1px;
+ background:var(--line);
+ margin:20px 0;
+}
+
+.history{
+ display:flex;
+ flex-direction:column;
+ gap:3px;
+}
+
+.history button{
+ font-size:11px;
+ color:#8da7c3;
+ background:#101b28;
+ text-align:left;
+ border-color:transparent;
+ padding:9px;
+}
+
+.history button.current{
+ color:var(--green);
+ background:#15302f;
+ border-color:#265e55;
+}
+
+.history button:hover{border-color:var(--green)}
+
+.viewport{
+ min-width:0;
+ min-height:0;
+ position:relative;
+ overflow:hidden;
+ background:
+ radial-gradient(ellipse at center,#23394d,#101b29 80%);
+}
+
+#scene{
+ display:block;
+ width:100%;
+ height:100%;
+ position:absolute;
+ inset:0;
+ touch-action:none;
+ user-select:none;
+ cursor:grab;
+}
+
+#scene:active{cursor:grabbing}
+
+.view-label{
+ position:absolute;
+ top:16px;
+ left:18px;
+ color:#b3c9de;
+ font-size:12px;
+ pointer-events:none;
+ background:#101c29bb;
+ padding:7px 11px;
+ border-radius:5px;
+}
+
+.view-controls{
+ position:absolute;
+ right:15px;
+ top:15px;
+ display:flex;
+ gap:5px;
+ flex-direction:column;
+}
+
+.view-controls button{
+ min-width:68px;
+ background:#142333e8;
+ font-size:11px;
+}
+
+.view-help{
+ position:absolute;
+ left:15px;
+ right:15px;
+ bottom:16px;
+ text-align:center;
+ font-size:11px;
+ color:#93abc5;
+ pointer-events:none;
+}
+
+.xyz{
+ position:absolute;
+ left:20px;
+ bottom:42px;
+ width:90px;
+ height:80px;
+ pointer-events:none;
+}
+
+.field{
+ margin-bottom:17px;
+}
+
+.field label{
+ display:flex;
+ justify-content:space-between;
+ align-items:center;
+ color:#b4c7db;
+ font-size:12px;
+ margin-bottom:7px;
+}
+
+.field label span{
+ color:var(--muted);
+ font-size:11px;
+}
+
+.value-wrap{
+ display:flex;
+ align-items:center;
+ gap:8px;
+}
+
+.value-wrap small{
+ color:var(--muted);
+}
+
+.section-box{
+ border:1px solid var(--line);
+ background:#0e1823;
+ border-radius:8px;
+ padding:12px;
+ margin-top:15px;
+}
+
+.measure{
+ display:flex;
+ justify-content:space-between;
+ gap:10px;
+ color:#91a9c3;
+ border-bottom:1px solid #203045;
+ padding:10px 0;
+ font-size:12px;
+}
+
+.measure:last-child{border:0}
+
+.measure strong{
+ color:var(--green);
+ font-weight:600;
+ text-align:right;
+}
+
+.full{
+ width:100%;
+ margin-top:10px;
+}
+
+.primary{
+ background:var(--green);
+ color:#092924;
+ font-weight:700;
+ border-color:var(--green);
+}
+
+.primary:hover{
+ background:#77eddb;
+ color:#092924;
+}
+
+.statusbar{
+ display:flex;
+ align-items:center;
+ gap:20px;
+ padding:9px 16px;
+ border-top:1px solid var(--line);
+ background:#0c1520;
+ color:#93aac1;
+ font-size:11px;
+ min-height:33px;
+ white-space:nowrap;
+ overflow:auto;
+}
+
+.statusbar strong{
+ color:var(--green);
+ font-weight:500;
+}
+
+#message{
+ max-width:55%;
+ overflow:hidden;
+ text-overflow:ellipsis;
+}
+
+.analysis{
+ position:absolute;
+ inset:0;
+ z-index:5;
+ overflow:auto;
+ background:#101b29;
+ padding:25px;
+}
+
+.analysis h2{
+ font-size:23px;
+ margin:0 0 10px;
+}
+
+.analysis p{
+ color:var(--muted);
+ line-height:1.6;
+}
+
+.analysis-grid{
+ display:grid;
+ grid-template-columns:repeat(2,minmax(0,1fr));
+ gap:13px;
+ margin-top:25px;
+}
+
+.analysis-card{
+ background:#142333;
+ border:1px solid #2d435b;
+ border-radius:10px;
+ padding:19px;
+}
+
+.analysis-card small{
+ color:var(--muted);
+ display:block;
+ margin-bottom:10px;
+}
+
+.analysis-card strong{
+ display:block;
+ color:var(--green);
+ font-size:24px;
+ overflow-wrap:anywhere;
+}
+
+.analysis-card span{
+ display:block;
+ color:#7996b4;
+ margin-top:8px;
+ font-size:11px;
+}
+
+.dialog{
+ width:min(540px,92vw);
+ max-height:88dvh;
+ overflow:auto;
+ background:var(--panel2);
+ color:var(--text);
+ border:1px solid #39526c;
+ border-radius:13px;
+ padding:25px;
+}
+
+.dialog::backdrop{
+ background:#0009;
+ backdrop-filter:blur(4px);
+}
+
+.dialog h2{
+ margin-top:0;
+ color:var(--green);
+}
+
+.dialog p,.dialog li{
+ color:#b3c8df;
+ line-height:1.7;
+}
+
+.dialog li{margin-bottom:5px}
+
+kbd{
+ border:1px solid #425873;
+ background:#0c1724;
+ border-radius:4px;
+ padding:3px 6px;
+ color:#dce9f8;
+ font-family:Consolas,monospace;
+}
+
+.note{
+ font-size:11px;
+ color:var(--muted);
+ line-height:1.6;
+}
+
+.handle{
+ cursor:move;
+ fill:#49dfc7;
+ stroke:#153c38;
+ stroke-width:2;
+}
+
+.handle:hover{
+ fill:white;
+}
+
+.thickness-handle{
+ fill:var(--orange);
+ cursor:ew-resize;
+ stroke:#553b20;
+ stroke-width:2;
+}
+
+@media(max-width:1050px){
+ .workspace{
+  grid-template-columns:185px minmax(0,1fr) 225px;
+ }
+ .tree-panel,.properties{padding:11px}
+ .version{display:none}
+}
+
+@media(max-width:820px){
+ .workspace{
+  grid-template-columns:minmax(0,1fr) 220px;
+ }
+ .tree-panel{display:none}
+ .filename{display:none}
+ .titlebar{justify-content:space-between}
+}
+
+@media(max-width:600px){
+ body{height:auto;overflow:auto}
+ .app{height:auto;min-height:100dvh}
+ .workspace{display:flex;flex-direction:column}
+ .viewport{height:430px;flex:none}
+ .properties{border-left:0;border-top:1px solid var(--line)}
+ .statusbar{position:sticky;bottom:0;z-index:10}
+ .command{min-width:65px}
+ .analysis{padding:15px}
+ .analysis-card{padding:12px}
+ .analysis-card strong{font-size:19px}
+ .logo{width:29px}
+ .brand{font-size:19px}
+}
+</style>
+</head>
+
+<body>
+
+<div class="app" id="app">
+
+<header class="titlebar">
+
+ <div class="brand">
+
+  <svg class="logo" viewBox="0 0 48 48">
+   <path d="M24 3L43 14V35L24 46L5 35V14Z"
+    fill="#12332f" stroke="#42dcc5" stroke-width="2"/>
+   <path d="M12 33V16L24 27L36 16V33"
+    fill="none" stroke="#42dcc5" stroke-width="4"
+    stroke-linejoin="round"/>
+   <path d="M24 9L31 13L24 19L17 13Z" fill="#88eadd"/>
+  </svg>
+
+  <div>Mech<span>Craft</span></div>
+
+ </div>
+
+ <div class="version">v0.2 / ENGINEERING PROTOTYPE</div>
+
+ <div class="filename" id="filename">Housing.mcpart</div>
+
+ <div class="offline">
+  <i class="dot"></i>
+  OFFLINE
+ </div>
+
+</header>
+
+<div class="menu">
+
+ <button id="new">Новый</button>
+ <button id="open">Открыть</button>
+ <button id="save">Сохранить</button>
+
+ <input type="file" id="file" accept=".mcpart,.json" hidden>
+
+ <button id="undo">↶ Отменить</button>
+ <button id="redo">↷ Повторить</button>
+
+ <div class="spacer"></div>
+
+ <button id="fullscreen">⛶ Полный экран</button>
+ <button id="help">Справка</button>
+ <button id="about">О программе</button>
+
+</div>
+
+<div class="tabs">
+
+ <button class="active" id="modelTab">3D-модель</button>
+ <button id="sketchTab">2D-эскиз</button>
+ <button id="analysisTab">Инженерный анализ</button>
+
+</div>
+
+<div class="ribbon">
+
+ <div class="group">
+
+  <button class="command" id="sketch">
+   <b>▱</b>
+   Эскиз XY
+  </button>
+
+  <button class="command" id="solid">
+   <b>⬡</b>
+   3D-тело
+  </button>
+
+  <button class="command" id="rebuild">
+   <b>⟳</b>
+   Перестроить
+  </button>
+
+ </div>
+
+ <div class="group">
+
+  <button class="command" id="iso">
+   <b>◇</b>
+   Изометрия
+  </button>
+
+  <button class="command" id="top">
+   <b>▣</b>
+   Сверху
+  </button>
+
+  <button class="command" id="front">
+   <b>▭</b>
+   Спереди
+  </button>
+
+  <button class="command" id="wire">
+   <b>▧</b>
+   Каркас
+  </button>
+
+ </div>
+
+ <div class="group">
+
+  <button class="command active" id="grid">
+   <b>⊞</b>
+   Сетка
+  </button>
+
+  <button class="command active" id="dimensions">
+   <b>↔</b>
+   Размеры
+  </button>
+
+  <button class="command" id="fit">
+   <b>⛶</b>
+   Вписать
+  </button>
+
+ </div>
+
+ <div class="group">
+
+  <button class="command" id="exportSTL">
+   <b>⬇</b>
+   STL
+  </button>
+
+  <button class="command" id="exportDXF">
+   <b>⬇</b>
+   DXF
+  </button>
+
+  <button class="command" id="exportCSV">
+   <b>▦</b>
+   CSV
+  </button>
+
+ </div>
+
+</div>
+
+<div class="workspace">
+
+<aside class="tree-panel">
+
+ <div class="panel-title">Дерево построения</div>
+
+ <div class="tree">
+
+  <button class="selected" data-mode="3d">
+   ▾ Корпус.mcpart
+  </button>
+
+  <button class="child" data-action="iso">
+   <span class="tree-icon">⊕</span>
+   Начало координат
+  </button>
+
+  <button class="child" data-action="top">
+   <span class="tree-icon">▱</span>
+   Плоскость XY
+  </button>
+
+  <button class="child" data-action="front">
+   <span class="tree-icon">▱</span>
+   Плоскость XZ
+  </button>
+
+  <button class="child" data-action="side">
+   <span class="tree-icon">▱</span>
+   Плоскость YZ
+  </button>
+
+  <button class="child" data-mode="2d">
+   <span class="tree-icon">✎</span>
+   Эскиз 01
+  </button>
+
+  <button class="child" data-mode="3d">
+   <span class="tree-icon">▰</span>
+   Корпус
+  </button>
+
+  <button class="deep" data-mode="2d">
+   <span class="tree-icon">▣</span>
+   Сечение стенок
+  </button>
+
+ </div>
+
+ <div class="divider"></div>
+
+ <div class="panel-title">Параметры</div>
+
+ <div id="treeParams"></div>
+
+ <div class="divider"></div>
+
+ <div class="panel-title">История изменений</div>
+
+ <div class="history" id="history"></div>
+
+</aside>
+
+<main class="viewport" id="viewport">
+
+ <svg id="scene"
+  xmlns="http://www.w3.org/2000/svg"
+  aria-label="Рабочая область MechCraft"></svg>
+
+ <div class="view-label" id="viewLabel">
+  Изометрия · мм
+ </div>
+
+ <div class="view-controls" id="viewControls">
+
+  <button id="viewPlus">＋</button>
+  <button id="viewMinus">−</button>
+  <button id="viewIso">ISO</button>
+  <button id="viewTop">XY</button>
+  <button id="viewFront">XZ</button>
+  <button id="viewSide">YZ</button>
+
+ </div>
+
+ <svg class="xyz" id="xyz" viewBox="0 0 90 80"></svg>
+
+ <div class="view-help" id="viewHelp">
+  Перетаскивание — вращение · Колесо — масштаб
+ </div>
+
+ <div class="analysis" id="analysis" hidden>
+
+  <h2>Инженерные характеристики</h2>
+
+  <p id="analysisSubtitle"></p>
+
+  <div class="analysis-grid" id="analysisGrid"></div>
+
+  <p>
+   Расчёты выполнены для идеализированного корпуса с открытым
+   верхом и постоянной толщиной дна и стенок.
+  </p>
+
+  <p>
+   Плотности материалов ориентировочные.
+   Заполнение при 3D-печати, технологические допуски
+   и внутренние дефекты не учитываются.
+  </p>
+
+  <button class="primary" id="analysisCSV">
+   Экспортировать результаты CSV
+  </button>
+
+ </div>
+
+</main>
+
+<aside class="properties">
+
+ <div class="panel-title">Свойства детали</div>
+
+ <div id="fields"></div>
+
+ <div class="divider"></div>
+
+ <div class="panel-title">Материал</div>
+
+ <select id="material" aria-label="Материал"></select>
+
+ <div class="section-box">
+
+  <div class="measure">
+   <span>Плотность</span>
+   <strong id="density">—</strong>
+  </div>
+
+  <div class="measure">
+   <span>Масса</span>
+   <strong id="mass">—</strong>
+  </div>
+
+  <div class="measure">
+   <span>Объём</span>
+   <strong id="volume">—</strong>
+  </div>
+
+  <div class="measure">
+   <span>Ёмкость</span>
+   <strong id="capacity">—</strong>
+  </div>
+
+  <div class="measure">
+   <span>Внутри</span>
+   <strong id="inside">—</strong>
+  </div>
+
+ </div>
+
+ <button class="full primary" id="propertiesAnalysis">
+  Инженерный анализ
+ </button>
+
+ <button class="full" id="reset">
+  Сбросить параметры
+ </button>
+
+ <p class="note">
+  Геометрия: открытый прямоугольный корпус.
+  Все размеры указаны в миллиметрах.
+ </p>
+
+</aside>
+
+</div>
+
+<footer class="statusbar">
+
+ <strong id="message">● Готово</strong>
+
+ <span id="modeStatus">3D MODEL</span>
+
+ <span id="historyStatus">История: 1/1</span>
+
+ <div class="spacer"></div>
+
+ <span id="cursor">X: 0.00 Y: 0.00</span>
+
+ <span id="zoomStatus">100%</span>
+
+ <span>мм</span>
+
+ <strong>LOCAL</strong>
+
+</footer>
+
+</div>
+
+<dialog class="dialog" id="helpDialog">
+
+ <h2>Управление MechCraft</h2>
+
+ <ul>
+  <li>Перетаскивание модели — вращение.</li>
+  <li>Колесо мыши — масштабирование.</li>
+  <li>В режиме 2D перетаскивайте цветные точки.</li>
+  <li>Бирюзовые точки изменяют длину и ширину.</li>
+  <li>Оранжевая точка изменяет толщину стенок.</li>
+  <li>Двойное нажатие на рабочую область сбрасывает масштаб.</li>
+ </ul>
+
+ <p><kbd>Ctrl + S</kbd> — сохранить проект.</p>
+ <p><kbd>Ctrl + O</kbd> — открыть проект.</p>
+ <p><kbd>Ctrl + Z</kbd> — отменить.</p>
+ <p><kbd>Ctrl + Y</kbd> — повторить.</p>
+ <p><kbd>2</kbd> — двумерное сечение.</p>
+ <p><kbd>3</kbd> — трёхмерная модель.</p>
+ <p><kbd>A</kbd> — инженерный анализ.</p>
+ <p><kbd>F</kbd> — вписать модель.</p>
+ <p><kbd>Esc</kbd> — вернуться к модели.</p>
+
+ <button class="primary full" onclick="this.closest('dialog').close()">
+  Закрыть
+ </button>
+
+</dialog>
+
+<dialog class="dialog" id="aboutDialog">
+
+ <h2>MechCraft v0.2</h2>
+
+ <p>Free. Offline. Open Source.</p>
+
+ <p>
+  Автономный экспериментальный инженерный редактор.
+  Программа работает без внешних подключений,
+  регистрации и платных сервисов.
+ </p>
+
+ <p>
+  Текущая версия поддерживает параметрическое моделирование
+  одного типа корпуса, редактирование его сечения,
+  расчёт геометрических характеристик и экспорт.
+ </p>
+
+ <p>
+  Данный HTML-прототип использует JavaScript и SVG.
+  Полноценное геометрическое ядро, произвольные эскизы,
+  сборки и STEP пока не реализованы.
+ </p>
+
+ <button class="primary full" onclick="this.closest('dialog').close()">
+  Продолжить работу
+ </button>
+
+</dialog>
+
+<script>
+"use strict";
+
+const $ = id=>document.getElementById(id);
+
+const scene = $("scene");
+
+const NS = "http://www.w3.org/2000/svg";
+
+const defaults = {
+ L:150,
+ W:90,
+ H:40,
+ T:2.5,
+ material:"PLA"
+};
+
+const materials = {
+ PLA:["PLA",1.24],
+ ABS:["ABS",1.04],
+ PETG:["PETG",1.27],
+ PA:["Полиамид",1.15],
+ AL:["Алюминий",2.70],
+ STEEL:["Сталь",7.85],
+ COPPER:["Медь",8.96],
+ BRASS:["Латунь",8.50],
+ TITANIUM:["Титан",4.51]
+};
+
+const fieldInfo = [
+ ["L","Длина",40,300,1],
+ ["W","Ширина",30,220,1],
+ ["H","Высота",10,150,1],
+ ["T","Толщина стенки",1,8,0.5]
+];
+
+let p = {...defaults};
+
+let mode = "3d";
+
+let angle = 0.72;
+let elevation = 0.58;
+let zoom = 1;
+
+let wire = false;
+let grid = true;
+let dimensions = true;
+
+let viewName = "Изометрия";
+
+let drag = null;
+let sketchScale = 1;
+
+let history = [{...p}];
+let historyIndex = 0;
+
+let grouping = false;
+let groupChanged = false;
+
+let size = {w:800,h:600};
+
+let renderQueued = false;
+
+const clamp = (v,min,max)=>Math.max(min,Math.min(max,v));
+
+function message(text){
+
+ $("message").textContent = text;
+}
+
+function svgElement(type,attrs={},parent=scene){
+
+ const element = document.createElementNS(NS,type);
+
+ for(const [key,value] of Object.entries(attrs)){
+
+  element.setAttribute(key,String(value));
+ }
+
+ parent.append(element);
+
+ return element;
+}
+
+function line(a,b,color="#66859e",width=1,dash=""){
+
+ return svgElement("line",{
+
+  x1:a[0],
+  y1:a[1],
+
+  x2:b[0],
+  y2:b[1],
+
+  stroke:color,
+
+  "stroke-width":width,
+
+  "stroke-dasharray":dash
+ });
+}
+
+function label(x,y,text,color="#8daac3",fontSize=12){
+
+ const element = svgElement("text",{
+
+  x,y,
+
+  fill:color,
+
+  "font-size":fontSize,
+
+  "font-family":"Consolas,monospace",
+
+  "text-anchor":"middle"
+ });
+
+ element.textContent = text;
+
+ return element;
+}
+
+function download(name,content,type){
+
+ const blob = new Blob([content],{type});
+
+ const url = URL.createObjectURL(blob);
+
+ const a = document.createElement("a");
+
+ a.href = url;
+ a.download = name;
+
+ document.body.append(a);
+
+ a.click();
+
+ a.remove();
+
+ setTimeout(()=>URL.revokeObjectURL(url),3000);
+}
+
+/* -----------------------------------
+   ПАРАМЕТРЫ МОДЕЛИ
+----------------------------------- */
+
+for(const [key,name,min,max,step] of fieldInfo){
+
+ const field = document.createElement("div");
+
+ field.className = "field";
+
+ field.innerHTML = `
+
+ <label for="number${key}">
+  ${name}
+  <span>${key}</span>
+ </label>
+
+ <div class="value-wrap">
+
+  <input
+   id="number${key}"
+   type="number"
+   min="${min}"
+   max="${max}"
+   step="${step}">
+
+  <small>мм</small>
+
+ </div>
+
+ <input
+  id="range${key}"
+  type="range"
+  min="${min}"
+  max="${max}"
+  step="${step}"
+  aria-label="${name}">
+ `;
+
+ $("fields").append(field);
+
+ $("number"+key).addEventListener("change",event=>{
+
+  let value = event.target.valueAsNumber;
+
+  if(!Number.isFinite(value))value=p[key];
+
+  value=clamp(value,min,max);
+
+  value=min+Math.round((value-min)/step)*step;
+
+  p[key]=value;
+
+  update();
+ });
+
+ const slider=$("range"+key);
+
+ slider.addEventListener("pointerdown",()=>{
+
+  grouping=true;
+  groupChanged=false;
+ });
+
+ slider.addEventListener("input",event=>{
+
+  p[key]=Number(event.target.value);
+
+  update();
+ });
+}
+
+for(const [key,[name]] of Object.entries(materials)){
+
+ const option=document.createElement("option");
+
+ option.value=key;
+ option.textContent=name;
+
+ $("material").append(option);
+}
+
+$("material").onchange=event=>{
+
+ p.material=event.target.value;
+
+ update();
+};
+
+function syncFields(){
+
+ for(const [key] of fieldInfo){
+
+  $("number"+key).value=p[key];
+
+  $("range"+key).value=p[key];
+ }
+
+ $("material").value=p.material;
+}
+
+/* -----------------------------------
+   РАСЧЁТЫ
+----------------------------------- */
+
+function calculate(){
+
+ const {L,W,H,T}=p;
+
+ const il=L-2*T;
+
+ const iw=W-2*T;
+
+ const ih=H-T;
+
+ const cavity=il*iw*ih;
+
+ const volume=(L*W*H-cavity)/1000;
+
+ const section=L*W-il*iw;
+
+ const surface=(
+
+  L*W+
+
+  2*(L+W)*H+
+
+  il*iw+
+
+  2*(il+iw)*ih+
+
+  section
+
+ )/100;
+
+ const density=materials[p.material][1];
+
+ return {
+
+  il,
+  iw,
+  ih,
+
+  volume,
+
+  density,
+
+  mass:volume*density,
+
+  capacity:cavity/1000000,
+
+  section,
+
+  surface,
+
+  boundingVolume:L*W*H/1000,
+
+  diagonal:Math.hypot(L,W,H)
+ };
+}
+
+function analysisRows(){
+
+ const c=calculate();
+
+ return [
+
+  ["Объём материала",c.volume,3,"см³"],
+
+  ["Расчётная масса",c.mass,3,"г"],
+
+  ["Внутренняя ёмкость",c.capacity,5,"л"],
+
+  ["Площадь поверхности",c.surface,3,"см²"],
+
+  ["Сечение стенок",c.section,2,"мм²"],
+
+  ["Габаритный объём",c.boundingVolume,3,"см³"],
+
+  ["Внутренняя длина",c.il,2,"мм"],
+
+  ["Внутренняя ширина",c.iw,2,"мм"],
+
+  ["Внутренняя высота",c.ih,2,"мм"],
+
+  ["Габаритная диагональ",c.diagonal,2,"мм"]
+ ];
+}
+
+function updateAnalysis(){
+
+ const c=calculate();
+
+ $("density").textContent=c.density.toFixed(2)+" г/см³";
+
+ $("mass").textContent=c.mass.toFixed(2)+" г";
+
+ $("volume").textContent=c.volume.toFixed(2)+" см³";
+
+ $("capacity").textContent=c.capacity.toFixed(3)+" л";
+
+ $("inside").textContent=
+  `${c.il} × ${c.iw} × ${c.ih}`;
+
+ $("treeParams").replaceChildren();
+
+ for(const [key,name] of fieldInfo){
+
+  const row=document.createElement("div");
+
+  row.className="measure";
+
+  const title=document.createElement("span");
+
+  title.textContent=name;
+
+  const value=document.createElement("strong");
+
+  value.textContent=p[key]+" мм";
+
+  row.append(title,value);
+
+  $("treeParams").append(row);
+ }
+
+ $("analysisSubtitle").textContent=
+  materials[p.material][0]+
+  " · "+p.L+" × "+p.W+" × "+p.H+" мм";
+
+ $("analysisGrid").replaceChildren();
+
+ for(const [name,value,digits,unit] of analysisRows()){
+
+  const card=document.createElement("div");
+
+  card.className="analysis-card";
+
+  const title=document.createElement("small");
+
+  title.textContent=name;
+
+  const number=document.createElement("strong");
+
+  number.textContent=value.toFixed(digits);
+
+  const units=document.createElement("span");
+
+  units.textContent=unit;
+
+  card.append(title,number,units);
+
+  $("analysisGrid").append(card);
+ }
+}
+
+/* -----------------------------------
+   ИСТОРИЯ ИЗМЕНЕНИЙ
+----------------------------------- */
+
+function sameState(a,b){
+
+ return a.L===b.L &&
+  a.W===b.W &&
+  a.H===b.H &&
+  a.T===b.T &&
+  a.material===b.material;
+}
+
+function remember(){
+
+ if(sameState(p,history[historyIndex]))return;
+
+ history.splice(historyIndex+1);
+
+ if(grouping && groupChanged){
+
+  history[historyIndex]={...p};
+
+ }else{
+
+  history.push({...p});
+
+  historyIndex++;
+
+  if(grouping)groupChanged=true;
+ }
+
+ if(history.length>100){
+
+  history.shift();
+
+  historyIndex--;
+ }
+}
+
+function showHistory(){
+
+ $("history").replaceChildren();
+
+ const start=Math.max(0,historyIndex-7);
+
+ const end=Math.min(history.length,historyIndex+4);
+
+ for(let i=end-1;i>=start;i--){
+
+  const state=history[i];
+
+  const button=document.createElement("button");
+
+  button.textContent=
+   `${i+1}. ${state.L}×${state.W}×${state.H}`+
+   ` / ${state.T} мм`;
+
+  button.title=materials[state.material][0];
+
+  if(i===historyIndex)button.className="current";
+
+  button.onclick=()=>restore(i);
+
+  $("history").append(button);
+ }
+
+ $("undo").disabled=historyIndex===0;
+
+ $("redo").disabled=historyIndex>=history.length-1;
+
+ $("historyStatus").textContent=
+  `История: ${historyIndex+1}/${history.length}`;
+}
+
+function restore(index){
+
+ if(index<0 || index>=history.length)return;
+
+ grouping=false;
+
+ historyIndex=index;
+
+ p={...history[index]};
+
+ update(false);
+
+ message("● Состояние восстановлено");
+}
+
+$("undo").onclick=()=>restore(historyIndex-1);
+
+$("redo").onclick=()=>restore(historyIndex+1);
+
+/* -----------------------------------
+   ГЕОМЕТРИЯ КОРПУСА
+----------------------------------- */
+
+function geometry(){
+
+ const {L,W,H,T}=p;
+
+ function ring(a,b,z){
+
+  return [
+
+   [-a,-b,z],
+
+   [a,-b,z],
+
+   [a,b,z],
+
+   [-a,b,z]
+  ];
+ }
+
+ const ob=ring(L/2,W/2,0);
+
+ const ot=ring(L/2,W/2,H);
+
+ const it=ring(L/2-T,W/2-T,H);
+
+ const ib=ring(L/2-T,W/2-T,T);
+
+ const faces=[];
+
+ function add(points,type){
+
+  faces.push({points,type});
+ }
+
+ add([...ob].reverse(),"bottom");
+
+ add(ib,"floor");
+
+ for(let i=0;i<4;i++){
+
+  const j=(i+1)%4;
+
+  add([ob[i],ob[j],ot[j],ot[i]],"outer");
+
+  add([ot[i],ot[j],it[j],it[i]],"rim");
+
+  add([it[i],it[j],ib[j],ib[i]],"inner");
+ }
+
+ return faces;
+}
+
+function subtract(a,b){
+
+ return a.map((v,i)=>v-b[i]);
+}
+
+function cross(a,b){
+
+ return [
+
+  a[1]*b[2]-a[2]*b[1],
+
+  a[2]*b[0]-a[0]*b[2],
+
+  a[0]*b[1]-a[1]*b[0]
+ ];
+}
+
+function normal(points){
+
+ const v=cross(
+
+  subtract(points[1],points[0]),
+
+  subtract(points[2],points[0])
+ );
+
+ const length=Math.hypot(...v)||1;
+
+ return v.map(n=>n/length);
+}
+
+function dot(a,b){
+
+ return a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+}
+
+/* -----------------------------------
+   ОТРИСОВКА СЦЕНЫ
+----------------------------------- */
+
+function requestRender(){
+
+ if(renderQueued)return;
+
+ renderQueued=true;
+
+ requestAnimationFrame(()=>{
+
+  renderQueued=false;
+
+  render();
+ });
+}
+
+function render(){
+
+ if(mode==="analysis")return;
+
+ const bounds=scene.getBoundingClientRect();
+
+ const w=bounds.width;
+
+ const h=bounds.height;
+
+ if(w<1 || h<1)return;
+
+ size={w,h};
+
+ scene.setAttribute("viewBox",`0 0 ${w} ${h}`);
+
+ scene.replaceChildren();
+
+ if(mode==="2d"){
+
+  drawSketch();
+
+ }else{
+
+  draw3D();
+ }
+
+ $("zoomStatus").textContent=Math.round(zoom*100)+"%";
+}
+
+function draw3D(){
+
+ const {w,h}=size;
+
+ const {L,W,H,T}=p;
+
+ const ca=Math.cos(angle);
+ const sa=Math.sin(angle);
+
+ const ce=Math.cos(elevation);
+ const se=Math.sin(elevation);
+
+ const camera=[sa*ce,ca*ce,se];
+
+ const spanX=Math.abs(L*ca)+Math.abs(W*sa);
+
+ const spanY=
+  (Math.abs(L*sa)+Math.abs(W*ca))*se+H*ce;
+
+ const scale=Math.min(
+
+  w*.70/Math.max(spanX,1),
+
+  h*.65/Math.max(spanY,1)
+
+ )*zoom;
+
+ function project(point){
+
+  const [x,y,z]=point;
+
+  const zc=z-H/2;
+
+  const horizontal=x*ca-y*sa;
+
+  const depth=x*sa+y*ca;
+
+  return [
+
+   w/2+horizontal*scale,
+
+   h/2+(depth*se-zc*ce)*scale
+  ];
+ }
+
+ if(grid && elevation>.01){
+
+  const extent=Math.max(L,W,H)*1.8;
+
+  const step=scale<1.5?20:10;
+
+  for(let i=-Math.ceil(extent/step);
+      i<=Math.ceil(extent/step);i++){
+
+   const coordinate=i*step;
+
+   const color=i===0?"#496984":
+    i%5===0?"#36516b":"#263e55";
+
+   line(
+
+    project([coordinate,-extent,0]),
+
+    project([coordinate,extent,0]),
+
+    color,
+
+    i===0?1.2:.6
+   );
+
+   line(
+
+    project([-extent,coordinate,0]),
+
+    project([extent,coordinate,0]),
+
+    color,
+
+    i===0?1.2:.6
+   );
+  }
+ }
+
+ const faces=geometry();
+
+ const colorBase={
+
+  outer:[55,157,183],
+
+  inner:[38,106,133],
+
+  floor:[48,127,146],
+
+  rim:[102,218,205],
+
+  bottom:[35,99,124]
+ };
+
+ function polygon(face,parent=scene){
+
+  const n=normal(face.points);
+
+  const brightness=
+
+   .74+.26*Math.max(0,dot(n,[-.42,.5,.75]));
+
+  const color=colorBase[face.type].map(
+
+   c=>Math.round(c*brightness)
+  );
+
+  svgElement("polygon",{
+
+   points:face.points.map(
+
+    v=>project(v).join(",")
+
+   ).join(" "),
+
+   fill:wire?"none":`rgb(${color.join(",")})`,
+
+   stroke:wire?"#6fe0d0":"#8bddd7",
+
+   "stroke-width":wire?1.1:1.3,
+
+   "stroke-linejoin":"round",
+
+   opacity:wire?.8:1
+
+  },parent);
+ }
+
+ if(wire){
+
+  for(const face of faces)polygon(face);
+
+ }else{
+
+  /*
+    Ограничение видимого внутреннего пространства
+    проекцией верхнего отверстия корпуса.
+  */
+
+  const defs=svgElement("defs");
+
+  const clip=svgElement("clipPath",{
+
+   id:"cavityClip"
+
+  },defs);
+
+  const innerTop=[
+
+   [-L/2+T,-W/2+T,H],
+
+   [ L/2-T,-W/2+T,H],
+
+   [ L/2-T, W/2-T,H],
+
+   [-L/2+T, W/2-T,H]
+  ];
+
+  svgElement("polygon",{
+
+   points:innerTop.map(
+
+    point=>project(point).join(",")
+
+   ).join(" ")
+
+  },clip);
+
+  const inside=svgElement("g",{
+
+   "clip-path":"url(#cavityClip)"
+  });
+
+  for(const face of faces){
+
+   if(face.type==="floor")polygon(face,inside);
+  }
+
+  for(const face of faces){
+
+   if(
+
+    face.type==="inner" &&
+
+    dot(normal(face.points),camera)>1e-8
+
+   )polygon(face,inside);
+  }
+
+  for(const face of faces){
+
+   if(
+
+    face.type==="outer" &&
+
+    dot(normal(face.points),camera)>1e-8
+
+   )polygon(face);
+  }
+
+  if(elevation>.0001){
+
+   for(const face of faces){
+
+    if(face.type==="rim")polygon(face);
+   }
+  }
+ }
+
+ if(dimensions){
+
+  label(
+
+   w/2,
+
+   h-53,
+
+   `${L} × ${W} × ${H} мм · T = ${T} мм`,
+
+   "#85e5d6",
+
+   13
+  );
+ }
+
+ $("xyz").replaceChildren();
+
+ const axes=[
+
+  [ca,sa*se,"#ff8585","X"],
+
+  [-sa,ca*se,"#71e0a4","Y"],
+
+  [0,-ce,"#76adff","Z"]
+ ];
+
+ for(const [x,y,color,name] of axes){
+
+  svgElement("line",{
+
+   x1:42,y1:41,
+
+   x2:42+x*27,
+
+   y2:41+y*27,
+
+   stroke:color,
+
+   "stroke-width":2
+
+  },$("xyz"));
+
+  const text=svgElement("text",{
+
+   x:42+x*34,
+
+   y:45+y*34,
+
+   fill:color,
+
+   "font-size":11,
+
+   "text-anchor":"middle"
+
+  },$("xyz"));
+
+  text.textContent=name;
+ }
+}
+
+/* -----------------------------------
+   ДВУМЕРНОЕ СЕЧЕНИЕ
+----------------------------------- */
+
+function drawSketch(){
+
+ const {w,h}=size;
+
+ const {L,W,T}=p;
+
+ const cx=w/2;
+ const cy=h/2;
+
+ if(!drag){
+
+  sketchScale=Math.min(
+
+   Math.max(w-150,100)/L,
+
+   Math.max(h-170,100)/W
+
+  )*zoom;
+ }
+
+ const s=sketchScale;
+
+ const x=cx-L*s/2;
+ const y=cy-W*s/2;
+
+ const right=x+L*s;
+ const bottom=y+W*s;
+
+ const ix=x+T*s;
+ const iy=y+T*s;
+
+ const ir=right-T*s;
+ const ib=bottom-T*s;
+
+ if(grid){
+
+  const spacing=s*10;
+
+  for(let i=-Math.ceil(w/spacing);
+      i<=Math.ceil(w/spacing);i++){
+
+   const px=cx+i*spacing;
+
+   line([px,0],[px,h],"#294259",.7);
+  }
+
+  for(let i=-Math.ceil(h/spacing);
+      i<=Math.ceil(h/spacing);i++){
+
+   const py=cy+i*spacing;
+
+   line([0,py],[w,py],"#294259",.7);
+  }
+ }
+
+ line([0,cy],[w,cy],"#a15155",1,"8 5");
+
+ line([cx,0],[cx,h],"#3c946b",1,"8 5");
+
+ label(w-16,cy-8,"X","#ff8888");
+
+ label(cx+14,18,"Y","#72e6a5");
+
+ svgElement("path",{
+
+  d:`
+
+   M${x} ${y}
+
+   H${right}
+
+   V${bottom}
+
+   H${x}
+
+   Z
+
+   M${ix} ${iy}
+
+   H${ir}
+
+   V${ib}
+
+   H${ix}
+
+   Z`,
+
+  fill:"#298e98",
+
+  "fill-opacity":.7,
+
+  "fill-rule":"evenodd",
+
+  stroke:"#72e6d9",
+
+  "stroke-width":2
+ });
+
+ svgElement("circle",{
+
+  cx,cy,r:3,
+
+  fill:"#ffffff"
+ });
+
+ if(dimensions){
+
+  const color="#63e6d4";
+
+  const dy=bottom+33;
+
+  line([x,bottom],[x,dy+5],color);
+
+  line([right,bottom],[right,dy+5],color);
+
+  line([x,dy],[right,dy],color);
+
+  line([x,dy],[x+7,dy-4],color);
+  line([x,dy],[x+7,dy+4],color);
+
+  line([right,dy],[right-7,dy-4],color);
+  line([right,dy],[right-7,dy+4],color);
+
+  label(cx,dy-7,L+" мм",color,13);
+
+  const dx=x-30;
+
+  line([x,y],[dx-5,y],color);
+  line([x,bottom],[dx-5,bottom],color);
+  line([dx,y],[dx,bottom],color);
+
+  line([dx,y],[dx-4,y+7],color);
+  line([dx,y],[dx+4,y+7],color);
+
+  line([dx,bottom],[dx-4,bottom-7],color);
+  line([dx,bottom],[dx+4,bottom-7],color);
+
+  const vertical=label(
+
+   dx-8,cy,W+" мм",color,13
+  );
+
+  vertical.setAttribute(
+
+   "transform",
+
+   `rotate(-90 ${dx-8} ${cy})`
+  );
+
+  line([ix,iy],[x-12,y-23],"#ffbc69");
+
+  label(x+12,y-29,"T="+T,"#ffbc69",13);
+
+  if((ir-ix)>105 && (ib-iy)>65){
+
+   label(
+
+    cx,
+
+    cy+24,
+
+    `${L-2*T} × ${W-2*T}`,
+
+    "#9ab4ce",
+
+    12
+   );
+  }
+ }
+
+ const handles=[
+
+  ["length",right,cy],
+
+  ["width",cx,y],
+
+  ["both",right,y],
+
+  ["thickness",ix,cy]
+ ];
+
+ for(const [type,hx,hy] of handles){
+
+  svgElement("circle",{
+
+   cx:hx,
+
+   cy:hy,
+
+   r:7,
+
+   class:type==="thickness"?
+    "thickness-handle":"handle",
+
+   "data-handle":type
+  });
+ }
+}
+
+/* -----------------------------------
+   УПРАВЛЕНИЕ МЫШЬЮ
+----------------------------------- */
+
+function pointerPosition(event){
+
+ const bounds=scene.getBoundingClientRect();
+
+ return {
+
+  x:event.clientX-bounds.left,
+
+  y:event.clientY-bounds.top
+ };
+}
+
+scene.addEventListener("pointerdown",event=>{
+
+ if(event.button!==0)return;
+
+ const point=pointerPosition(event);
+
+ if(mode==="3d"){
+
+  drag={
+
+   type:"rotate",
+
+   x:point.x,
+
+   y:point.y,
+
+   angle,
+
+   elevation
+  };
+
+ }else if(mode==="2d"){
+
+  const handle=event.target.dataset.handle;
+
+  if(!handle)return;
+
+  drag={
+
+   type:handle,
+
+   x:point.x,
+
+   y:point.y,
+
+   scale:sketchScale,
+
+   params:{...p}
+  };
+
+  grouping=true;
+
+  groupChanged=false;
+
+ }else return;
+
+ scene.setPointerCapture(event.pointerId);
+});
+
+scene.addEventListener("pointermove",event=>{
+
+ const point=pointerPosition(event);
+
+ if(mode==="2d"){
+
+  const x=(point.x-size.w/2)/sketchScale;
+
+  const y=(size.h/2-point.y)/sketchScale;
+
+  $("cursor").textContent=
+   `X: ${x.toFixed(2)} Y: ${y.toFixed(2)}`;
+ }
+
+ if(!drag)return;
+
+ const dx=point.x-drag.x;
+
+ const dy=point.y-drag.y;
+
+ if(drag.type==="rotate"){
+
+  angle=drag.angle+dx*.012;
+
+  elevation=clamp(
+
+   drag.elevation+dy*.009,
+
+   0,
+
+   Math.PI/2
+  );
+
+  $("viewLabel").textContent="Свободный вид · мм";
+
+  requestRender();
+
+  return;
+ }
+
+ const initial=drag.params;
+
+ if(drag.type==="length" || drag.type==="both"){
+
+  p.L=Math.round(
+
+   clamp(initial.L+2*dx/drag.scale,40,300)
+  );
+ }
+
+ if(drag.type==="width" || drag.type==="both"){
+
+  p.W=Math.round(
+
+   clamp(initial.W-2*dy/drag.scale,30,220)
+  );
+ }
+
+ if(drag.type==="thickness"){
+
+  p.T=Math.round(
+
+   clamp(initial.T+dx/drag.scale,1,8)*2
+
+  )/2;
+ }
+
+ update();
+});
+
+function endDrag(){
+
+ const wasDragging=Boolean(drag);
+
+ drag=null;
+
+ grouping=false;
+
+ groupChanged=false;
+
+ if(wasDragging)requestRender();
+}
+
+window.addEventListener("pointerup",endDrag);
+
+window.addEventListener("pointercancel",endDrag);
+
+scene.addEventListener("lostpointercapture",endDrag);
+
+scene.addEventListener("wheel",event=>{
+
+ event.preventDefault();
+
+ if(drag)return;
+
+ zoom=clamp(
+
+  zoom*Math.exp(-event.deltaY*.001),
+
+  .3,
+
+  4
+ );
+
+ requestRender();
+
+},{passive:false});
+
+scene.addEventListener("dblclick",()=>{
+
+ zoom=1;
+
+ requestRender();
+});
+
+/* -----------------------------------
+   РЕЖИМЫ РАБОТЫ
+----------------------------------- */
+
+function setMode(next){
+
+ endDrag();
+
+ mode=next;
+
+ $("analysis").hidden=mode!=="analysis";
+
+ $("xyz").style.display=mode==="3d"?"block":"none";
+
+ $("viewControls").hidden=mode==="analysis";
+
+ $("modelTab").classList.toggle("active",mode==="3d");
+
+ $("sketchTab").classList.toggle("active",mode==="2d");
+
+ $("analysisTab").classList.toggle("active",mode==="analysis");
+
+ $("modeStatus").textContent=
+
+  mode==="3d"?"3D MODEL":
+
+  mode==="2d"?"SKETCH XY":"ANALYSIS";
+
+ $("viewLabel").textContent=
+
+  mode==="2d"?"Сечение XY · мм":
+
+  viewName+" · мм";
+
+ $("viewHelp").textContent=
+
+  mode==="2d"?
+
+  "Перетаскивайте точки для изменения размеров":
+
+  "Перетаскивание — вращение · Колесо — масштаб";
+
+ $("cursor").textContent=
+  mode==="2d"?"X: 0.00 Y: 0.00":"1 тело · 14 граней";
+
+ zoom=1;
+
+ updateAnalysis();
+
+ requestRender();
+
+ message(
+
+  mode==="2d"?"● Редактирование сечения":
+
+  mode==="3d"?"● Трёхмерная модель":
+
+  "● Инженерный анализ"
+ );
+}
+
+function view(type){
+
+ if(type==="iso"){
+
+  angle=.72;
+
+  elevation=.58;
+
+  viewName="Изометрия";
+ }
+
+ if(type==="top"){
+
+  angle=0;
+
+  elevation=Math.PI/2;
+
+  viewName="Сверху";
+ }
+
+ if(type==="front"){
+
+  angle=0;
+
+  elevation=0;
+
+  viewName="Спереди";
+ }
+
+ if(type==="side"){
+
+  angle=Math.PI/2;
+
+  elevation=0;
+
+  viewName="Сбоку";
+ }
+
+ setMode("3d");
+}
+
+$("modelTab").onclick=()=>setMode("3d");
+$("sketchTab").onclick=()=>setMode("2d");
+$("analysisTab").onclick=()=>setMode("analysis");
+
+$("sketch").onclick=()=>setMode("2d");
+$("solid").onclick=()=>setMode("3d");
+
+$("propertiesAnalysis").onclick=()=>setMode("analysis");
+
+$("iso").onclick=()=>view("iso");
+$("top").onclick=()=>view("top");
+$("front").onclick=()=>view("front");
+
+$("viewIso").onclick=()=>view("iso");
+$("viewTop").onclick=()=>view("top");
+$("viewFront").onclick=()=>view("front");
+$("viewSide").onclick=()=>view("side");
+
+$("viewPlus").onclick=()=>{
+
+ zoom=clamp(zoom*1.2,.3,4);
+
+ requestRender();
+};
+
+$("viewMinus").onclick=()=>{
+
+ zoom=clamp(zoom/1.2,.3,4);
+
+ requestRender();
+};
+
+$("fit").onclick=()=>{
+
+ zoom=1;
+
+ requestRender();
+};
+
+$("wire").onclick=()=>{
+
+ wire=!wire;
+
+ $("wire").classList.toggle("active",wire);
+
+ if(mode!=="3d")setMode("3d");
+
+ requestRender();
+};
+
+$("grid").onclick=()=>{
+
+ grid=!grid;
+
+ $("grid").classList.toggle("active",grid);
+
+ requestRender();
+};
+
+$("dimensions").onclick=()=>{
+
+ dimensions=!dimensions;
+
+ $("dimensions").classList.toggle("active",dimensions);
+
+ requestRender();
+};
+
+document.querySelectorAll(".tree button").forEach(button=>{
+
+ button.onclick=()=>{
+
+  document.querySelectorAll(".tree button").forEach(b=>{
+
+   b.classList.remove("selected");
+  });
+
+  button.classList.add("selected");
+
+  if(button.dataset.mode)setMode(button.dataset.mode);
+
+  if(button.dataset.action)view(button.dataset.action);
+ };
+});
+
+/* -----------------------------------
+   СОХРАНЕНИЕ И ОТКРЫТИЕ
+----------------------------------- */
+
+$("save").onclick=()=>{
+
+ const project={
+
+  format:"MechCraft-Demo",
+
+  version:2,
+
+  type:"OpenBox",
+
+  units:"mm",
+
+  parameters:{
+
+   L:p.L,
+
+   W:p.W,
+
+   H:p.H,
+
+   T:p.T
+  },
+
+  material:p.material
+ };
+
+ download(
+
+  "Housing.mcpart",
+
+  JSON.stringify(project,null,2),
+
+  "application/json"
+ );
+
+ message("● Файл проекта подготовлен");
+};
+
+$("open").onclick=()=>$("file").click();
+
+$("file").addEventListener("change",async event=>{
+
+ const file=event.target.files[0];
+
+ if(!file)return;
+
+ try{
+
+  if(file.size>100000){
+
+   throw new Error("Слишком большой файл");
+  }
+
+  const project=JSON.parse(await file.text());
+
+  if(
+
+   project.format!=="MechCraft-Demo" ||
+
+   ![1,2].includes(project.version) ||
+
+   project.type!=="OpenBox" ||
+
+   project.units!=="mm"
+
+  ){
+
+   throw new Error("Неподдерживаемый формат");
+  }
+
+  const next={};
+
+  for(const [key,name,min,max,step] of fieldInfo){
+
+   const value=project.parameters?.[key];
+
+   if(
+
+    !Number.isFinite(value) ||
+
+    value<min ||
+
+    value>max ||
+
+    Math.abs(
+
+     (value-min)/step-
+
+     Math.round((value-min)/step)
+
+    )>1e-8
+
+   ){
+
+    throw new Error("Недопустимый параметр: "+name);
+   }
+
+   next[key]=value;
+  }
+
+  next.material=project.version===1?
+
+   "PLA":project.material;
+
+  if(
+
+   typeof next.material!=="string" ||
+
+   !Object.prototype.hasOwnProperty.call(
+
+    materials,
+
+    next.material
+
+   )
+
+  ){
+
+   throw new Error("Неизвестный материал");
+  }
+
+  p=next;
+
+  $("filename").textContent=file.name;
+
+  update();
+
+  view("iso");
+
+  message("● Проект открыт");
+
+ }catch(error){
+
+  message("Ошибка: "+error.message);
+
+ }finally{
+
+  event.target.value="";
+ }
+});
+
+$("new").onclick=()=>{
+
+ p={...defaults};
+
+ $("filename").textContent="Housing.mcpart";
+
+ update();
+
+ view("iso");
+
+ message("● Новый проект");
+};
+
+$("reset").onclick=()=>{
+
+ p={...defaults};
+
+ update();
+};
+
+$("rebuild").onclick=()=>{
+
+ update();
+
+ message("● Геометрия перестроена");
+};
+
+/* -----------------------------------
+   ЭКСПОРТ STL
+----------------------------------- */
+
+$("exportSTL").onclick=()=>{
+
+ const lines=["solid MechCraftHousing"];
+
+ function vector(point){
+
+  return point.map(
+
+   value=>value.toFixed(6)
+
+  ).join(" ");
+ }
+
+ function triangle(a,b,c){
+
+  const n=normal([a,b,c]);
+
+  lines.push(
+
+   "  facet normal "+vector(n),
+
+   "    outer loop",
+
+   "      vertex "+vector(a),
+
+   "      vertex "+vector(b),
+
+   "      vertex "+vector(c),
+
+   "    endloop",
+
+   "  endfacet"
+  );
+ }
+
+ for(const face of geometry()){
+
+  const [a,b,c,d]=face.points;
+
+  triangle(a,b,c);
+
+  triangle(a,c,d);
+ }
+
+ lines.push("endsolid MechCraftHousing");
+
+ download(
+
+  `MechCraft_${p.L}x${p.W}x${p.H}.stl`,
+
+  lines.join("\n"),
+
+  "model/stl"
+ );
+
+ message("● STL подготовлен · 28 треугольников");
+};
+
+/* -----------------------------------
+   ЭКСПОРТ DXF
+----------------------------------- */
+
+$("exportDXF").onclick=()=>{
+
+ const out=[];
+
+ function pair(code,value){
+
+  out.push(String(code),String(value));
+ }
+
+ function rectangle(L,W,layer){
+
+  const x=L/2;
+  const y=W/2;
+
+  const points=[
+
+   [-x,-y],
+
+   [x,-y],
+
+   [x,y],
+
+   [-x,y]
+  ];
+
+  pair(0,"POLYLINE");
+
+  pair(8,layer);
+
+  pair(66,1);
+
+  pair(70,1);
+
+  pair(10,0);
+
+  pair(20,0);
+
+  pair(30,0);
+
+  for(const [px,py] of points){
+
+   pair(0,"VERTEX");
+
+   pair(8,layer);
+
+   pair(10,px);
+
+   pair(20,py);
+
+   pair(30,0);
+  }
+
+  pair(0,"SEQEND");
+
+  pair(8,layer);
+ }
+
+ pair(0,"SECTION");
+ pair(2,"HEADER");
+
+ pair(9,"$ACADVER");
+
+ pair(1,"AC1009");
+
+ pair(0,"ENDSEC");
+
+ pair(0,"SECTION");
+
+ pair(2,"TABLES");
+
+ pair(0,"TABLE");
+
+ pair(2,"LAYER");
+
+ pair(70,3);
+
+ for(const [name,color] of [
+
+  ["0",7],
+
+  ["OUTER",4],
+
+  ["INNER",2]
+
+ ]){
+
+  pair(0,"LAYER");
+
+  pair(2,name);
+
+  pair(70,0);
+
+  pair(62,color);
+
+  pair(6,"CONTINUOUS");
+ }
+
+ pair(0,"ENDTAB");
+
+ pair(0,"ENDSEC");
+
+ pair(0,"SECTION");
+
+ pair(2,"ENTITIES");
+
+ rectangle(p.L,p.W,"OUTER");
+
+ rectangle(
+
+  p.L-2*p.T,
+
+  p.W-2*p.T,
+
+  "INNER"
+ );
+
+ pair(0,"ENDSEC");
+
+ pair(0,"EOF");
+
+ download(
+
+  "MechCraft_Section_mm.dxf",
+
+  out.join("\r\n")+"\r\n",
+
+  "application/dxf"
+ );
+
+ message("● DXF подготовлен · Импортировать в мм");
+};
+
+/* -----------------------------------
+   ЭКСПОРТ CSV
+----------------------------------- */
+
+function exportCSV(){
+
+ const rows=[
+
+  ["Параметр","Значение","Единица"],
+
+  ["Длина",p.L,"мм"],
+
+  ["Ширина",p.W,"мм"],
+
+  ["Высота",p.H,"мм"],
+
+  ["Толщина",p.T,"мм"],
+
+  ["Материал",materials[p.material][0],""],
+
+  ["Плотность",materials[p.material][1],"г/см³"]
+ ];
+
+ for(const [name,value,digits,unit] of analysisRows()){
+
+  rows.push([
+
+   name,
+
+   value.toFixed(digits),
+
+   unit
+  ]);
+ }
+
+ const csv=rows.map(
+
+  row=>row.map(
+
+   value=>'"'+String(value).replace(/"/g,'""')+'"'
+
+  ).join(";")
+
+ ).join("\r\n");
+
+ download(
+
+  "MechCraft_Engineering.csv",
+
+  "\uFEFF"+csv,
+
+  "text/csv;charset=utf-8"
+ );
+
+ message("● CSV подготовлен");
+}
+
+$("exportCSV").onclick=exportCSV;
+
+$("analysisCSV").onclick=exportCSV;
+
+/* -----------------------------------
+   ИНТЕРФЕЙС
+----------------------------------- */
+
+$("fullscreen").onclick=async()=>{
+
+ try{
+
+  if(document.fullscreenElement){
+
+   await document.exitFullscreen();
+
+  }else{
+
+   await document.documentElement.requestFullscreen();
+  }
+
+ }catch{
+
+  message("Полноэкранный режим недоступен");
+ }
+};
+
+$("help").onclick=()=>$("helpDialog").showModal();
+
+$("about").onclick=()=>$("aboutDialog").showModal();
+
+document.addEventListener("keydown",event=>{
+
+ if(document.querySelector("dialog[open]"))return;
+
+ if(event.target.matches("input,select,textarea"))return;
+
+ if(event.ctrlKey || event.metaKey){
+
+  if(event.code==="KeyZ"){
+
+   event.preventDefault();
+
+   restore(historyIndex+(event.shiftKey?1:-1));
+  }
+
+  if(event.code==="KeyY"){
+
+   event.preventDefault();
+
+   restore(historyIndex+1);
+  }
+
+  if(event.code==="KeyS"){
+
+   event.preventDefault();
+
+   $("save").click();
+  }
+
+  if(event.code==="KeyO"){
+
+   event.preventDefault();
+
+   $("open").click();
+  }
+
+  return;
+ }
+
+ if(event.code==="Digit2")setMode("2d");
+
+ if(event.code==="Digit3")setMode("3d");
+
+ if(event.code==="KeyA")setMode("analysis");
+
+ if(event.code==="KeyF")$("fit").click();
+
+ if(event.code==="Escape")setMode("3d");
+});
+
+function update(record=true){
+
+ if(record)remember();
+
+ syncFields();
+
+ updateAnalysis();
+
+ showHistory();
+
+ requestRender();
+
+ message("● Геометрия перестроена");
+}
+
+if(typeof ResizeObserver!=="undefined"){
+
+ const observer=new ResizeObserver(requestRender);
+
+ observer.observe($("viewport"));
+
+}else{
+
+ window.addEventListener("resize",requestRender);
+}
+
+update(false);
+
+setMode("3d");
+
+message("● MechCraft v0.2 готов к работе");
+
+</script>
+
+</body>
+</html>

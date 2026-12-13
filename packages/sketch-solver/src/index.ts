@@ -1,0 +1,714 @@
+/**
+ * @mechcraft/sketch-solver — параметрическое ядро эскизов.
+ *
+ * Модель: точки (переменные x, y), линии (две точки), окружности (центр + радиус).
+ * Ограничения: coincident, horizontal, vertical, tangent, distance, radius; фиксация точки.
+ * Решатель: численный Levenberg–Marquardt по методу наименьших квадратов
+ * (см. также: жёсткие кластеры + LM в SolidCraft — здесь упрощённая схема).
+ *
+ * Не содержит геометрии твёрдых тел — только 2D-эскиз.
+ */
+
+export type PointId = string;
+export type EntityId = string;
+
+export interface SketchPoint {
+  id: PointId;
+  x: number;
+  y: number;
+  /** Фиксированная точка не участвует в решении как переменная. */
+  fixed?: boolean;
+}
+
+export interface SketchLine {
+  id: EntityId;
+  a: PointId;
+  b: PointId;
+}
+
+export interface SketchCircle {
+  id: EntityId;
+  center: PointId;
+  r: number;
+}
+
+export type ConstraintType =
+  | "coincident"
+  | "horizontal"
+  | "vertical"
+  | "tangent"
+  | "distance"
+  | "radius";
+
+export interface SketchConstraint {
+  id: EntityId;
+  type: ConstraintType;
+  /** Зависимые объекты: id точек / линий / окружностей. */
+  targets: EntityId[];
+  /** Значение размера (distance, radius), мм. */
+  value?: number;
+}
+
+export interface Sketch {
+  points: SketchPoint[];
+  lines: SketchLine[];
+  circles: SketchCircle[];
+  constraints: SketchConstraint[];
+}
+
+export interface ConflictInfo {
+  constraintId: string;
+  type: ConstraintType;
+  residual: number;
+}
+
+export interface SolveResult {
+  /** Нет конфликтов и решение сошлось. */
+  ok: boolean;
+  converged: boolean;
+  conflicts: ConflictInfo[];
+  /** Остаточные степени свободы (n переменных − ранг Якоби). */
+  dof: number;
+  iterations: number;
+  /** Максимальный модуль невязки после решения. */
+  residual: number;
+}
+
+export interface SolveOptions {
+  maxIterations?: number;
+  tolerance?: number;
+}
+
+const DEFAULT_MAX_ITER = 80;
+const DEFAULT_TOL = 1e-9;
+/** Невязка выше этого уровня считается конфликтом ограничений. */
+export const CONFLICT_TOL = 1e-6;
+
+export function createSketch(): Sketch {
+  return { points: [], lines: [], circles: [], constraints: [] };
+}
+
+export function cloneSketch(sketch: Sketch): Sketch {
+  return {
+    points: sketch.points.map(p => ({ ...p })),
+    lines: sketch.lines.map(l => ({ ...l })),
+    circles: sketch.circles.map(c => ({ ...c })),
+    constraints: sketch.constraints.map(c => ({ ...c, targets: [...c.targets] }))
+  };
+}
+
+export function findPoint(sketch: Sketch, id: PointId): SketchPoint | undefined {
+  return sketch.points.find(p => p.id === id);
+}
+
+export function findLine(sketch: Sketch, id: EntityId): SketchLine | undefined {
+  return sketch.lines.find(l => l.id === id);
+}
+
+export function findCircle(sketch: Sketch, id: EntityId): SketchCircle | undefined {
+  return sketch.circles.find(c => c.id === id);
+}
+
+export function findConstraint(sketch: Sketch, id: EntityId): SketchConstraint | undefined {
+  return sketch.constraints.find(c => c.id === id);
+}
+
+/** Проверяет, что ссылки ограничения существуют и размер задан корректно. */
+export function validateConstraint(
+  sketch: Sketch,
+  constraint: SketchConstraint
+): string | null {
+  if (constraint.targets.length === 0) return "Ограничение не содержит объектов";
+  const pointIds = new Set(sketch.points.map(p => p.id));
+  const lineIds = new Set(sketch.lines.map(l => l.id));
+  const circleIds = new Set(sketch.circles.map(c => c.id));
+  const has = (id: string) => pointIds.has(id) || lineIds.has(id) || circleIds.has(id);
+
+  for (const t of constraint.targets) {
+    if (!has(t)) return `Объект ${t} не найден`;
+  }
+  switch (constraint.type) {
+    case "coincident":
+      if (constraint.targets.length !== 2) return "Совпадение требует двух точек";
+      if (!constraint.targets.every(t => pointIds.has(t)))
+        return "Совпадение применяется только к точкам";
+      break;
+    case "horizontal":
+    case "vertical":
+      if (!constraint.targets.every(t => lineIds.has(t)))
+        return "Горизонталь/вертикаль применяются к линиям";
+      break;
+    case "tangent":
+      if (constraint.targets.length !== 2)
+        return "Касание требует линию и окружность";
+      if (!(lineIds.has(constraint.targets[0]) && circleIds.has(constraint.targets[1])) &&
+          !(circleIds.has(constraint.targets[0]) && lineIds.has(constraint.targets[1])))
+        return "Касание требует линию и окружность";
+      break;
+    case "distance":
+      if (constraint.targets.length !== 2 || !constraint.targets.every(t => pointIds.has(t)))
+        return "Расстояние требует двух точек";
+      if (constraint.value === undefined || !Number.isFinite(constraint.value) || constraint.value <= 0)
+        return "Расстояние должно быть положительным числом";
+      break;
+    case "radius":
+      if (constraint.targets.length !== 1 || !circleIds.has(constraint.targets[0]))
+        return "Радиус применяется к окружности";
+      if (constraint.value === undefined || !Number.isFinite(constraint.value) || constraint.value <= 0)
+        return "Радиус должен быть положительным числом";
+      break;
+  }
+  return null;
+}
+
+export function addConstraint(
+  sketch: Sketch,
+  constraint: SketchConstraint
+): string | null {
+  const error = validateConstraint(sketch, constraint);
+  if (error) return error;
+  if (findConstraint(sketch, constraint.id)) return `Ограничение ${constraint.id} уже существует`;
+  if (
+    constraint.type === "horizontal" ||
+    constraint.type === "vertical" ||
+    constraint.type === "coincident" ||
+    constraint.type === "tangent"
+  ) {
+    const duplicate = sketch.constraints.some(
+      c => c.type === constraint.type &&
+        c.targets.length === constraint.targets.length &&
+        c.targets.every(t => constraint.targets.includes(t)) &&
+        constraint.targets.every(t => c.targets.includes(t))
+    );
+    if (duplicate) return "Такое ограничение уже наложено";
+  }
+  sketch.constraints.push(constraint);
+  return null;
+}
+
+export function removeConstraint(sketch: Sketch, id: EntityId): boolean {
+  const index = sketch.constraints.findIndex(c => c.id === id);
+  if (index < 0) return false;
+  sketch.constraints.splice(index, 1);
+  return true;
+}
+
+export function setConstraintValue(sketch: Sketch, id: EntityId, value: number): boolean {
+  const c = findConstraint(sketch, id);
+  if (!c || (c.type !== "distance" && c.type !== "radius")) return false;
+  if (!Number.isFinite(value) || value <= 0) return false;
+  c.value = value;
+  return true;
+}
+
+export function setPointFixed(sketch: Sketch, id: PointId, fixed: boolean): boolean {
+  const p = findPoint(sketch, id);
+  if (!p) return false;
+  p.fixed = fixed;
+  return true;
+}
+
+// ---------------------------------------------------------------------------
+// Решатель
+// ---------------------------------------------------------------------------
+
+interface EquationSlice {
+  constraint: SketchConstraint;
+  offset: number;
+  count: number;
+}
+
+interface CompiledSystem {
+  /** Индексы переменных: для точки [xIndex, yIndex] или null, если фиксирована; для окружности — индекс r. */
+  pointVars: Map<PointId, [number, number] | null>;
+  circleVars: Map<EntityId, number>;
+  x: Float64Array;
+  n: number;
+}
+
+function compile(sketch: Sketch): CompiledSystem {
+  const pointVars = new Map<PointId, [number, number] | null>();
+  const circleVars = new Map<EntityId, number>();
+  const x: number[] = [];
+  for (const p of sketch.points) {
+    if (p.fixed) {
+      pointVars.set(p.id, null);
+    } else {
+      const idx = x.length;
+      x.push(p.x, p.y);
+      pointVars.set(p.id, [idx, idx + 1]);
+    }
+  }
+  for (const c of sketch.circles) {
+    const idx = x.length;
+    x.push(c.r);
+    circleVars.set(c.id, idx);
+  }
+  return { pointVars, circleVars, x: Float64Array.from(x), n: x.length };
+}
+
+function readState(system: CompiledSystem, sketch: Sketch): void {
+  for (const p of sketch.points) {
+    const v = system.pointVars.get(p.id);
+    if (v) {
+      p.x = system.x[v[0]];
+      p.y = system.x[v[1]];
+    }
+  }
+  for (const c of sketch.circles) {
+    const v = system.circleVars.get(c.id);
+    if (v !== undefined) c.r = system.x[v];
+  }
+}
+
+function writeState(system: CompiledSystem, sketch: Sketch): void {
+  for (const p of sketch.points) {
+    const v = system.pointVars.get(p.id);
+    if (v) {
+      system.x[v[0]] = p.x;
+      system.x[v[1]] = p.y;
+    }
+  }
+  for (const c of sketch.circles) {
+    const v = system.circleVars.get(c.id);
+    if (v !== undefined) system.x[v] = c.r;
+  }
+}
+
+function pointXY(system: CompiledSystem, sketch: Sketch, id: PointId): [number, number] {
+  const v = system.pointVars.get(id);
+  if (v) return [system.x[v[0]], system.x[v[1]]];
+  const p = findPoint(sketch, id);
+  if (!p) throw new Error(`Точка ${id} не найдена`);
+  return [p.x, p.y];
+}
+
+function lineEndpoints(
+  system: CompiledSystem,
+  sketch: Sketch,
+  lineId: EntityId
+): { a: [number, number]; b: [number, number]; aFixed: [number, number] | null; bFixed: [number, number] | null } {
+  const line = findLine(sketch, lineId);
+  if (!line) throw new Error(`Линия ${lineId} не найдена`);
+  const pa = findPoint(sketch, line.a);
+  const pb = findPoint(sketch, line.b);
+  if (!pa || !pb) throw new Error(`Точки линии ${lineId} не найдены`);
+  const va = system.pointVars.get(line.a);
+  const vb = system.pointVars.get(line.b);
+  return {
+    a: va ? [system.x[va[0]], system.x[va[1]]] : [pa.x, pa.y],
+    b: vb ? [system.x[vb[0]], system.x[vb[1]]] : [pb.x, pb.y],
+    aFixed: va ? null : [pa.x, pa.y],
+    bFixed: vb ? null : [pb.x, pb.y]
+  };
+}
+
+function circleState(
+  system: CompiledSystem,
+  sketch: Sketch,
+  circleId: EntityId
+): { c: [number, number]; r: number } {
+  const circle = findCircle(sketch, circleId);
+  if (!circle) throw new Error(`Окружность ${circleId} не найдена`);
+  const c = pointXY(system, sketch, circle.center);
+  const rv = system.circleVars.get(circleId);
+  return { c, r: rv !== undefined ? system.x[rv] : circle.r };
+}
+
+/** Невязки системы для текущего вектора переменных. */
+function residuals(
+  system: CompiledSystem,
+  sketch: Sketch,
+  slices: EquationSlice[]
+): Float64Array {
+  const total = slices.reduce((sum, s) => sum + s.count, 0);
+  const r = new Float64Array(total);
+  for (const slice of slices) {
+    const c = slice.constraint;
+    let o = slice.offset;
+    switch (c.type) {
+      case "coincident": {
+        const p1 = pointXY(system, sketch, c.targets[0]);
+        const p2 = pointXY(system, sketch, c.targets[1]);
+        r[o++] = p1[0] - p2[0];
+        r[o++] = p1[1] - p2[1];
+        break;
+      }
+      case "horizontal": {
+        const { a, b } = lineEndpoints(system, sketch, c.targets[0]);
+        r[o++] = a[1] - b[1];
+        break;
+      }
+      case "vertical": {
+        const { a, b } = lineEndpoints(system, sketch, c.targets[0]);
+        r[o++] = a[0] - b[0];
+        break;
+      }
+      case "distance": {
+        const p1 = pointXY(system, sketch, c.targets[0]);
+        const p2 = pointXY(system, sketch, c.targets[1]);
+        const d = Math.hypot(p2[0] - p1[0], p2[1] - p1[1]);
+        r[o++] = d - (c.value ?? 0);
+        break;
+      }
+      case "radius": {
+        const st = circleState(system, sketch, c.targets[0]);
+        r[o++] = st.r - (c.value ?? 0);
+        break;
+      }
+      case "tangent": {
+        const [lineId, circleId] =
+          system.circleVars.has(c.targets[0]) && !system.circleVars.has(c.targets[1])
+            ? ([c.targets[1], c.targets[0]] as [EntityId, EntityId])
+            : ([c.targets[0], c.targets[1]] as [EntityId, EntityId]);
+        const { a, b } = lineEndpoints(system, sketch, lineId);
+        const st = circleState(system, sketch, circleId);
+        const dx = b[0] - a[0];
+        const dy = b[1] - a[1];
+        const len2 = dx * dx + dy * dy + 1e-24;
+        const cross = (st.c[0] - a[0]) * dy - (st.c[1] - a[1]) * dx;
+        r[o++] = (cross * cross) / len2 - st.r * st.r;
+        break;
+      }
+    }
+  }
+  return r;
+}
+
+function buildSlices(sketch: Sketch): EquationSlice[] {
+  const slices: EquationSlice[] = [];
+  let offset = 0;
+  for (const c of sketch.constraints) {
+    const count = c.type === "coincident" ? 2 : 1;
+    slices.push({ constraint: c, offset, count });
+    offset += count;
+  }
+  return slices;
+}
+
+function jacobian(
+  system: CompiledSystem,
+  sketch: Sketch,
+  slices: EquationSlice[],
+  r0: Float64Array
+): Float64Array {
+  const m = r0.length;
+  const n = system.n;
+  const J = new Float64Array(m * n);
+  if (n === 0) return J;
+  const base = Float64Array.from(system.x);
+  for (let j = 0; j < n; j++) {
+    const h = 1e-6 * (1 + Math.abs(base[j]));
+    system.x[j] = base[j] + h;
+    const rp = residuals(system, sketch, slices);
+    system.x[j] = base[j] - h;
+    const rm = residuals(system, sketch, slices);
+    system.x[j] = base[j];
+    for (let i = 0; i < m; i++) J[i * n + j] = (rp[i] - rm[i]) / (2 * h);
+  }
+  return J;
+}
+
+/** Решение (A + λI)δ = b методом Гаусса с выбором ведущего элемента. */
+function solveLinear(A: Float64Array, b: Float64Array, n: number): Float64Array | null {
+  const M = Float64Array.from(A);
+  const rhs = Float64Array.from(b);
+  for (let col = 0; col < n; col++) {
+    let pivot = col;
+    let best = Math.abs(M[col * n + col]);
+    for (let row = col + 1; row < n; row++) {
+      const v = Math.abs(M[row * n + col]);
+      if (v > best) {
+        best = v;
+        pivot = row;
+      }
+    }
+    if (best < 1e-14) continue;
+    if (pivot !== col) {
+      for (let k = 0; k < n; k++) {
+        const t = M[col * n + k];
+        M[col * n + k] = M[pivot * n + k];
+        M[pivot * n + k] = t;
+      }
+      const t = rhs[col];
+      rhs[col] = rhs[pivot];
+      rhs[pivot] = t;
+    }
+    const diag = M[col * n + col];
+    for (let row = col + 1; row < n; row++) {
+      const factor = M[row * n + col] / diag;
+      if (factor === 0) continue;
+      for (let k = col; k < n; k++) M[row * n + k] -= factor * M[col * n + k];
+      rhs[row] -= factor * rhs[col];
+    }
+  }
+  const delta = new Float64Array(n);
+  for (let row = n - 1; row >= 0; row--) {
+    let sum = rhs[row];
+    for (let k = row + 1; k < n; k++) sum -= M[row * n + k] * delta[k];
+    const diag = M[row * n + row];
+    delta[row] = Math.abs(diag) < 1e-14 ? 0 : sum / diag;
+  }
+  return delta;
+}
+
+/** Ранг матрицы (по JᵀJ — ранг совпадает с рангом J). */
+function jacobianRank(J: Float64Array, m: number, n: number): number {
+  if (n === 0 || m === 0) return 0;
+  const JtJ = new Float64Array(n * n);
+  for (let i = 0; i < m; i++) {
+    for (let a = 0; a < n; a++) {
+      const ja = J[i * n + a];
+      if (ja === 0) continue;
+      for (let b = a; b < n; b++) JtJ[a * n + b] += ja * J[i * n + b];
+    }
+  }
+  for (let a = 0; a < n; a++)
+    for (let b = 0; b < a; b++) JtJ[a * n + b] = JtJ[b * n + a];
+  let maxAbs = 0;
+  for (let i = 0; i < n * n; i++) maxAbs = Math.max(maxAbs, Math.abs(JtJ[i]));
+  if (maxAbs === 0) return 0;
+  const tol = maxAbs * 1e-9;
+  const M = Float64Array.from(JtJ);
+  let rank = 0;
+  let row = 0;
+  for (let col = 0; col < n && row < n; col++) {
+    let pivot = row;
+    let best = Math.abs(M[row * n + col]);
+    for (let r = row + 1; r < n; r++) {
+      const v = Math.abs(M[r * n + col]);
+      if (v > best) {
+        best = v;
+        pivot = r;
+      }
+    }
+    if (best <= tol) continue;
+    if (pivot !== row) {
+      for (let k = 0; k < n; k++) {
+        const t = M[row * n + k];
+        M[row * n + k] = M[pivot * n + k];
+        M[pivot * n + k] = t;
+      }
+    }
+    const diag = M[row * n + col];
+    for (let r = row + 1; r < n; r++) {
+      const factor = M[r * n + col] / diag;
+      if (factor === 0) continue;
+      for (let k = col; k < n; k++) M[r * n + k] -= factor * M[row * n + k];
+    }
+    rank++;
+    row++;
+  }
+  return rank;
+}
+
+/**
+ * Решает эскиз на месте (обновляет координаты точек и радиусы).
+ * Система взвешенных невязок минимизируется методом Levenberg–Marquardt.
+ */
+export function solveSketch(sketch: Sketch, options: SolveOptions = {}): SolveResult {
+  const maxIterations = options.maxIterations ?? DEFAULT_MAX_ITER;
+  const tolerance = options.tolerance ?? DEFAULT_TOL;
+
+  const system = compile(sketch);
+  writeState(system, sketch);
+  const slices = buildSlices(sketch);
+  const m = slices.reduce((sum, s) => sum + s.count, 0);
+  const n = system.n;
+
+  if (m === 0 || n === 0) {
+    readState(system, sketch);
+    return {
+      ok: true,
+      converged: true,
+      conflicts: [],
+      dof: n,
+      iterations: 0,
+      residual: 0
+    };
+  }
+
+  let r = residuals(system, sketch, slices);
+  let lambda = 1e-3;
+  let iterations = 0;
+  let converged = false;
+
+  const maxNorm = (arr: Float64Array): number => {
+    let max = 0;
+    for (let i = 0; i < arr.length; i++) max = Math.max(max, Math.abs(arr[i]));
+    return max;
+  };
+
+  let currentNorm = maxNorm(r);
+  if (currentNorm < tolerance) converged = true;
+
+  while (!converged && iterations < maxIterations) {
+    iterations++;
+    const J = jacobian(system, sketch, slices, r);
+    // JᵀJ и Jᵀr
+    const JtJ = new Float64Array(n * n);
+    const Jtr = new Float64Array(n);
+    for (let i = 0; i < m; i++) {
+      for (let a = 0; a < n; a++) {
+        const ja = J[i * n + a];
+        if (ja === 0) continue;
+        Jtr[a] += ja * r[i];
+        for (let b = 0; b < n; b++) JtJ[a * n + b] += ja * J[i * n + b];
+      }
+    }
+    let accepted = false;
+    for (let attempt = 0; attempt < 12 && !accepted; attempt++) {
+      const A = Float64Array.from(JtJ);
+      for (let d = 0; d < n; d++) A[d * n + d] += lambda * (JtJ[d * n + d] || 1);
+      const delta = solveLinear(A, Jtr, n);
+      if (!delta) {
+        lambda *= 5;
+        continue;
+      }
+      const prev = Float64Array.from(system.x);
+      const prevNorm = currentNorm;
+      for (let j = 0; j < n; j++) system.x[j] -= delta[j]; // спуск: x - (JᵀJ+λI)⁻¹ Jᵀr
+      const candidate = residuals(system, sketch, slices);
+      const candidateNorm = maxNorm(candidate);
+      if (candidateNorm < prevNorm) {
+        r = candidate;
+        currentNorm = candidateNorm;
+        lambda = Math.max(lambda / 3, 1e-12);
+        accepted = true;
+        if (currentNorm < tolerance) converged = true;
+      } else {
+        system.x.set(prev);
+        lambda = Math.min(lambda * 5, 1e12);
+      }
+    }
+    if (!accepted) break; // λ раздулся — дальше не двигаемся
+  }
+
+  readState(system, sketch);
+
+  // Конфликты: ограничения, чья невязка не сошла к нулю.
+  const conflicts: ConflictInfo[] = [];
+  if (currentNorm > CONFLICT_TOL) {
+    for (const slice of slices) {
+      let worst = 0;
+      for (let i = 0; i < slice.count; i++)
+        worst = Math.max(worst, Math.abs(r[slice.offset + i]));
+      if (worst > CONFLICT_TOL)
+        conflicts.push({
+          constraintId: slice.constraint.id,
+          type: slice.constraint.type,
+          residual: worst
+        });
+    }
+  }
+
+  const rank = jacobianRank(jacobian(system, sketch, slices, r), m, n);
+  const dof = Math.max(0, n - rank);
+
+  return {
+    ok: converged && conflicts.length === 0,
+    converged,
+    conflicts,
+    dof,
+    iterations,
+    residual: currentNorm
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Извлечение замкнутых контуров профиля (для выдавливания)
+// ---------------------------------------------------------------------------
+
+export type ProfileLoop =
+  | { kind: "polygon"; points: Array<[number, number]> }
+  | { kind: "circle"; center: [number, number]; r: number };
+
+export interface LoopExtractionResult {
+  loops: ProfileLoop[];
+  /** Незамкнутые цепочки и прочие замечания. */
+  issues: string[];
+}
+
+const ENDPOINT_EPS = 1e-6;
+
+/**
+ * Собирает линии в замкнутые полигоны (совпадение концов — по координатам,
+ * чтобы учитывать решённые ограничения совпадения) и добавляет окружности.
+ */
+export function extractProfileLoops(sketch: Sketch): LoopExtractionResult {
+  const issues: string[] = [];
+  const loops: ProfileLoop[] = [];
+
+  for (const circle of sketch.circles) {
+    const center = findPoint(sketch, circle.center);
+    if (!center || circle.r <= ENDPOINT_EPS) continue;
+    loops.push({ kind: "circle", center: [center.x, center.y], r: circle.r });
+  }
+
+  interface Segment {
+    a: [number, number];
+    b: [number, number];
+    used: boolean;
+  }
+  const segments: Segment[] = [];
+  for (const line of sketch.lines) {
+    const pa = findPoint(sketch, line.a);
+    const pb = findPoint(sketch, line.b);
+    if (!pa || !pb) continue;
+    if (Math.hypot(pa.x - pb.x, pa.y - pb.y) < ENDPOINT_EPS) continue; // вырожденная
+    segments.push({ a: [pa.x, pa.y], b: [pb.x, pb.y], used: false });
+  }
+
+  const near = (p: [number, number], q: [number, number]): boolean =>
+    Math.hypot(p[0] - q[0], p[1] - q[1]) < ENDPOINT_EPS;
+
+  for (let s = 0; s < segments.length; s++) {
+    if (segments[s].used) continue;
+    const start = segments[s].a;
+    let cur = segments[s].b;
+    segments[s].used = true;
+    const points: Array<[number, number]> = [start, cur];
+    let closed = false;
+
+    for (;;) {
+      if (near(cur, start)) {
+        closed = true;
+        break;
+      }
+      let nextIndex = -1;
+      let nextPoint: [number, number] | null = null;
+      for (let j = 0; j < segments.length; j++) {
+        const seg = segments[j];
+        if (seg.used) continue;
+        if (near(seg.a, cur)) {
+          nextIndex = j;
+          nextPoint = seg.b;
+          break;
+        }
+        if (near(seg.b, cur)) {
+          nextIndex = j;
+          nextPoint = seg.a;
+          break;
+        }
+      }
+      if (nextIndex < 0 || !nextPoint) break;
+      segments[nextIndex].used = true;
+      points.push(nextPoint);
+      cur = nextPoint;
+    }
+
+    if (closed) {
+      // убрать последнюю точку, совпадающую с первой
+      if (points.length > 1 && near(points[points.length - 1], points[0])) points.pop();
+      if (points.length >= 3) {
+        loops.push({ kind: "polygon", points });
+      } else {
+        issues.push("Контур вырожден (меньше 3 точек)");
+      }
+    } else {
+      issues.push("Незамкнутый контур: соедините концы линий");
+    }
+  }
+
+  return { loops, issues };
+}

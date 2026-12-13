@@ -1,0 +1,2660 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta http-equiv="Content-Security-Policy"
+content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; connect-src 'none';">
+<title>MechCraft — Свободная инженерная CAD-система</title>
+
+<style>
+:root{
+  --bg:#090e15;
+  --panel:#101822;
+  --panel2:#141f2c;
+  --line:#253345;
+  --text:#e5edf7;
+  --muted:#8b9bb1;
+  --accent:#38d6c0;
+  --blue:#579bff;
+  --orange:#ffb45c;
+  --radius:14px;
+}
+
+*{box-sizing:border-box}
+
+html{scroll-behavior:smooth}
+
+body{
+  margin:0;
+  background:var(--bg);
+  color:var(--text);
+  font-family:Inter,"Segoe UI",Arial,sans-serif;
+  line-height:1.6;
+}
+
+a{color:inherit;text-decoration:none}
+
+button,input{font:inherit}
+
+button{cursor:pointer}
+
+h1,h2,h3,p{margin-top:0}
+
+button:focus-visible,a:focus-visible,input:focus-visible{
+  outline:2px solid var(--accent);
+  outline-offset:4px;
+}
+
+.container{
+  width:min(1280px,92%);
+  margin:auto;
+}
+
+header{
+  position:sticky;
+  top:0;
+  z-index:100;
+  background:rgba(9,14,21,.96);
+  border-bottom:1px solid var(--line);
+  backdrop-filter:blur(16px);
+}
+
+.navbar{
+  min-height:74px;
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:24px;
+}
+
+.brand{
+  display:flex;
+  align-items:center;
+  gap:12px;
+  font-size:24px;
+  font-weight:800;
+  letter-spacing:-.7px;
+}
+
+.brand span{color:var(--accent)}
+
+.logo{
+  width:43px;
+  height:43px;
+  flex-shrink:0;
+}
+
+nav{
+  display:flex;
+  gap:24px;
+  font-size:14px;
+  color:var(--muted);
+}
+
+nav a:hover{color:var(--accent)}
+
+.badge{
+  display:inline-flex;
+  align-items:center;
+  gap:8px;
+  border:1px solid #24564f;
+  color:var(--accent);
+  background:#102b29;
+  padding:6px 12px;
+  border-radius:30px;
+  font-size:12px;
+  font-weight:600;
+}
+
+.dot{
+  width:7px;
+  height:7px;
+  border-radius:50%;
+  background:var(--accent);
+  box-shadow:0 0 12px #38d6c088;
+}
+
+.hero{
+  padding:100px 0 80px;
+  background:
+    radial-gradient(ellipse at 75% 35%,#12314970,transparent 55%),
+    linear-gradient(#17233255 1px,transparent 1px),
+    linear-gradient(90deg,#17233255 1px,transparent 1px);
+  background-size:auto,42px 42px,42px 42px;
+}
+
+.hero-grid{
+  display:grid;
+  grid-template-columns:1.1fr 1fr;
+  gap:64px;
+  align-items:center;
+}
+
+.eyebrow{
+  color:var(--accent);
+  text-transform:uppercase;
+  letter-spacing:2.5px;
+  font-size:12px;
+  font-weight:700;
+  margin-bottom:18px;
+}
+
+h1{
+  font-size:clamp(50px,7vw,96px);
+  line-height:1;
+  letter-spacing:-4px;
+  margin-bottom:25px;
+}
+
+h1 span{color:var(--accent)}
+
+.hero h2{
+  font-size:clamp(24px,3vw,38px);
+  line-height:1.25;
+  font-weight:600;
+  letter-spacing:-1px;
+}
+
+.hero p{
+  color:var(--muted);
+  font-size:17px;
+  max-width:610px;
+}
+
+.actions{
+  display:flex;
+  gap:12px;
+  flex-wrap:wrap;
+  margin-top:30px;
+}
+
+.btn{
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  gap:8px;
+  padding:13px 21px;
+  background:var(--accent);
+  border:1px solid var(--accent);
+  border-radius:8px;
+  color:#06221e;
+  font-weight:700;
+  font-size:14px;
+  transition:.2s;
+}
+
+.btn:hover{
+  transform:translateY(-2px);
+  filter:brightness(1.1);
+}
+
+.btn.secondary{
+  background:var(--panel);
+  border-color:var(--line);
+  color:var(--text);
+}
+
+.hero-visual{
+  border:1px solid #2d4258;
+  border-radius:18px;
+  overflow:hidden;
+  background:#101a27;
+  box-shadow:0 28px 90px #0006;
+}
+
+.window-bar{
+  height:44px;
+  padding:0 16px;
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  background:#162231;
+  border-bottom:1px solid var(--line);
+  font-size:12px;
+  color:var(--muted);
+}
+
+.window-dots{
+  display:flex;
+  gap:7px;
+}
+
+.window-dots i{
+  width:9px;
+  height:9px;
+  border-radius:50%;
+  background:#52667c;
+}
+
+.window-dots i:first-child{background:var(--accent)}
+
+.hero-visual svg{width:100%;display:block}
+
+.visual-footer{
+  display:flex;
+  justify-content:space-between;
+  padding:12px 16px;
+  border-top:1px solid var(--line);
+  font-size:12px;
+  color:var(--muted);
+}
+
+.stats{
+  display:grid;
+  grid-template-columns:repeat(4,1fr);
+  gap:16px;
+  margin-top:65px;
+}
+
+.stat{
+  padding:24px;
+  border:1px solid var(--line);
+  border-radius:var(--radius);
+  background:#101822ee;
+}
+
+.stat strong{
+  display:block;
+  color:var(--accent);
+  font-size:34px;
+  line-height:1.2;
+}
+
+.stat span{
+  font-size:14px;
+  color:var(--muted);
+}
+
+section{
+  padding:85px 0;
+  scroll-margin-top:60px;
+}
+
+.section-title{
+  font-size:clamp(28px,4vw,43px);
+  letter-spacing:-1.3px;
+  line-height:1.2;
+  margin-bottom:15px;
+}
+
+.description{
+  max-width:800px;
+  color:var(--muted);
+  font-size:16px;
+  margin-bottom:36px;
+}
+
+.grid{
+  display:grid;
+  grid-template-columns:repeat(3,1fr);
+  gap:18px;
+}
+
+.card{
+  padding:25px;
+  border:1px solid var(--line);
+  background:var(--panel);
+  border-radius:var(--radius);
+  transition:.2s;
+}
+
+.card:hover{
+  border-color:#3a716c;
+  transform:translateY(-3px);
+}
+
+.card h3{
+  font-size:18px;
+  margin-bottom:9px;
+}
+
+.card p{
+  font-size:14px;
+  color:var(--muted);
+  margin-bottom:0;
+}
+
+.icon{
+  width:43px;
+  height:43px;
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  background:#13342f;
+  color:var(--accent);
+  border:1px solid #24564f;
+  border-radius:10px;
+  margin-bottom:18px;
+  font-weight:700;
+  font-family:monospace;
+  font-size:19px;
+}
+
+.alternate{
+  background:#0c131d;
+  border-top:1px solid #172332;
+  border-bottom:1px solid #172332;
+}
+
+/* CAD-прототип */
+
+.cad{
+  border:1px solid #304358;
+  border-radius:14px;
+  overflow:hidden;
+  background:#111b27;
+  box-shadow:0 20px 60px #0003;
+}
+
+.cad-toolbar{
+  display:flex;
+  align-items:center;
+  gap:8px;
+  flex-wrap:wrap;
+  padding:12px;
+  background:#172331;
+  border-bottom:1px solid var(--line);
+}
+
+.tool{
+  border:1px solid #31445a;
+  border-radius:6px;
+  padding:8px 13px;
+  background:#1b2a3b;
+  color:#d8e5f4;
+  font-size:13px;
+}
+
+.tool:hover,.tool.active{
+  color:var(--accent);
+  border-color:#33867a;
+  background:#15332f;
+}
+
+.tool.export{
+  color:#092a25;
+  background:var(--accent);
+  font-weight:700;
+  border-color:var(--accent);
+}
+
+.spacer{flex:1}
+
+.cad-layout{
+  display:grid;
+  grid-template-columns:220px minmax(0,1fr) 250px;
+  min-height:510px;
+}
+
+.sidebar,.properties{
+  padding:17px;
+  background:#111b27;
+}
+
+.sidebar{border-right:1px solid var(--line)}
+.properties{border-left:1px solid var(--line)}
+
+.panel-title{
+  color:#94a7bd;
+  text-transform:uppercase;
+  font-size:11px;
+  letter-spacing:1.5px;
+  font-weight:700;
+  margin-bottom:20px;
+}
+
+.tree{
+  list-style:none;
+  padding:0;
+  margin:0;
+  font-size:13px;
+}
+
+.tree li{
+  padding:7px;
+  border-radius:5px;
+  color:#9eb2ca;
+}
+
+.tree .selected{
+  color:var(--accent);
+  background:#13342f;
+}
+
+.tree .child{padding-left:22px}
+
+.viewport{
+  background:
+    radial-gradient(ellipse at center,#23374b 0%,#101b29 80%);
+  position:relative;
+  overflow:hidden;
+  min-height:440px;
+}
+
+#modelCanvas{
+  display:block;
+  width:100%;
+  height:100%;
+  position:absolute;
+  inset:0;
+  touch-action:none;
+  cursor:grab;
+}
+
+#modelCanvas:active{cursor:grabbing}
+
+.viewport-label{
+  position:absolute;
+  top:15px;
+  left:16px;
+  font-size:12px;
+  color:#96aec7;
+  pointer-events:none;
+}
+
+.viewport-help{
+  position:absolute;
+  bottom:15px;
+  left:0;
+  right:0;
+  text-align:center;
+  font-size:11px;
+  color:#91a8bf;
+  pointer-events:none;
+}
+
+.field{margin-bottom:18px}
+
+.field label{
+  display:flex;
+  justify-content:space-between;
+  font-size:13px;
+  color:#b3c2d4;
+  margin-bottom:7px;
+}
+
+.number-wrap{
+  display:flex;
+  align-items:center;
+  gap:7px;
+  color:var(--muted);
+  font-size:12px;
+}
+
+input[type=number]{
+  background:#0b131e;
+  border:1px solid #304359;
+  border-radius:6px;
+  color:#e8f1fb;
+  padding:8px 10px;
+  width:100%;
+  min-width:0;
+}
+
+input[type=range]{
+  width:100%;
+  accent-color:var(--accent);
+  margin:10px 0 0;
+}
+
+.measure{
+  border-top:1px solid var(--line);
+  padding:12px 0;
+  display:flex;
+  justify-content:space-between;
+  gap:8px;
+  color:var(--muted);
+  font-size:12px;
+}
+
+.measure strong{
+  color:var(--accent);
+  text-align:right;
+}
+
+.cad-status{
+  display:flex;
+  flex-wrap:wrap;
+  justify-content:space-between;
+  gap:10px;
+  background:#0c1520;
+  padding:10px 16px;
+  border-top:1px solid var(--line);
+  color:#92a6bd;
+  font-size:12px;
+}
+
+.status-ok{color:var(--accent)}
+
+.note{
+  color:var(--muted);
+  font-size:13px;
+  margin-top:18px;
+}
+
+/* Модули */
+
+.filters{
+  display:flex;
+  gap:8px;
+  flex-wrap:wrap;
+  margin-bottom:25px;
+}
+
+.module-head{
+  display:flex;
+  justify-content:space-between;
+  align-items:center;
+  gap:10px;
+  margin-bottom:14px;
+}
+
+.module-name{
+  font-family:Consolas,monospace;
+  font-size:13px;
+  color:var(--blue);
+}
+
+.free{
+  color:var(--accent);
+  border:1px solid #27564d;
+  background:#102c28;
+  border-radius:5px;
+  padding:3px 10px;
+  white-space:nowrap;
+  font-size:12px;
+  font-weight:600;
+}
+
+.module-card{min-height:165px}
+
+.module-card[hidden]{display:none}
+
+/* Архитектура */
+
+.arch{
+  display:flex;
+  flex-direction:column;
+  gap:8px;
+  max-width:960px;
+  margin:40px auto 0;
+}
+
+.layer{
+  border:1px solid var(--line);
+  border-radius:12px;
+  background:var(--panel);
+  padding:23px;
+  text-align:center;
+}
+
+.layer h3{margin-bottom:7px}
+.layer p{margin:0;color:var(--muted);font-size:14px}
+
+.layer.core{
+  background:linear-gradient(110deg,#102f2c,#122938);
+  border-color:#2a7167;
+}
+
+.layer.core h3{color:var(--accent)}
+
+.arrow{
+  color:#49748d;
+  text-align:center;
+  font-size:22px;
+  line-height:1;
+}
+
+.tags{
+  display:flex;
+  flex-wrap:wrap;
+  gap:8px;
+  justify-content:center;
+  margin-top:15px;
+}
+
+.tag{
+  padding:7px 13px;
+  border:1px solid #304357;
+  color:#bdd0e6;
+  border-radius:6px;
+  background:#101b29;
+  font-size:13px;
+}
+
+.split{
+  display:grid;
+  grid-template-columns:1fr 1fr;
+  gap:25px;
+  align-items:start;
+}
+
+.terminal{
+  border:1px solid var(--line);
+  border-radius:12px;
+  overflow:hidden;
+  background:#080f17;
+}
+
+pre{
+  padding:25px;
+  margin:0;
+  overflow:auto;
+  font-size:13px;
+  line-height:1.8;
+  color:#a7c7df;
+  font-family:Consolas,monospace;
+}
+
+pre b{color:var(--accent)}
+
+.checklist{
+  list-style:none;
+  padding:0;
+  margin:0;
+}
+
+.checklist li{
+  padding:12px 0;
+  border-bottom:1px solid #1e2d3e;
+  color:#b9c7d9;
+  font-size:15px;
+}
+
+.checklist li::before{
+  content:"✓";
+  color:var(--accent);
+  font-weight:700;
+  margin-right:13px;
+}
+
+/* Дорожная карта */
+
+.timeline{
+  max-width:960px;
+  margin:30px auto;
+  position:relative;
+}
+
+.timeline::before{
+  content:"";
+  position:absolute;
+  left:6px;
+  top:12px;
+  bottom:20px;
+  width:2px;
+  background:#263b4e;
+}
+
+.milestone{
+  position:relative;
+  padding-left:35px;
+  margin-bottom:16px;
+}
+
+.milestone::before{
+  content:"";
+  position:absolute;
+  top:22px;
+  left:0;
+  width:14px;
+  height:14px;
+  border-radius:50%;
+  background:#25394e;
+  border:3px solid #0c131d;
+  box-sizing:border-box;
+}
+
+.milestone:first-child::before{
+  background:var(--accent);
+  box-shadow:0 0 14px #38d6c055;
+}
+
+details{
+  border:1px solid var(--line);
+  border-radius:10px;
+  background:var(--panel);
+}
+
+summary{
+  cursor:pointer;
+  padding:15px 20px;
+  font-weight:600;
+  font-size:15px;
+}
+
+summary span{
+  color:var(--accent);
+  font-family:Consolas,monospace;
+  margin-right:18px;
+}
+
+details p{
+  color:var(--muted);
+  font-size:14px;
+  padding:0 20px 17px;
+  margin:0;
+}
+
+/* Манифест */
+
+.manifest{
+  padding:50px;
+  background:
+    radial-gradient(ellipse at top right,#153d3b,transparent 65%),
+    #111b26;
+  border:1px solid #31534f;
+  border-radius:20px;
+}
+
+.manifest h2{
+  font-size:36px;
+  letter-spacing:-1px;
+}
+
+.manifest p{
+  color:#b9cbdc;
+  font-size:17px;
+  max-width:950px;
+}
+
+.manifest strong{color:var(--accent)}
+
+.manifest .quote{
+  font-size:24px;
+  font-weight:600;
+  line-height:1.4;
+  padding-left:20px;
+  border-left:3px solid var(--accent);
+  margin:32px 0;
+  color:#e2f0f5;
+}
+
+footer{
+  padding:37px 0;
+  border-top:1px solid var(--line);
+  color:var(--muted);
+  font-size:13px;
+}
+
+.footer-row{
+  display:flex;
+  justify-content:space-between;
+  align-items:center;
+  flex-wrap:wrap;
+  gap:20px;
+}
+
+.muted{color:var(--muted)}
+
+@media(max-width:1050px){
+  nav{display:none}
+  .hero-grid{grid-template-columns:1fr}
+  .hero-visual{max-width:680px}
+  .grid{grid-template-columns:repeat(2,1fr)}
+  .cad-layout{grid-template-columns:1fr 230px}
+  .sidebar{display:none}
+}
+
+@media(max-width:700px){
+  .hero{padding:60px 0}
+  .stats{grid-template-columns:1fr 1fr}
+  .grid,.split{grid-template-columns:1fr}
+  .cad-layout{grid-template-columns:1fr}
+  .properties{border-left:0;border-top:1px solid var(--line)}
+  .viewport{min-height:350px}
+  .manifest{padding:25px}
+  .manifest h2{font-size:28px}
+  section{padding:55px 0}
+  .brand{font-size:21px}
+  .stat{padding:17px}
+  .stat strong{font-size:28px}
+  .navbar{gap:10px}
+  .badge{font-size:10px}
+  .cad-toolbar .spacer{display:none}
+}
+
+@media print{
+  header,.actions,.filters,.cad-toolbar,.viewport-help{display:none}
+  body{background:white;color:#111}
+  section,.hero,.card,.layer,.manifest,.alternate,details{
+    background:white;
+    color:#111;
+    border-color:#aaa;
+  }
+  p,.description,.card p,.manifest p{color:#333}
+  section{padding:25px 0}
+  .card,.layer,details{break-inside:avoid}
+}
+</style>
+</head>
+
+<body>
+
+<header>
+  <div class="container navbar">
+
+    <a class="brand" href="#home">
+      <svg class="logo" viewBox="0 0 48 48" aria-hidden="true">
+        <path d="M24 3L43 14V35L24 46L5 35V14Z"
+          fill="#12332f" stroke="#38d6c0" stroke-width="2"/>
+        <path d="M12 33V16L24 27L36 16V33"
+          fill="none" stroke="#38d6c0"
+          stroke-width="4" stroke-linejoin="round"/>
+        <path d="M24 9L31 13L24 19L17 13Z"
+          fill="#7ceada"/>
+      </svg>
+      <div>Mech<span>Craft</span></div>
+    </a>
+
+    <nav>
+      <a href="#principles">Принципы</a>
+      <a href="#prototype">Прототип</a>
+      <a href="#modules">Модули</a>
+      <a href="#architecture">Архитектура</a>
+      <a href="#roadmap">Разработка</a>
+      <a href="#manifest">Манифест</a>
+    </nav>
+
+    <div class="badge">
+      <i class="dot"></i> OFFLINE ONLY
+    </div>
+
+  </div>
+</header>
+
+<main>
+
+<section class="hero" id="home">
+  <div class="container">
+
+    <div class="hero-grid">
+
+      <div>
+        <div class="eyebrow">
+          OPEN SOURCE • DESKTOP CAD • КОНЦЕПЦИЯ
+        </div>
+
+        <h1>Mech<span>Craft</span></h1>
+
+        <h2>Инженерное проектирование<br>без ограничений.</h2>
+
+        <p>
+          Свободная параметрическая CAD-система нового поколения.
+          Полностью автономная работа, открытая архитектура
+          и профессиональные инструменты без подписок и аккаунтов.
+        </p>
+
+        <div class="actions">
+          <a class="btn" href="#prototype">
+            Запустить прототип →
+          </a>
+
+          <a class="btn secondary" href="#architecture">
+            Изучить архитектуру
+          </a>
+        </div>
+      </div>
+
+      <div class="hero-visual">
+
+        <div class="window-bar">
+          <div class="window-dots">
+            <i></i><i></i><i></i>
+          </div>
+          <span>MechCraft — Housing.mcpart</span>
+          <span>3D</span>
+        </div>
+
+        <svg viewBox="0 0 540 390" role="img"
+          aria-label="Инженерная иллюстрация корпуса">
+
+          <defs>
+            <pattern id="heroGrid" width="30" height="30"
+              patternUnits="userSpaceOnUse">
+              <path d="M30 0H0V30"
+                fill="none" stroke="#263b50" stroke-width=".7"/>
+            </pattern>
+
+            <linearGradient id="topFace" x1="0" x2="1" y1="0" y2="1">
+              <stop stop-color="#6fe4d7"/>
+              <stop offset="1" stop-color="#348db3"/>
+            </linearGradient>
+          </defs>
+
+          <rect width="540" height="390" fill="#111e2c"/>
+          <rect width="540" height="390" fill="url(#heroGrid)"/>
+
+          <g stroke="#8ee8e3" stroke-width="1.3"
+             stroke-linejoin="round">
+
+            <polygon points="95,156 262,74 445,153 276,240"
+              fill="url(#topFace)"/>
+
+            <polygon points="95,156 276,240 276,312 95,227"
+              fill="#23647c"/>
+
+            <polygon points="276,240 445,153 445,224 276,312"
+              fill="#19465d"/>
+
+            <polygon points="120,156 263,88 418,153 276,226"
+              fill="#102f40"/>
+
+            <polygon points="120,156 263,88 263,132 170,178"
+              fill="#28647d"/>
+
+            <polygon points="263,88 418,153 370,178 263,132"
+              fill="#1b4a61"/>
+
+            <polygon points="170,178 263,132 370,178 276,226"
+              fill="#32788d"/>
+
+            <g fill="#172e3c">
+              <ellipse cx="185" cy="162" rx="10" ry="5"/>
+              <ellipse cx="266" cy="122" rx="10" ry="5"/>
+              <ellipse cx="352" cy="160" rx="10" ry="5"/>
+              <ellipse cx="273" cy="204" rx="10" ry="5"/>
+            </g>
+
+            <g fill="#0e3042">
+              <path d="M130 196L145 203V217L130 210Z"/>
+              <path d="M153 207L168 214V228L153 221Z"/>
+              <path d="M176 218L191 225V239L176 232Z"/>
+              <path d="M199 229L214 236V250L199 243Z"/>
+            </g>
+          </g>
+
+          <g stroke="#38d6c0" fill="none" stroke-width="1">
+            <path d="M95 238V259M276 320V345M95 252L276 337"/>
+            <path d="M286 320L292 338M449 232L459 252M290 332L457 245"/>
+            <path d="M454 153H481M454 224H481M475 153V224"/>
+            <path d="M90 252H101M270 337H282M470 153H480M470 224H480"/>
+          </g>
+
+          <g fill="#63e5d1" font-family="monospace" font-size="13">
+            <text x="162" y="305" transform="rotate(25 162 305)">150 mm</text>
+            <text x="370" y="300" transform="rotate(-27 370 300)">90 mm</text>
+            <text x="483" y="192">40</text>
+          </g>
+
+          <g transform="translate(49 322)" stroke-width="2">
+            <path d="M0 0L27 12" stroke="#ff7474"/>
+            <path d="M0 0L-21 12" stroke="#60d895"/>
+            <path d="M0 0V-29" stroke="#619fff"/>
+            <g font-size="11" font-family="monospace">
+              <text x="30" y="16" fill="#ff7474">X</text>
+              <text x="-31" y="17" fill="#60d895">Y</text>
+              <text x="-3" y="-34" fill="#619fff">Z</text>
+            </g>
+          </g>
+        </svg>
+
+        <div class="visual-footer">
+          <span>Параметрическая модель</span>
+          <span style="color:var(--accent)">Концепт 01</span>
+        </div>
+
+      </div>
+    </div>
+
+    <div class="stats">
+      <div class="stat">
+        <strong>0 ₽</strong>
+        <span>Стоимость программы</span>
+      </div>
+      <div class="stat">
+        <strong>100%</strong>
+        <span>Автономная работа</span>
+      </div>
+      <div class="stat">
+        <strong>19</strong>
+        <span>Планируемых модулей</span>
+      </div>
+      <div class="stat">
+        <strong>∞</strong>
+        <span>Без лимита проектов</span>
+      </div>
+    </div>
+
+  </div>
+</section>
+
+<section id="principles">
+  <div class="container">
+
+    <div class="eyebrow">01 / ФИЛОСОФИЯ</div>
+
+    <h2 class="section-title">
+      Одна программа. Все возможности.
+    </h2>
+
+    <p class="description">
+      MechCraft проектируется как независимый инженерный инструмент,
+      а не как сервис с временным доступом к функциям.
+    </p>
+
+    <div class="grid">
+
+      <article class="card">
+        <div class="icon">0₽</div>
+        <h3>Навсегда бесплатно</h3>
+        <p>Все официальные инструменты и обновления доступны
+        без покупки лицензий и платных редакций.</p>
+      </article>
+
+      <article class="card">
+        <div class="icon">⌁</div>
+        <h3>Без интернета</h3>
+        <p>Установка, запуск, моделирование, документация
+        и экспорт выполняются автономно.</p>
+      </article>
+
+      <article class="card">
+        <div class="icon">&lt;/&gt;</div>
+        <h3>Открытый код</h3>
+        <p>Возможность изучать, модифицировать и независимо
+        развивать программную платформу.</p>
+      </article>
+
+      <article class="card">
+        <div class="icon">▣</div>
+        <h3>Ваши данные принадлежат вам</h3>
+        <p>Локальное хранение файлов, отсутствие телеметрии
+        и обязательной синхронизации.</p>
+      </article>
+
+      <article class="card">
+        <div class="icon">AI</div>
+        <h3>Локальный интеллект</h3>
+        <p>Планируемый AI-помощник работает на оборудовании
+        пользователя без оплаты запросов.</p>
+      </article>
+
+      <article class="card">
+        <div class="icon">∞</div>
+        <h3>Технологическая независимость</h3>
+        <p>Отсутствие активации, срока действия
+        и зависимости от существования серверов проекта.</p>
+      </article>
+
+    </div>
+  </div>
+</section>
+
+<section id="prototype" class="alternate">
+  <div class="container">
+
+    <div class="eyebrow">02 / ИНТЕРАКТИВНЫЙ ПРОТОТИП</div>
+
+    <h2 class="section-title">MechCraft Workspace</h2>
+
+    <p class="description">
+      Изменяйте размеры корпуса, вращайте модель и экспортируйте
+      полученную геометрию в STL. Все вычисления выполняются локально.
+    </p>
+
+    <p class="note">
+      Актуальная версия прототипа вынесена отдельным файлом:
+      <a href="../showcase/housing-v0.2.html"
+         style="color:var(--accent);text-decoration:underline">
+        showcase/housing-v0.2.html
+      </a>
+      — история изменений, 9 материалов, инженерный анализ,
+      экспорт STL/DXF/CSV, горячие клавиши. Встроенная демка ниже —
+      предыдущее поколение (v0.1).
+    </p>
+
+    <div class="cad">
+
+      <div class="window-bar">
+        <div class="window-dots">
+          <i></i><i></i><i></i>
+        </div>
+        <span>MechCraft / Корпус / Housing.mcpart</span>
+        <span class="status-ok">DEMO</span>
+      </div>
+
+      <div class="cad-toolbar">
+        <button class="tool" id="newProject">Новый</button>
+        <button class="tool" id="openProject">Открыть</button>
+        <button class="tool" id="saveProject">Сохранить</button>
+
+        <input type="file" id="fileInput"
+          accept=".mcpart,.json" hidden>
+
+        <div class="spacer"></div>
+
+        <button class="tool" id="isoView">Изометрия</button>
+        <button class="tool" id="topView">Сверху</button>
+        <button class="tool" id="wireView"
+          aria-pressed="false">Каркас</button>
+        <button class="tool export" id="exportSTL">↓ STL</button>
+      </div>
+
+      <div class="cad-layout">
+
+        <aside class="sidebar">
+
+          <div class="panel-title">Дерево построения</div>
+
+          <ul class="tree">
+            <li class="selected">▾ Housing.mcpart</li>
+            <li class="child">◇ Начало координат</li>
+            <li class="child">▱ Плоскость XY</li>
+            <li class="child">▱ Плоскость XZ</li>
+            <li class="child">▱ Плоскость YZ</li>
+            <li class="child">✎ Эскиз 01</li>
+            <li class="child">▰ Выдавливание</li>
+            <li class="child">▣ Полость корпуса</li>
+            <li class="child">✓ Перестроено</li>
+          </ul>
+
+          <div class="panel-title" style="margin-top:30px">
+            Параметры модели
+          </div>
+
+          <ul class="tree">
+            <li id="treeL">L = 150 мм</li>
+            <li id="treeW">W = 90 мм</li>
+            <li id="treeH">H = 40 мм</li>
+            <li id="treeT">T = 2.5 мм</li>
+          </ul>
+
+        </aside>
+
+        <div class="viewport" id="viewport">
+
+          <canvas id="modelCanvas"
+            aria-label="Интерактивная трёхмерная модель корпуса">
+          </canvas>
+
+          <div class="viewport-label" id="viewLabel">
+            Изометрия · мм
+          </div>
+
+          <div class="viewport-help">
+            Перетаскивание — вращение · Колесо — масштаб
+          </div>
+
+        </div>
+
+        <aside class="properties">
+
+          <div class="panel-title">Свойства детали</div>
+
+          <div id="parameterFields"></div>
+
+          <div class="measure">
+            <span>Объём материала</span>
+            <strong id="volume">—</strong>
+          </div>
+
+          <div class="measure">
+            <span>Масса при 1,24 г/см³</span>
+            <strong id="mass">—</strong>
+          </div>
+
+          <div class="measure">
+            <span>Внутренние размеры</span>
+            <strong id="inner">—</strong>
+          </div>
+
+          <button class="tool" id="resetModel"
+            style="width:100%;margin-top:15px">
+            Сбросить параметры
+          </button>
+
+        </aside>
+
+      </div>
+
+      <div class="cad-status">
+        <span class="status-ok" id="cadMessage"
+          role="status" aria-live="polite">● Геометрия построена</span>
+        <span>1 тело · 4 параметра · 28 треугольников</span>
+        <span>Локальный режим</span>
+      </div>
+
+    </div>
+
+    <p class="note">
+      Демонстрационный генератор прямоугольного открытого корпуса
+      без скруглений. Внутренний формат демонстрации — JSON с расширением
+      .mcpart. STL создаётся в миллиметрах. Перед производством проверяйте
+      экспортированную геометрию в независимом просмотрщике.
+    </p>
+
+  </div>
+</section>
+
+<section id="modules">
+  <div class="container">
+
+    <div class="eyebrow">03 / ЭКОСИСТЕМА</div>
+
+    <h2 class="section-title">Все модули бесплатны</h2>
+
+    <p class="description">
+      Целевая структура будущей инженерной платформы.
+      Модульность предназначена для удобства, а не для продажи функций.
+    </p>
+
+    <div class="filters">
+      <button class="tool active" data-filter="all">Все модули</button>
+      <button class="tool" data-filter="cad">Моделирование</button>
+      <button class="tool" data-filter="engineering">Инженерия</button>
+      <button class="tool" data-filter="production">Производство</button>
+      <button class="tool" data-filter="system">Автоматизация</button>
+    </div>
+
+    <div class="grid" id="moduleGrid"></div>
+
+  </div>
+</section>
+
+<section id="architecture" class="alternate">
+  <div class="container">
+
+    <div class="eyebrow">04 / ТЕХНИЧЕСКАЯ КОНЦЕПЦИЯ</div>
+
+    <h2 class="section-title">Offline Only Core</h2>
+
+    <p class="description">
+      Ядро системы не должно зависеть от сети.
+      Каждый уровень архитектуры проектируется для автономной работы.
+    </p>
+
+    <div class="arch">
+
+      <div class="layer">
+        <h3>Пользовательский интерфейс</h3>
+        <p>Рабочее пространство инженера</p>
+        <div class="tags">
+          <span class="tag">Эскизы</span>
+          <span class="tag">Детали</span>
+          <span class="tag">Сборки</span>
+          <span class="tag">Чертежи</span>
+          <span class="tag">Визуализация</span>
+        </div>
+      </div>
+
+      <div class="arrow">↕</div>
+
+      <div class="layer core">
+        <h3>MechCraft Core / Rust</h3>
+        <p>Геометрия и параметрическое моделирование</p>
+        <div class="tags">
+          <span class="tag">B-Rep</span>
+          <span class="tag">Math</span>
+          <span class="tag">Solver</span>
+          <span class="tag">Constraints</span>
+          <span class="tag">History</span>
+          <span class="tag">Geometry</span>
+        </div>
+      </div>
+
+      <div class="arrow">↕</div>
+
+      <div class="layer">
+        <h3>Инженерные модули</h3>
+        <div class="tags">
+          <span class="tag">CAD</span>
+          <span class="tag">CAM</span>
+          <span class="tag">CAE</span>
+          <span class="tag">Local AI</span>
+          <span class="tag">BOM</span>
+          <span class="tag">3D Print</span>
+        </div>
+      </div>
+
+      <div class="arrow">↕</div>
+
+      <div class="layer">
+        <h3>Локальные данные</h3>
+        <p>Проекты, резервные копии, шаблоны, материалы и библиотеки</p>
+        <div class="tags">
+          <span class="tag">MCPART</span>
+          <span class="tag">MCASM</span>
+          <span class="tag">MCDRW</span>
+          <span class="tag">STEP</span>
+          <span class="tag">STL</span>
+          <span class="tag">DXF</span>
+          <span class="tag">3MF</span>
+        </div>
+      </div>
+
+      <div class="arrow">↕</div>
+
+      <div class="layer">
+        <h3>Оборудование пользователя</h3>
+        <div class="tags">
+          <span class="tag">Windows</span>
+          <span class="tag">Linux</span>
+          <span class="tag">macOS</span>
+          <span class="tag">CPU</span>
+          <span class="tag">GPU</span>
+          <span class="tag">RAM</span>
+        </div>
+      </div>
+
+    </div>
+
+  </div>
+</section>
+
+<section id="local-ai">
+  <div class="container">
+
+    <div class="eyebrow">05 / ИСКУССТВЕННЫЙ ИНТЕЛЛЕКТ</div>
+
+    <h2 class="section-title">MechCraft AI</h2>
+
+    <p class="description">
+      Концепция необязательного локального инженерного помощника.
+      Без передачи моделей на внешние серверы.
+    </p>
+
+    <div class="split">
+
+      <div class="terminal">
+        <div class="window-bar">
+          <span>MechCraft AI — пример диалога</span>
+          <span>LOCAL</span>
+        </div>
+<pre><b>ИНЖЕНЕР</b>
+
+Создай корпус электронного устройства.
+Размеры: 150 × 90 × 40 мм.
+Толщина стенок: 2.5 мм.
+
+<b>ПЛАН ПОСТРОЕНИЯ</b>
+
+01. Создать эскиз XY
+02. Задать прямоугольник
+03. Установить размеры
+04. Выполнить выдавливание
+05. Создать внутреннюю полость
+06. Проверить геометрию
+
+<b>ПАРАМЕТРЫ</b>
+
+Length    = 150 mm
+Width     = 90 mm
+Height    = 40 mm
+Wall      = 2.5 mm
+
+<b>Ожидание подтверждения инженера</b></pre>
+      </div>
+
+      <div class="card">
+
+        <h3>Принципы локального AI</h3>
+
+        <ul class="checklist">
+          <li>Работа на компьютере пользователя</li>
+          <li>Подключение моделей из локальных файлов</li>
+          <li>Отсутствие оплаты запросов</li>
+          <li>Подтверждение операций инженером</li>
+          <li>Проверка ограничений и геометрии</li>
+          <li>Возможность отмены изменений</li>
+          <li>Полное отключение AI</li>
+          <li>Независимая работа CAD без AI</li>
+        </ul>
+
+      </div>
+
+    </div>
+
+    <p class="note">
+      Представлен сценарий будущего модуля. Языковая модель
+      в данный HTML-прототип не встроена.
+    </p>
+
+  </div>
+</section>
+
+<section id="offline" class="alternate">
+  <div class="container">
+
+    <div class="eyebrow">06 / АВТОНОМНОСТЬ</div>
+
+    <h2 class="section-title">Никаких обязательных серверов</h2>
+
+    <p class="description">
+      Целевой комплект MechCraft должен полностью устанавливаться
+      с локального носителя.
+    </p>
+
+    <div class="split">
+
+      <div class="terminal">
+        <div class="window-bar">
+          <span>MechCraft Portable</span>
+          <span>PROJECT STRUCTURE</span>
+        </div>
+<pre><b>MechCraft/</b>
+├── MechCraft.exe
+├── core/
+├── modules/
+├── geometry/
+├── libraries/
+├── materials/
+├── templates/
+├── languages/
+│   ├── ru/
+│   └── en/
+├── documentation/
+├── fonts/
+├── plugins/
+├── ai/
+│   └── models/
+├── settings/
+├── projects/
+├── backups/
+└── licenses/</pre>
+      </div>
+
+      <div class="card">
+
+        <h3>Контрольный список автономности</h3>
+
+        <ul class="checklist">
+          <li>Установка без интернета</li>
+          <li>Первый запуск без регистрации</li>
+          <li>Отсутствие активации</li>
+          <li>Отсутствие аналитики и телеметрии</li>
+          <li>Полная локальная документация</li>
+          <li>Офлайн-библиотеки компонентов</li>
+          <li>Ручная установка обновлений</li>
+          <li>Возможность отката версии</li>
+          <li>Бессрочная работа установленной версии</li>
+        </ul>
+
+      </div>
+
+    </div>
+
+  </div>
+</section>
+
+<section id="roadmap">
+  <div class="container">
+
+    <div class="eyebrow">07 / ПЛАН РАЗРАБОТКИ</div>
+
+    <h2 class="section-title">Дорожная карта MechCraft</h2>
+
+    <p class="description">
+      Предварительный план перехода от технической концепции
+      к первой стабильной автономной CAD-системе.
+      Нажмите на этап, чтобы раскрыть его содержание.
+    </p>
+
+    <div class="timeline" id="timeline"></div>
+
+  </div>
+</section>
+
+<section id="license" class="alternate">
+  <div class="container">
+
+    <div class="eyebrow">08 / УПРАВЛЕНИЕ ПРОЕКТОМ</div>
+
+    <h2 class="section-title">Свободное развитие</h2>
+
+    <div class="grid">
+
+      <div class="card">
+        <div class="icon">MPL</div>
+        <h3>Открытая лицензия</h3>
+        <p>Лицензия исходников — MPL-2.0 (ADR 0001 в репозитории).
+        Полный официальный текст и аудит лицензий зависимостей
+        добавляются перед публичным распространением сборок.</p>
+      </div>
+
+      <div class="card">
+        <div class="icon">♥</div>
+        <h3>Добровольная поддержка</h3>
+        <p>Пожертвования, гранты и спонсорство
+        без продажи функциональных возможностей программы.</p>
+      </div>
+
+      <div class="card">
+        <div class="icon">Git</div>
+        <h3>Открытая разработка</h3>
+        <p>Публичная история изменений, доступные исходники,
+        инструкции по сборке и независимое развитие проекта.</p>
+      </div>
+
+    </div>
+
+    <p class="note">
+      Бесплатность официальных сборок — принцип управления проектом.
+      Открытая лицензия сама по себе не запрещает продажу
+      сторонних копий программы.
+    </p>
+
+  </div>
+</section>
+
+<section id="manifest">
+  <div class="container">
+
+    <div class="manifest">
+
+      <div class="eyebrow">09 / КОНСТИТУЦИЯ ПРОЕКТА</div>
+
+      <h2>Декларация принципов MechCraft</h2>
+
+      <p>
+        MechCraft — проект свободной, бесплатной и автономной
+        системы автоматизированного инженерного проектирования
+        с открытым исходным кодом.
+      </p>
+
+      <p>
+        Программа создаётся для инженеров, конструкторов,
+        студентов, предприятий, образовательных организаций
+        и независимых изобретателей.
+      </p>
+
+      <p>
+        MechCraft не должен требовать регистрации, авторизации,
+        подключения к интернету, активации или оформления подписки.
+      </p>
+
+      <p>
+        Все официальные функциональные возможности должны быть
+        доступны бесплатно независимо от характера использования
+        и количества рабочих мест.
+      </p>
+
+      <p>
+        Пользователь самостоятельно контролирует свои проекты,
+        настройки, оборудование и вычислительные ресурсы.
+      </p>
+
+      <p>
+        Программа не должна собирать телеметрию, передавать
+        пользовательские данные и устанавливать искусственные
+        ограничения на проектирование.
+      </p>
+
+      <div class="quote">
+        Если завтра исчезнут все серверы проекта,
+        установленная программа должна продолжить работать.
+      </div>
+
+      <p>
+        <strong>
+          Технологическая независимость пользователя —
+          главный приоритет MechCraft.
+        </strong>
+      </p>
+
+      <div class="actions">
+        <button class="btn" id="saveManifest">
+          Скачать манифест
+        </button>
+
+        <button class="btn secondary" id="printPage">
+          Печать / Сохранить PDF
+        </button>
+      </div>
+
+    </div>
+
+  </div>
+</section>
+
+</main>
+
+<footer>
+  <div class="container footer-row">
+    <div>
+      <strong style="color:var(--text)">MechCraft</strong>
+      — Free. Offline. Open Source.
+    </div>
+
+    <div>Концепция проекта · HTML Prototype v0.1</div>
+
+    <div class="badge">
+      <i class="dot"></i> Без внешних подключений
+    </div>
+  </div>
+</footer>
+
+<script>
+"use strict";
+
+const $ = id => document.getElementById(id);
+
+/* ---------------------------------------------
+   Каталог планируемых модулей
+--------------------------------------------- */
+
+const modules = [
+  ["Core","Геометрическое ядро",
+    "Математика, топология, геометрия и основные операции.","cad"],
+
+  ["Sketch","Параметрические эскизы",
+    "Размеры, зависимости, ограничения и решатель эскизов.","cad"],
+
+  ["Part","Моделирование деталей",
+    "Выдавливание, вращение, фаски, отверстия и массивы.","cad"],
+
+  ["Assembly","Сборки",
+    "Компоненты, сопряжения и проверка пересечений.","cad"],
+
+  ["Drawing","Инженерные чертежи",
+    "Виды, разрезы, размеры и оформление документации.","engineering"],
+
+  ["Surface","Поверхностное моделирование",
+    "Построение и редактирование сложных поверхностей.","cad"],
+
+  ["SheetMetal","Листовой металл",
+    "Сгибы, развёртки и параметрические листовые детали.","production"],
+
+  ["Frame","Каркасные конструкции",
+    "Создание рам и конструкций из профилей.","engineering"],
+
+  ["Motion","Кинематика",
+    "Исследование движения компонентов сборки.","engineering"],
+
+  ["Simulation","Инженерные расчёты",
+    "Планируемые средства численного анализа и проверки.","engineering"],
+
+  ["CAM","Подготовка производства",
+    "Интеграция производственных процессов и оборудования.","production"],
+
+  ["Print","3D-печать",
+    "Проверка моделей и подготовка к экспорту.","production"],
+
+  ["Render","Визуализация",
+    "Материалы, освещение и предметная визуализация.","cad"],
+
+  ["Library","Библиотеки компонентов",
+    "Локальный каталог стандартных изделий.","engineering"],
+
+  ["Materials","База материалов",
+    "Плотность, механические и физические свойства.","engineering"],
+
+  ["BOM","Спецификации",
+    "Автоматическое формирование перечня компонентов.","production"],
+
+  ["AI","Локальный AI-помощник",
+    "Работа с локальными моделями и инженерными командами.","system"],
+
+  ["Automation","Автоматизация",
+    "Макросы и параметрическая генерация изделий.","system"],
+
+  ["SDK","Средства разработки",
+    "Документация и инструменты создания расширений.","system"]
+];
+
+for(const [code,title,description,category] of modules){
+
+  const card = document.createElement("article");
+
+  card.className = "card module-card";
+  card.dataset.category = category;
+
+  const heading = document.createElement("div");
+  heading.className = "module-head";
+
+  const name = document.createElement("span");
+  name.className = "module-name";
+  name.textContent = "MC." + code;
+
+  const price = document.createElement("span");
+  price.className = "free";
+  price.textContent = "0 ₽";
+
+  heading.append(name,price);
+
+  const h3 = document.createElement("h3");
+  h3.textContent = title;
+
+  const p = document.createElement("p");
+  p.textContent = description;
+
+  card.append(heading,h3,p);
+
+  $("moduleGrid").append(card);
+}
+
+document.querySelectorAll("[data-filter]").forEach(button=>{
+
+  button.addEventListener("click",()=>{
+
+    document.querySelectorAll("[data-filter]").forEach(b=>{
+      b.classList.remove("active");
+    });
+
+    button.classList.add("active");
+
+    const filter = button.dataset.filter;
+
+    document.querySelectorAll(".module-card").forEach(card=>{
+      card.hidden =
+        filter !== "all" && card.dataset.category !== filter;
+    });
+  });
+});
+
+/* ---------------------------------------------
+   Дорожная карта
+--------------------------------------------- */
+
+const roadmap = [
+  ["0.0.1","Технический аудит",
+    "Анализ доступной открытой кодовой базы, лицензий, архитектуры и зависимостей."],
+
+  ["0.0.2","Независимая сборка",
+    "Подготовка воспроизводимой среды сборки и фиксация зависимостей."],
+
+  ["0.0.3","Полная автономность",
+    "Исключение обязательных сетевых обращений и испытания без подключения к сети."],
+
+  ["0.0.4","Собственный фирменный стиль",
+    "Создание оригинального логотипа, значков, графических ресурсов и темы интерфейса."],
+
+  ["0.0.5","Русская локализация",
+    "Перевод интерфейса, команд, документации и диагностических сообщений."],
+
+  ["0.1.0","Первая Desktop-версия",
+    "Автономное приложение с базовыми инструментами параметрического моделирования."],
+
+  ["0.2.0","Рабочее пространство",
+    "Настраиваемые панели, дерево построения, горячие клавиши и навигация."],
+
+  ["0.3.0","Инженерные библиотеки",
+    "Локальные материалы, профили, крепёж и каталог стандартных компонентов."],
+
+  ["0.4.0","Чертежи и документация",
+    "Шаблоны, основные надписи, виды и испытания соответствия инженерным требованиям."],
+
+  ["0.5.0","Расширенные сборки",
+    "Сопряжения, спецификации, кинематика и проверка больших сборок."],
+
+  ["0.6.0","Автоматизация",
+    "Локальные сценарии, макросы и генерация семейств деталей."],
+
+  ["0.7.0","Локальный AI",
+    "Необязательный помощник с контролируемым выполнением инженерных команд."],
+
+  ["0.8.0","Совместимость форматов",
+    "Проверка импорта и экспорта, резервное копирование и миграция проектов."],
+
+  ["0.9.0","Стабилизация",
+    "Регрессионные испытания, оптимизация производительности и устранение ошибок."],
+
+  ["1.0.0","Стабильный релиз",
+    "Первая проверенная автономная версия MechCraft с открытой документацией."]
+];
+
+roadmap.forEach(([version,title,description],index)=>{
+
+  const item = document.createElement("div");
+  item.className = "milestone";
+
+  const details = document.createElement("details");
+  details.open = index === 0;
+
+  const summary = document.createElement("summary");
+
+  const span = document.createElement("span");
+  span.textContent = version;
+
+  summary.append(span,document.createTextNode(title));
+
+  const p = document.createElement("p");
+  p.textContent = description;
+
+  details.append(summary,p);
+  item.append(details);
+
+  $("timeline").append(item);
+});
+
+/* ---------------------------------------------
+   Параметрическая демонстрация CAD
+--------------------------------------------- */
+
+const defaults = {
+  L:150,
+  W:90,
+  H:40,
+  T:2.5
+};
+
+const fields = [
+  ["L","Длина",40,300,1],
+  ["W","Ширина",30,220,1],
+  ["H","Высота",10,150,1],
+  ["T","Толщина стенки",1,8,0.5]
+];
+
+let params = {...defaults};
+
+let azimuth = 0.72;
+let elevation = 0.58;
+let zoom = 1;
+let wire = false;
+
+const canvas = $("modelCanvas");
+const ctx = canvas.getContext("2d");
+
+const clamp = (value,min,max) =>
+  Math.max(min,Math.min(max,value));
+
+function setMessage(text){
+  $("cadMessage").textContent = text;
+}
+
+for(const [key,label,min,max,step] of fields){
+
+  const block = document.createElement("div");
+
+  block.className = "field";
+
+  block.innerHTML =
+    `<label for="n${key}">${label}</label>
+     <div class="number-wrap">
+       <input type="number" id="n${key}"
+         min="${min}" max="${max}" step="${step}"
+         value="${params[key]}">
+       <span>мм</span>
+     </div>
+     <input type="range" id="r${key}"
+       aria-label="${label}"
+       min="${min}" max="${max}" step="${step}"
+       value="${params[key]}">`;
+
+  $("parameterFields").append(block);
+
+  $("r"+key).addEventListener("input",event=>{
+
+    params[key] = Number(event.target.value);
+
+    $("n"+key).value = params[key];
+
+    updateModel();
+  });
+
+  $("n"+key).addEventListener("change",event=>{
+
+    let value = event.target.valueAsNumber;
+
+    if(!Number.isFinite(value)){
+      value = params[key];
+    }
+
+    value = clamp(value,min,max);
+
+    value = min + Math.round((value-min)/step)*step;
+
+    params[key] = value;
+
+    syncFields();
+    updateModel();
+  });
+}
+
+function syncFields(){
+
+  for(const [key] of fields){
+
+    $("n"+key).value = params[key];
+    $("r"+key).value = params[key];
+  }
+}
+
+function updateModel(){
+
+  const {L,W,H,T} = params;
+
+  const innerL = L-2*T;
+  const innerW = W-2*T;
+  const innerH = H-T;
+
+  const volume =
+    (L*W*H-innerL*innerW*innerH)/1000;
+
+  $("volume").textContent =
+    volume.toFixed(2)+" см³";
+
+  $("mass").textContent =
+    (volume*1.24).toFixed(2)+" г";
+
+  $("inner").textContent =
+    `${innerL} × ${innerW} × ${innerH}`;
+
+  for(const [key] of fields){
+
+    $("tree"+key).textContent =
+      `${key} = ${params[key]} мм`;
+  }
+
+  setMessage("● Геометрия перестроена");
+
+  render();
+}
+
+/* Геометрия открытого корпуса */
+
+function createGeometry(){
+
+  const {L,W,H,T} = params;
+
+  function ring(a,b,z){
+
+    return [
+      [-a,-b,z],
+      [ a,-b,z],
+      [ a, b,z],
+      [-a, b,z]
+    ];
+  }
+
+  const outerBottom = ring(L/2,W/2,0);
+  const outerTop = ring(L/2,W/2,H);
+
+  const innerTop = ring(L/2-T,W/2-T,H);
+  const innerBottom = ring(L/2-T,W/2-T,T);
+
+  const faces = [];
+
+  function add(points,type){
+
+    faces.push({points,type});
+  }
+
+  add([...outerBottom].reverse(),"bottom");
+
+  add(innerBottom,"floor");
+
+  for(let i=0;i<4;i++){
+
+    const j = (i+1)%4;
+
+    add([
+      outerBottom[i],
+      outerBottom[j],
+      outerTop[j],
+      outerTop[i]
+    ],"outer");
+
+    add([
+      outerTop[i],
+      outerTop[j],
+      innerTop[j],
+      innerTop[i]
+    ],"rim");
+
+    add([
+      innerTop[i],
+      innerTop[j],
+      innerBottom[j],
+      innerBottom[i]
+    ],"inner");
+  }
+
+  return faces;
+}
+
+/* Векторная математика */
+
+function subtract(a,b){
+
+  return a.map((v,i)=>v-b[i]);
+}
+
+function cross(a,b){
+
+  return [
+    a[1]*b[2]-a[2]*b[1],
+    a[2]*b[0]-a[0]*b[2],
+    a[0]*b[1]-a[1]*b[0]
+  ];
+}
+
+function normalize(v){
+
+  const length = Math.hypot(...v)||1;
+
+  return v.map(n=>n/length);
+}
+
+function dot(a,b){
+
+  return a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+}
+
+function normal(points){
+
+  return normalize(cross(
+    subtract(points[1],points[0]),
+    subtract(points[2],points[0])
+  ));
+}
+
+/* ---------------------------------------------
+   Программная 3D-визуализация с буфером глубины
+--------------------------------------------- */
+
+function render(){
+
+  const bounds = canvas.getBoundingClientRect();
+
+  if(bounds.width<1 || bounds.height<1)return;
+
+  const ratio = Math.min(window.devicePixelRatio||1,1.5);
+
+  const width = Math.round(bounds.width*ratio);
+  const height = Math.round(bounds.height*ratio);
+
+  if(canvas.width!==width || canvas.height!==height){
+
+    canvas.width = width;
+    canvas.height = height;
+  }
+
+  ctx.clearRect(0,0,width,height);
+
+  const {L,W,H} = params;
+
+  const ca = Math.cos(azimuth);
+  const sa = Math.sin(azimuth);
+
+  const ce = Math.cos(elevation);
+  const se = Math.sin(elevation);
+
+  const view = [sa*ce,ca*ce,se];
+
+  const scale = Math.min(
+    width/(Math.hypot(L,W)*1.28),
+    height/(Math.hypot(L,W,H)*1.18)
+  )*zoom;
+
+  function project(point){
+
+    const x = point[0];
+    const y = point[1];
+    const z = point[2]-H/2;
+
+    const horizontal = x*ca-y*sa;
+    const depthXY = x*sa+y*ca;
+
+    return [
+      width/2+horizontal*scale,
+      height/2+(depthXY*se-z*ce)*scale,
+      depthXY*ce+z*se
+    ];
+  }
+
+  function line(a,b,color,lineWidth=1){
+
+    ctx.beginPath();
+
+    ctx.moveTo(a[0],a[1]);
+    ctx.lineTo(b[0],b[1]);
+
+    ctx.strokeStyle = color;
+    ctx.lineWidth = lineWidth;
+
+    ctx.stroke();
+  }
+
+  /* Координатная сетка */
+
+  const extent = 300;
+
+  for(let i=-extent;i<=extent;i+=10){
+
+    const color = i%50===0 ?
+      "#3d59704d" : "#334a6033";
+
+    line(
+      project([i,-extent,0]),
+      project([i,extent,0]),
+      color
+    );
+
+    line(
+      project([-extent,i,0]),
+      project([extent,i,0]),
+      color
+    );
+  }
+
+  const faces = createGeometry();
+
+  const image = ctx.getImageData(0,0,width,height);
+
+  const depth = new Float32Array(width*height);
+  depth.fill(-Infinity);
+
+  const pixels = image.data;
+
+  function drawTriangle(a,b,c,color){
+
+    const minX = Math.max(
+      0,Math.floor(Math.min(a[0],b[0],c[0]))
+    );
+
+    const maxX = Math.min(
+      width-1,Math.ceil(Math.max(a[0],b[0],c[0]))
+    );
+
+    const minY = Math.max(
+      0,Math.floor(Math.min(a[1],b[1],c[1]))
+    );
+
+    const maxY = Math.min(
+      height-1,Math.ceil(Math.max(a[1],b[1],c[1]))
+    );
+
+    const denominator =
+      (b[1]-c[1])*(a[0]-c[0])+
+      (c[0]-b[0])*(a[1]-c[1]);
+
+    if(Math.abs(denominator)<1e-8)return;
+
+    for(let y=minY;y<=maxY;y++){
+
+      for(let x=minX;x<=maxX;x++){
+
+        const px = x+0.5;
+        const py = y+0.5;
+
+        const u = (
+          (b[1]-c[1])*(px-c[0])+
+          (c[0]-b[0])*(py-c[1])
+        )/denominator;
+
+        const v = (
+          (c[1]-a[1])*(px-c[0])+
+          (a[0]-c[0])*(py-c[1])
+        )/denominator;
+
+        const w = 1-u-v;
+
+        if(u<0 || v<0 || w<0)continue;
+
+        const z = u*a[2]+v*b[2]+w*c[2];
+
+        const index = y*width+x;
+
+        if(z<=depth[index])continue;
+
+        depth[index] = z;
+
+        const p = index*4;
+
+        pixels[p] = color[0];
+        pixels[p+1] = color[1];
+        pixels[p+2] = color[2];
+        pixels[p+3] = 255;
+      }
+    }
+  }
+
+  const colors = {
+    outer:[49,151,176],
+    inner:[35,107,131],
+    floor:[47,124,146],
+    rim:[94,211,203],
+    bottom:[34,90,117]
+  };
+
+  const light = normalize([-0.5,0.6,1]);
+
+  if(!wire){
+
+    for(const face of faces){
+
+      const n = normal(face.points);
+
+      if(dot(n,view)<=0)continue;
+
+      const brightness =
+        0.62+0.38*Math.max(0,dot(n,light));
+
+      const color = colors[face.type].map(
+        value=>Math.round(value*brightness)
+      );
+
+      const p = face.points.map(project);
+
+      drawTriangle(p[0],p[1],p[2],color);
+      drawTriangle(p[0],p[2],p[3],color);
+    }
+
+    ctx.putImageData(image,0,0);
+  }
+
+  /* Прорисовка рёбер с проверкой видимости */
+
+  function drawEdge(a,b){
+
+    if(wire){
+
+      line(a,b,"#73e4d7aa",1.2*ratio);
+
+      return;
+    }
+
+    const steps = Math.max(1,Math.ceil(
+      Math.hypot(b[0]-a[0],b[1]-a[1])
+    ));
+
+    ctx.fillStyle = "#9cebe2";
+
+    for(let i=0;i<=steps;i++){
+
+      const t = i/steps;
+
+      const x = Math.floor(a[0]+(b[0]-a[0])*t);
+      const y = Math.floor(a[1]+(b[1]-a[1])*t);
+      const z = a[2]+(b[2]-a[2])*t;
+
+      if(x<0 || y<0 || x>=width || y>=height)continue;
+
+      const index = y*width+x;
+
+      if(z>=depth[index]-1.1/scale){
+
+        ctx.fillRect(x,y,1.1*ratio,1.1*ratio);
+      }
+    }
+  }
+
+  for(const face of faces){
+
+    const p = face.points.map(project);
+
+    for(let i=0;i<4;i++){
+
+      drawEdge(p[i],p[(i+1)%4]);
+    }
+  }
+
+  /* Подпись габаритов */
+
+  ctx.font = `${12*ratio}px monospace`;
+
+  ctx.fillStyle = "#8cded3";
+  ctx.textAlign = "center";
+
+  ctx.fillText(
+    `${L} × ${W} × ${H} mm`,
+    width/2,height-45*ratio
+  );
+
+  /* Координатная система */
+
+  const origin = [43*ratio,height-65*ratio];
+
+  const axes = [
+    [[ca,sa*se],"#ff7878","X"],
+    [[-sa,ca*se],"#65df9d","Y"],
+    [[0,-ce],"#6aa9ff","Z"]
+  ];
+
+  ctx.font = `${11*ratio}px monospace`;
+
+  for(const [direction,color,label] of axes){
+
+    const end = [
+      origin[0]+direction[0]*25*ratio,
+      origin[1]+direction[1]*25*ratio
+    ];
+
+    line(origin,end,color,2*ratio);
+
+    ctx.fillStyle = color;
+
+    ctx.fillText(label,end[0]+7*ratio,end[1]-3*ratio);
+  }
+}
+
+/* Управление камерой */
+
+let dragging = false;
+let lastX = 0;
+let lastY = 0;
+
+let renderPending = false;
+
+function requestRender(){
+
+  if(renderPending)return;
+
+  renderPending = true;
+
+  requestAnimationFrame(()=>{
+
+    renderPending = false;
+
+    render();
+  });
+}
+
+canvas.addEventListener("pointerdown",event=>{
+
+  dragging = true;
+
+  lastX = event.clientX;
+  lastY = event.clientY;
+
+  canvas.setPointerCapture(event.pointerId);
+});
+
+canvas.addEventListener("pointermove",event=>{
+
+  if(!dragging)return;
+
+  azimuth += (event.clientX-lastX)*0.012;
+
+  elevation = clamp(
+    elevation+(event.clientY-lastY)*0.009,
+    0.08,
+    Math.PI/2
+  );
+
+  lastX = event.clientX;
+  lastY = event.clientY;
+
+  $("viewLabel").textContent = "Свободный вид · мм";
+
+  requestRender();
+});
+
+function stopDrag(){
+
+  dragging = false;
+}
+
+canvas.addEventListener("pointerup",stopDrag);
+canvas.addEventListener("pointercancel",stopDrag);
+canvas.addEventListener("lostpointercapture",stopDrag);
+
+canvas.addEventListener("wheel",event=>{
+
+  event.preventDefault();
+
+  zoom = clamp(
+    zoom*Math.exp(-event.deltaY*0.001),
+    0.3,3
+  );
+
+  requestRender();
+
+},{passive:false});
+
+$("isoView").addEventListener("click",()=>{
+
+  azimuth = 0.72;
+  elevation = 0.58;
+  zoom = 1;
+
+  $("viewLabel").textContent = "Изометрия · мм";
+
+  render();
+});
+
+$("topView").addEventListener("click",()=>{
+
+  azimuth = 0;
+  elevation = Math.PI/2;
+  zoom = 1;
+
+  $("viewLabel").textContent = "Вид сверху · мм";
+
+  render();
+});
+
+$("wireView").addEventListener("click",()=>{
+
+  wire = !wire;
+
+  $("wireView").classList.toggle("active",wire);
+  $("wireView").setAttribute("aria-pressed",String(wire));
+
+  render();
+});
+
+function resetModel(){
+
+  params = {...defaults};
+
+  syncFields();
+
+  updateModel();
+}
+
+$("resetModel").addEventListener("click",resetModel);
+
+$("newProject").addEventListener("click",()=>{
+
+  resetModel();
+
+  $("isoView").click();
+
+  setMessage("● Новый демонстрационный проект");
+});
+
+if(typeof ResizeObserver!=="undefined"){
+
+  const observer = new ResizeObserver(requestRender);
+
+  observer.observe($("viewport"));
+
+}else{
+
+  window.addEventListener("resize",requestRender);
+}
+
+/* ---------------------------------------------
+   Локальная файловая система
+--------------------------------------------- */
+
+function download(filename,content,type){
+
+  const blob = new Blob([content],{type});
+
+  const url = URL.createObjectURL(blob);
+
+  const link = document.createElement("a");
+
+  link.href = url;
+  link.download = filename;
+
+  document.body.append(link);
+
+  link.click();
+  link.remove();
+
+  setTimeout(()=>URL.revokeObjectURL(url),3000);
+}
+
+$("saveProject").addEventListener("click",()=>{
+
+  const project = {
+
+    format:"MechCraft-Demo",
+    version:1,
+    type:"OpenBox",
+    units:"mm",
+    parameters:{...params}
+  };
+
+  download(
+    "Housing.mcpart",
+    JSON.stringify(project,null,2),
+    "application/json"
+  );
+
+  setMessage("● Файл проекта подготовлен");
+});
+
+$("openProject").addEventListener("click",()=>{
+
+  $("fileInput").click();
+});
+
+$("fileInput").addEventListener("change",async event=>{
+
+  const file = event.target.files[0];
+
+  if(!file)return;
+
+  try{
+
+    if(file.size>100000){
+
+      throw new Error("Файл слишком большой");
+    }
+
+    const data = JSON.parse(await file.text());
+
+    if(
+      data.format!=="MechCraft-Demo" ||
+      data.version!==1 ||
+      data.type!=="OpenBox" ||
+      data.units!=="mm"
+    ){
+
+      throw new Error("Неподдерживаемый формат");
+    }
+
+    const p = data.parameters;
+
+    const validated = {};
+
+    for(const [key,label,min,max,step] of fields){
+
+      const value = p[key];
+
+      if(
+        !Number.isFinite(value) ||
+        value<min ||
+        value>max ||
+        Math.abs(
+          (value-min)/step-
+          Math.round((value-min)/step)
+        )>1e-8
+      ){
+
+        throw new Error("Недопустимый параметр: "+label);
+      }
+
+      validated[key] = value;
+    }
+
+    params = validated;
+
+    syncFields();
+    updateModel();
+
+    setMessage("● Проект открыт");
+
+  }catch(error){
+
+    setMessage("Ошибка: "+error.message);
+
+  }finally{
+
+    event.target.value = "";
+  }
+});
+
+/* ---------------------------------------------
+   Экспорт замкнутой геометрии в ASCII STL
+--------------------------------------------- */
+
+$("exportSTL").addEventListener("click",()=>{
+
+  const faces = createGeometry();
+
+  const lines = ["solid MechCraftHousing"];
+
+  function triangle(a,b,c){
+
+    const n = normal([a,b,c]);
+
+    const vector = point => point.map(
+      value=>value.toFixed(6)
+    ).join(" ");
+
+    lines.push(
+      "  facet normal "+vector(n),
+      "    outer loop",
+      "      vertex "+vector(a),
+      "      vertex "+vector(b),
+      "      vertex "+vector(c),
+      "    endloop",
+      "  endfacet"
+    );
+  }
+
+  for(const face of faces){
+
+    const [a,b,c,d] = face.points;
+
+    triangle(a,b,c);
+    triangle(a,c,d);
+  }
+
+  lines.push("endsolid MechCraftHousing");
+
+  download(
+    `MechCraft_${params.L}x${params.W}x${params.H}.stl`,
+    lines.join("\n"),
+    "model/stl"
+  );
+
+  setMessage("● STL подготовлен · 28 треугольников");
+});
+
+/* Манифест и печать */
+
+$("saveManifest").addEventListener("click",()=>{
+
+  const text = Array.from(
+    document.querySelectorAll(
+      ".manifest h2,.manifest p,.manifest .quote"
+    )
+  ).map(element=>element.textContent.trim()).join("\n\n");
+
+  download(
+    "MechCraft-Manifest.txt",
+    "\uFEFF"+text,
+    "text/plain;charset=utf-8"
+  );
+});
+
+$("printPage").addEventListener("click",()=>{
+
+  const items = [...document.querySelectorAll("details")];
+
+  const states = items.map(item=>item.open);
+
+  items.forEach(item=>item.open=true);
+
+  window.print();
+
+  items.forEach((item,i)=>item.open=states[i]);
+});
+
+/* Начальная загрузка */
+
+syncFields();
+updateModel();
+
+</script>
+
+</body>
+</html>

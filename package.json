@@ -1,0 +1,22 @@
+{
+  "name": "mechcraft-cad",
+  "private": true,
+  "license": "MPL-2.0",
+  "version": "1.2.0-parametric",
+  "description": "Open-core cross-platform parametric CAD foundation",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "npm run dev -w @mechcraft/web",
+    "build": "npm run build -w @mechcraft/web",
+    "typecheck": "npm run typecheck -w @mechcraft/web && npm run typecheck -w @mechcraft/cad-kernel && npm run typecheck -w @mechcraft/project-format && npm run typecheck -w @mechcraft/feature-graph && npm run typecheck -w @mechcraft/sketch-solver",
+    "policy": "node scripts/policy-check.mjs",
+    "test": "npm run policy && npm run build -w @mechcraft/sketch-solver && npm run build -w @mechcraft/cad-kernel && npm run build -w @mechcraft/feature-graph && npm run build -w @mechcraft/project-format && node scripts/geometry-check.mjs"
+  },
+  "engines": {
+    "node": ">=20.0.0",
+    "npm": ">=10.0.0"
+  }
+}

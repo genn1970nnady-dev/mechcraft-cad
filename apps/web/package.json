@@ -1,0 +1,24 @@
+{
+  "name": "@mechcraft/web",
+  "private": true,
+  "license": "MPL-2.0",
+  "version": "1.0.0-foundation",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 0.0.0.0",
+    "build": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@mechcraft/cad-kernel": "*",
+    "@mechcraft/project-format": "*",
+    "@mechcraft/sketch-solver": "*",
+    "three": "^0.174.0",
+    "@mechcraft/feature-graph": "*"
+  },
+  "devDependencies": {
+    "@types/three": "^0.174.0",
+    "typescript": "^5.7.3",
+    "vite": "^6.1.0"
+  }
+}
