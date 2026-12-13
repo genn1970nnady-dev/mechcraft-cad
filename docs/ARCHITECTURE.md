@@ -25,7 +25,8 @@ opencascade.js, LGPL-2.1) уже подключён для скруглений 
 С версии 1.2 ядро также умеет `extrudeProfileWithCuts` — planar boolean (2.5D)
 второго эскиза по телу (polygon-clipping, MIT), и `revolveProfile` — тело вращения
 вокруг оси X/Y (полное360° или частичное с крышками; объём близок к формуле Паппуса). Подавление узлов графа
-(`suppressFeature`) скрывает результат операции без удаления, а DXF-экспорт (R12)
+(`suppressFeature`) скрывает результат операции без удаления, а DXF-экспорт/импорт (R12;
+парсер `apps/web/src/dxf-import.ts` — LINE/CIRCLE/ARC/LWPOLYLINE, мм)
 отдаёт активный эскиз внешним CAM/CAD-системам.
 
 ## Хранение

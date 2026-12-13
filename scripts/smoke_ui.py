@@ -374,6 +374,53 @@ with sync_playwright() as p:
     page.fill("#fillet", "0")
     page.wait_for_timeout(1200)
 
+    # Импорт DXF: новый проект → прямоугольник40×30 + окружность r5 → объём ≈13459
+    page.click("#new")
+    page.wait_for_timeout(400)
+    dxf_path = os.path.join(tempfile.gettempdir(), "mc-import-test.dxf")
+    dxf_body = "\r\n".join(
+        [
+            "0", "SECTION", "2", "ENTITIES",
+            "0", "LINE", "8", "0", "10", "0", "20", "0", "11", "40", "21", "0",
+            "0", "LINE", "8", "0", "10", "40", "20", "0", "11", "40", "21", "30",
+            "0", "LINE", "8", "0", "10", "40", "20", "30", "11", "0", "21", "30",
+            "0", "LINE", "8", "0", "10", "0", "20", "30", "11", "0", "21", "0",
+            "0", "CIRCLE", "8", "0", "10", "20", "20", "15", "40", "5",
+            "0", "ENDSEC", "0", "EOF",
+            "",
+        ]
+    )
+    with open(dxf_path, "w", encoding="ascii", newline="") as fh:
+        fh.write(dxf_body)
+    page.set_input_files("#dxfInput", dxf_path)
+    page.wait_for_timeout(1500)
+    st_imp = page.text_content("#status") or ""
+    check(
+        "импорт DXF: статус счётчиков",
+        "Импорт DXF:4 линии,1 окружность" in st_imp.replace(" ", "").replace("ИмпортDXF:", "ИмпортDXF:")
+        or ("Импорт DXF:" in st_imp and "4 линии" in st_imp and "1 окружность" in st_imp),
+        st_imp[:160],
+    )
+    ro_imp = page.text_content("#readout") or ""
+    v_imp = volume_of(ro_imp)
+    check(
+        "импорт DXF: объём (40×30 − π·5²)·12 ≈13459",
+        v_imp is not None and 13450 < v_imp < 13465,
+        str(v_imp),
+    )
+    # Мусорный файл → понятная ошибка, ничего не падает
+    bad_path = os.path.join(tempfile.gettempdir(), "mc-import-bad.dxf")
+    with open(bad_path, "w", encoding="ascii") as fh:
+        fh.write("HELLO\r\nWORLD\r\n")
+    page.set_input_files("#dxfInput", bad_path)
+    page.wait_for_timeout(800)
+    st_bad = page.text_content("#status") or ""
+    check(
+        "импорт DXF: мусорный файл → ошибка",
+        "Не удалось прочитать DXF" in st_bad,
+        st_bad[:160],
+    )
+
     # Политика «без облака»: приложение не ходит никуда, кроме локального сервера
     check(
         "офлайн-политика: внешних запросов нет",

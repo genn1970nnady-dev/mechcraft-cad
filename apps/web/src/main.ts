@@ -2,6 +2,7 @@ import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import "./style.css";
 import { createLocalKernel, initOcct, occtReady, occtModule, type CadKernel, type MeshData } from "@mechcraft/cad-kernel";
+import { parseDxf, type DxfParseResult } from "./dxf-import";
 import {
   addFeature,
   createFeatureGraph,
@@ -73,6 +74,8 @@ app.innerHTML = `
           <button data-tool="rect">Прямоугольник</button>
           <button data-tool="circle">Окружность</button>
           <button id="exportDxf" title="Экспорт активного эскиза в DXF (R12, мм)">DXF</button>
+          <button id="importDxf" title="Импорт DXF (R12, мм) в активный эскиз">Импорт DXF</button>
+          <input id="dxfInput" type="file" accept=".dxf,application/dxf,image/vnd.dxf">
         </div>
         <h2>Ограничения и размеры</h2>
         <div class="btnrow">
@@ -134,6 +137,7 @@ const filletInput = el<HTMLInputElement>("#fillet");
 const opPrism = el<HTMLButtonElement>("#opPrism");
 const opRevolve = el<HTMLButtonElement>("#opRevolve");
 const fileInput = el<HTMLInputElement>("#fileInput");
+const dxfInput = el<HTMLInputElement>("#dxfInput");
 const materialSelect = el<HTMLSelectElement>("#material");
 const undoBtn = el<HTMLButtonElement>("#undo");
 const redoBtn = el<HTMLButtonElement>("#redo");
@@ -1909,6 +1913,57 @@ function exportDxf(): void {
   );
 }
 
+function pluralRu(n: number, one: string, few: string, many: string): string {
+  const m10 = n % 10;
+  const m100 = n % 100;
+  if (m10 === 1 && m100 !== 11) return one;
+  if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return few;
+  return many;
+}
+
+function applyDxfImport(res: DxfParseResult): void {
+  // Вершины импорта объединяются с допуском 0.001 мм (точность экспорта).
+  const verts: Array<{ x: number; y: number }> = [];
+  const ids: string[] = [];
+  const pid = (x: number, y: number): string => {
+    for (let i = 0; i < verts.length; i++) {
+      if (Math.hypot(verts[i].x - x, verts[i].y - y) < 0.001) return ids[i];
+    }
+    const id = nextId("p");
+    sketch.points.push({ id, x, y });
+    verts.push({ x, y });
+    ids.push(id);
+    return id;
+  };
+  let addedLines = 0;
+  for (const l of res.lines) {
+    const a = pid(l.x1, l.y1);
+    const b = pid(l.x2, l.y2);
+    if (a === b) continue;
+    sketch.lines.push({ id: nextId("l"), a, b });
+    addedLines++;
+  }
+  let addedCircles = 0;
+  for (const c of res.circles) {
+    if (!(c.r > 0)) continue;
+    sketch.circles.push({ id: nextId("c"), center: pid(c.cx, c.cy), r: c.r });
+    addedCircles++;
+  }
+  if (addedLines === 0 && addedCircles === 0) {
+    setStatus("DXF импортирован, но подходящих сущностей (LINE/CIRCLE/ARC/LWPOLYLINE) нет.", "error");
+    return;
+  }
+  const skipNote = res.skipped.length > 0 ? `; пропущено: ${res.skipped.slice(0, 5).join(", ")}` : "";
+  rebuild();
+  // Статус после rebuild — иначе его перетёр «Тело пересобрано».
+  setStatus(
+    `Импорт DXF: ${addedLines} ${pluralRu(addedLines, "линия", "линии", "линий")}, ` +
+      `${addedCircles} ${pluralRu(addedCircles, "окружность", "окружности", "окружностей")}` +
+      `${skipNote}.`,
+    "ok"
+  );
+}
+
 function saveProject(): void {
   const json = serializeProject(currentProject());
   download(new Blob([json], { type: "application/json" }), "mechcraft-project.mcad.json");
@@ -1918,6 +1973,18 @@ function saveProject(): void {
 el<HTMLButtonElement>("#new").addEventListener("click", newProject);
 el<HTMLButtonElement>("#save").addEventListener("click", saveProject);
 el<HTMLButtonElement>("#exportDxf").addEventListener("click", exportDxf);
+el<HTMLButtonElement>("#importDxf").addEventListener("click", () => dxfInput.click());
+dxfInput.addEventListener("change", async () => {
+  const file = dxfInput.files?.[0];
+  if (!file) return;
+  try {
+    const text = await file.text();
+    applyDxfImport(parseDxf(text));
+  } catch (err) {
+    setStatus(err instanceof Error ? err.message : "Ошибка чтения DXF", "error");
+  }
+  dxfInput.value = "";
+});
 el<HTMLButtonElement>("#undo").addEventListener("click", undo);
 el<HTMLButtonElement>("#redo").addEventListener("click", redo);
 el<HTMLButtonElement>("#open").addEventListener("click", () => fileInput.click());
