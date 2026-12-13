@@ -647,5 +647,45 @@ if (occtReady()) {
 }
 
 console.log("");
+// ===========================================================================
+// Карманный (не сквозной) вырез: параметр cutDepth, точные эталоны
+// ===========================================================================
+{
+  await initOcct();
+  const k = createLocalKernel();
+  const rect = (x0, y0, x1, y1) => ({ kind: "polygon", points: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]] });
+  const base = [rect(0, 0, 60, 40)];       // плита 60×40×12 = 28800
+  const cut = [rect(20, 10, 40, 30)];      // прямоугольник 20×20 = 400 мм²
+  const volOf = (res) => k.measure(res.mesh).volume;
+
+  // Точный эталон: 28800 − 400·5 = 26800 (planar-путь — точная геометрия)
+  const pk = k.extrudeProfileWithCuts(base, cut, 12, { cutDepth: 5 });
+  check("карман 5 мм: эталон 26800", Math.abs(volOf(pk) - 26800) < 0.5, volOf(pk).toFixed(2));
+
+  // cutDepth ≥ depth = сквозной вырез: 28800 − 400·12 = 24000
+  const deep = k.extrudeProfileWithCuts(base, cut, 12, { cutDepth: 99 });
+  check("глубина 99 мм = сквозь: 24000", Math.abs(volOf(deep) - 24000) < 0.5, volOf(deep).toFixed(2));
+
+  // Обратная совместимость: без параметра — сквозной (прежний путь)
+  const through = k.extrudeProfileWithCuts(base, cut, 12, {});
+  check("без cutDepth — сквозь: 24000", Math.abs(volOf(through) - 24000) < 0.5, volOf(through).toFixed(2));
+
+  // Отрицательная глубина — честная русская ошибка
+  const neg = (() => {
+    try { k.extrudeProfileWithCuts(base, cut, 12, { cutDepth: -1 }); return null; }
+    catch (e) { return e.message; }
+  })();
+  check("cutDepth −1 → ошибка", !!neg && /неотрицатель/.test(neg), neg ? neg.slice(0, 40) : "не бросил");
+
+  // Карманный + скругление r1 (OCCT): объём строго меньше кармана без фаски
+  const pkf = k.extrudeProfileWithCuts(base, cut, 12, { cutDepth: 5, fillet: 1 });
+  const pkfV = volOf(pkf);
+  check("карман5+фаска < карман5", pkfV > 26000 && pkfV < 26800, pkfV.toFixed(2));
+
+  // STEP с карманной глубиной
+  const stp = k.exportStep(base, cut, 12, { cutDepth: 5 });
+  check("STEP с cutDepth5 ISO", stp.startsWith("ISO-10303-21") && stp.length > 2000, `len=${stp.length}`);
+}
+
 console.log(`Итого: ${passed} ok, ${failed} fail`);
 if (failed > 0) process.exit(1);

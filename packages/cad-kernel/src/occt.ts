@@ -81,7 +81,7 @@ function signedArea(ring: Ring): number {
  * Спецификация базового тела: призма (выдавливание) или тело вращения.
  */
 type BodySpec =
-  | { kind: "prism"; rings: Ring[]; depth: number }
+  | { kind: "prism"; rings: Ring[]; depth: number; cutDepth?: number }
   | { kind: "revolve"; rings: Ring[]; axis: "x" | "y"; angleDeg: number };
 
 /**
@@ -254,8 +254,11 @@ function occtBuildWith<R>(
       let toolZ = -1;
       let toolH = 0;
       if (spec.kind === "prism") {
-        toolZ = -1;
-        toolH = spec.depth + 2;
+        // Карманный вырез (cutDepth>0): инструмент от (depth−cutDepth) вверх
+        // с заходом над верхом; cutDepth=0 или ≥ depth — сквозь (как раньше).
+        const cd = spec.cutDepth ?? 0;
+        toolZ = cd > 0 ? spec.depth - cd : -1;
+        toolH = cd > 0 ? cd + 1 : spec.depth + 2;
       } else {
         let maxR = 0;
         for (const ring of spec.rings) {
@@ -328,9 +331,10 @@ export function occtBuildSolid(
   rings: Ring[],
   depth: number,
   cutRings: Ring[][] | null,
-  fillet: number
+  fillet: number,
+  cutDepth = 0
 ): MeshData {
-  return occtBuildWith({ kind: "prism", rings, depth }, cutRings, fillet, occtTessellate);
+  return occtBuildWith({ kind: "prism", rings, depth, cutDepth }, cutRings, fillet, occtTessellate);
 }
 
 /** Тело вращения → MeshData (тесселяция). */
@@ -469,9 +473,10 @@ export function occtBuildStep(
   rings: Ring[],
   depth: number,
   cutRings: Ring[][] | null,
-  fillet: number
+  fillet: number,
+  cutDepth = 0
 ): string {
-  return occtBuildWith({ kind: "prism", rings, depth }, cutRings, fillet, occtWriteStep);
+  return occtBuildWith({ kind: "prism", rings, depth, cutDepth }, cutRings, fillet, occtWriteStep);
 }
 
 /** Тело вращения → текст STEP (ISO-10303-21, AP214, мм). */

@@ -76,6 +76,8 @@ export interface MeshMeasure {
 export interface ExtrudeOptions {
   /** Радиус скругления всех рёбер, мм. 0/undefined — без скругления. */
   fillet?: number;
+  /** Глубина карманного выреза, мм. 0/undefined — сквозной вырез (0..depth). */
+  cutDepth?: number;
 }
 
 /** Параметры вращения профиля (революция). */
@@ -299,6 +301,31 @@ function toRegions(geom: MultiPolygon, warnings: string[]): Region[] {
  * Общий построитель призмы из регионов: крышки (earcut по региону)
  * + боковые стенки. Для одного региона даёт байт-в-байт прежний результат.
  */
+/** Сдвиг меша по Z (для верхней половины карманного выреза). */
+function shiftMeshZ(mesh: MeshData, dz: number): MeshData {
+  if (dz === 0) return mesh;
+  const positions = new Float32Array(mesh.positions);
+  for (let i = 2; i < positions.length; i += 3) positions[i] += dz;
+  return { positions, normals: mesh.normals, indices: mesh.indices };
+}
+
+/** Конкатенация двух замкнутых мешей (два яруса карманного выреза). */
+function concatMeshes(a: MeshData, b: MeshData): MeshData {
+  const base = a.positions.length / 3;
+  const positions = new Float32Array(a.positions.length + b.positions.length);
+  positions.set(a.positions);
+  positions.set(b.positions, a.positions.length);
+  const normals = new Float32Array(a.normals.length + b.normals.length);
+  normals.set(a.normals);
+  normals.set(b.normals, a.normals.length);
+  const indices = new Uint32Array(a.indices.length + b.indices.length);
+  indices.set(a.indices);
+  for (let i = 0; i < b.indices.length; i++) {
+    indices[a.indices.length + i] = b.indices[i] + base;
+  }
+  return { positions, normals, indices };
+}
+
 function buildPrism(regions: Region[], depth: number, warnings: string[]): ExtrudeResult {
   if (regions.length === 0) {
     throw new Error("Нет замкнутого контура для выдавливания");
@@ -448,6 +475,10 @@ export function createLocalKernel(): CadKernel {
         throw new Error("Нет замкнутого контура для выдавливания");
       }
       const fillet = Number(options?.fillet ?? 0);
+      const cutDepth = Number(options?.cutDepth ?? 0);
+      if (!Number.isFinite(cutDepth) || cutDepth < 0) {
+        throw new Error("Глубина выреза: неотрицательное число (0 — сквозь)");
+      }
       if (fillet !== 0) {
         if (!Number.isFinite(fillet) || fillet <= 0 || fillet > 1e4) {
           throw new Error("Радиус скругления: от 0.1 до 10000 мм");
@@ -461,7 +492,8 @@ export function createLocalKernel(): CadKernel {
           [region.exterior, ...region.holes],
           depth,
           tools.length > 0 ? tools : null,
-          fillet
+          fillet,
+          cutDepth
         );
         return { mesh, outlineCount: 1, holeCount: region.holes.length, warnings };
       }
@@ -475,6 +507,24 @@ export function createLocalKernel(): CadKernel {
       }
       if (cutCount === 0) {
         return buildPrism([preparedToRegion(prepared)], depth, warnings);
+      }
+      if (cutDepth > 0 && cutDepth < depth) {
+        // Карманный вырез (planar): нижний ярус — полное сечение, верхний —
+        // сечение с вырезом; два замкнутых слоя склеиваются в один меш.
+        const zSplit = depth - cutDepth;
+        const topRegions = toRegions(geom, warnings);
+        if (topRegions.length === 0) {
+          throw new Error("Вырез полностью удалил тело — измените контур выреза");
+        }
+        const bottom = buildPrism([preparedToRegion(prepared)], zSplit, warnings);
+        const top = buildPrism(topRegions, cutDepth, warnings);
+        const mesh = concatMeshes(bottom.mesh, shiftMeshZ(top.mesh, zSplit));
+        return {
+          mesh,
+          outlineCount: bottom.outlineCount + top.outlineCount,
+          holeCount: bottom.holeCount + top.holeCount,
+          warnings,
+        };
       }
       const regions = toRegions(geom, warnings);
       if (regions.length === 0) {
@@ -500,6 +550,10 @@ export function createLocalKernel(): CadKernel {
       const fillet = Number(options?.fillet ?? 0);
       if (fillet !== 0 && (!Number.isFinite(fillet) || fillet <= 0 || fillet > 1e4)) {
         throw new Error("Радиус скругления: от 0.1 до 10000 мм");
+      }
+      const cutDepth = Number(options?.cutDepth ?? 0);
+      if (!Number.isFinite(cutDepth) || cutDepth < 0) {
+        throw new Error("Глубина выреза: неотрицательное число (0 — сквозь)");
       }
       const region = preparedToRegion(prepared);
       const rawRings = [region.exterior, ...region.holes];
@@ -533,7 +587,7 @@ export function createLocalKernel(): CadKernel {
         );
       }
       assertDepth(depth);
-      return occtBuildStep(rawRings, depth, tools.length > 0 ? tools : null, fillet);
+      return occtBuildStep(rawRings, depth, tools.length > 0 ? tools : null, fillet, cutDepth);
     },
 
     revolveProfile(

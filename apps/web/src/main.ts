@@ -60,7 +60,7 @@ app.innerHTML = `
           <button id="modeSketch">Эскиз</button>
         </div>
         <div class="btnrow">
-          <button id="addCut" disabled>+ Вырез (сквозь)</button>
+          <button id="addCut" disabled>+ Вырез</button>
         </div>
         <div class="btnrow">
           <button id="opPrism" class="active">▭ Выдавливание</button>
@@ -109,6 +109,7 @@ app.innerHTML = `
         <div class="rowfield" id="depthField">Глубина, мм <input id="depth" type="number" min="0.1" step="0.5" value="12"></div>
         <div class="rowfield" id="revolveField" hidden>Ось <select id="revolveAxis" aria-label="Ось вращения"><option value="y">Y</option><option value="x">X</option></select> Угол, ° <input id="revolveAngle" type="number" min="1" max="360" step="5" value="360"></div>
         <div class="rowfield" id="filletField" hidden title="Скругление всех рёбер (OCCT)">Скругление, мм <input id="fillet" type="number" min="0" step="0.5" value="0"></div>
+        <div class="rowfield" id="cutDepthField" hidden title="0/пусто — вырез насквозь; &gt;0 — карманный вырез до этой глубины">Глубина выреза, мм <input id="cutDepth" type="number" min="0" step="0.5" placeholder="сквозь"></div>
         <h2>Материал</h2>
         <div class="rowfield">Материал <select id="material" aria-label="Материал"></select></div>
         <h2>Ограничения</h2>
@@ -135,6 +136,8 @@ const revolveAxis = el<HTMLSelectElement>("#revolveAxis");
 const revolveAngle = el<HTMLInputElement>("#revolveAngle");
 const filletField = el<HTMLDivElement>("#filletField");
 const filletInput = el<HTMLInputElement>("#fillet");
+const cutDepthField = el<HTMLDivElement>("#cutDepthField");
+const cutDepthInput = el<HTMLInputElement>("#cutDepth");
 const opPrism = el<HTMLButtonElement>("#opPrism");
 const opRevolve = el<HTMLButtonElement>("#opRevolve");
 const fileInput = el<HTMLInputElement>("#fileInput");
@@ -327,6 +330,13 @@ function filletParam(): number {
   return Number.isFinite(raw) && raw > 0 ? raw : 0;
 }
 
+/** Глубина карманного выреза из узла cut: 0 — сквозь (как раньше). */
+function cutDepthParam(): number {
+  const node = graph.nodes.find(n => n.kind === "cut");
+  const raw = Number(node?.parameters.cutDepth ?? 0);
+  return Number.isFinite(raw) && raw > 0 ? raw : 0;
+}
+
 function syncDepthInput(): void {
   depthInput.value = String(extrudeDepth());
 }
@@ -382,7 +392,10 @@ function renderTree(): void {
       <span class="muted">${cutLines} лин · ${cutCircles} окр</span>
     </div>
     <div class="treeitem${cutSuppressed ? " muted" : ""}" data-node="cut">
-      <span>✂️ Вырез (сквозь)</span>
+      <span>✂️ Вырез${(() => {
+        const cd = Number(cutNodeRef?.parameters.cutDepth ?? 0);
+        return cd > 0 ? ` (карманный ${cd} мм)` : " (сквозь)";
+      })()}</span>
       <button class="treemute" data-suppress="cut" title="Подавить/включить вырез">${cutSuppressed ? "○" : "●"}</button>
       <button class="treeremove" data-remove="cut" title="Удалить вырез">✕</button>
     </div>`
@@ -568,6 +581,12 @@ function syncOpControls(): void {
   filletField.hidden = (op !== "prism" && op !== "revolve") || !occtReady();
   if (document.activeElement !== filletInput) {
     filletInput.value = String(filletParam());
+  }
+  const hasCut = graph.nodes.some(n => n.kind === "cut");
+  cutDepthField.hidden = !inModel || op !== "prism" || !hasCut;
+  if (document.activeElement !== cutDepthInput) {
+    const cd = cutDepthParam();
+    cutDepthInput.value = cd > 0 ? String(cd) : "";
   }
 }
 
@@ -829,7 +848,7 @@ function setMode(next: "model" | "sketch"): void {
   setStatus(
     mode === "sketch"
       ? editingCut
-        ? "Эскиз выреза: нарисуйте замкнутый контур — тело вырежется насквозь."
+        ? "Эскиз выреза: нарисуйте замкнутый контур — глубина: сквозь или карман (правая панель)."
         : "Режим эскиза: рисуйте, выбирайте точки и накладывайте ограничения."
       : "Режим 3D: изменяйте размеры справа — тело пересоберётся."
   );
@@ -1405,7 +1424,10 @@ function rebuildCore(): void {
     if (op === "revolve") {
       result = kernel.revolveProfile(loops, { ...rv, fillet: filletParam() }, cutLoops);
     } else if (cutsUsable) {
-      result = kernel.extrudeProfileWithCuts(loops, cutLoops, depth, { fillet: filletParam() });
+      result = kernel.extrudeProfileWithCuts(loops, cutLoops, depth, {
+        fillet: filletParam(),
+        cutDepth: cutDepthParam(),
+      });
     } else {
       result = kernel.extrudeProfile(loops, depth, { fillet: filletParam() });
     }
@@ -1414,8 +1436,12 @@ function rebuildCore(): void {
     const dofText =
       solveResult.dof === 0 ? "эскиз полностью определён" : `свобод: ${solveResult.dof}`;
     const warn = [...issues, ...result.warnings];
+    if (op === "revolve" && cutDepthParam() > 0) {
+      warn.push("карманный вырез недоступен для вращения — вырез сквозь");
+    }
+    const cutDepthNow = cutDepthParam();
     const cutNote = cutsUsable
-      ? ` · вырезов: ${cutLoops.length}`
+      ? ` · вырезов: ${cutLoops.length}${cutDepthNow > 0 && op === "prism" ? `, карманный ${cutDepthNow} мм` : ""}`
       : cutNode?.suppressed
         ? " · вырез отключён"
         : "";
@@ -1552,7 +1578,7 @@ function applyProject(doc: ProjectDoc, migratedFrom?: number): void {
     nodes.push({
       id: "cut-1",
       kind: "cut",
-      label: "Вырез (сквозь)",
+      label: "Вырез",
       parameters: {},
       dependsOn: [extrudeId],
       suppressed: false
@@ -1759,7 +1785,7 @@ el<HTMLButtonElement>("#addCut").addEventListener("click", () => {
   graph = addFeature(graph, {
     id: "cut-1",
     kind: "cut",
-    label: "Вырез (сквозь)",
+    label: "Вырез",
     parameters: {},
     dependsOn: [extrudeId],
     suppressed: false
@@ -1768,7 +1794,7 @@ el<HTMLButtonElement>("#addCut").addEventListener("click", () => {
   rebuild();
   setMode("sketch");
   setStatus(
-    "Нарисуйте контур выреза — тело вырежется насквозь. Нажмите «3D модель» для результата.",
+    "Нарисуйте контур выреза — по умолчанию вырез сквозной; глубину кармана задайте справа. Нажмите «3D модель».",
     "ok"
   );
 });
@@ -1839,6 +1865,15 @@ filletInput.addEventListener("input", () => {
   const value = Number(filletInput.value);
   graph = updateParameters(graph, node.id, {
     fillet: Number.isFinite(value) && value > 0 ? value : 0,
+  });
+  rebuild();
+});
+cutDepthInput.addEventListener("input", () => {
+  const node = graph.nodes.find(n => n.kind === "cut");
+  if (!node) return;
+  const value = Number(cutDepthInput.value);
+  graph = updateParameters(graph, node.id, {
+    cutDepth: Number.isFinite(value) && value > 0 ? value : 0,
   });
   rebuild();
 });

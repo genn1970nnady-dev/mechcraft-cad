@@ -317,6 +317,27 @@ with sync_playwright() as p:
         f"{v_back} vs {v1}",
     )
 
+
+    # Карманный (не сквозной) вырез: поле глубины → частичный объём
+    check("поле глубины выреза видно", page.is_visible("#cutDepthField"))
+    page.fill("#cutDepth", "5")
+    page.wait_for_timeout(600)
+    v_pk = volume_of(page.text_content("#readout") or "")
+    st_pk = page.text_content("#status") or ""
+    check("статус карманного выреза", "карманный" in st_pk, st_pk)
+    check(
+        "карман: объём > сквозного",
+        v_pk is not None and v1 is not None and v_pk > v1,
+        f"{v_pk} vs {v1}",
+    )
+    page.fill("#cutDepth", "")
+    page.wait_for_timeout(500)
+    v_clr = volume_of(page.text_content("#readout") or "")
+    check(
+        "очистка глубины = сквозь",
+        v_clr is not None and v1 is not None and abs(v_clr - v1) < 1.0,
+        f"{v_clr} vs {v1}",
+    )
     # Подавление выдавливания (тело скрыто) и обратно
     page.click('.treemute[data-suppress="extrude"]')
     page.wait_for_timeout(500)
