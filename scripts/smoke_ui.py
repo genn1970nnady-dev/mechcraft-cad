@@ -1,6 +1,11 @@
 """Интерактивный smoke-тест MechCraft CAD через Playwright."""
+import os
 import sys
+import tempfile
 from playwright.sync_api import sync_playwright
+
+# Скриншоты — во временный каталог (работает и локально, и на CI-раннере).
+SHOT_DIR = os.environ.get("MC_SHOT_DIR", tempfile.gettempdir())
 
 URL = "http://localhost:5173/"
 errors = []
@@ -79,7 +84,7 @@ with sync_playwright() as p:
         "3704" in ro_redo.replace(" ", ""),
         ro_redo,
     )
-    page.screenshot(path="/home/user/mc-rebuild.png")
+    page.screenshot(path=os.path.join(SHOT_DIR, "mc-rebuild.png"))
 
     # 3. Режим эскиза (камера встаёт на вид сверху)
     page.click("#modeSketch")
@@ -89,7 +94,7 @@ with sync_playwright() as p:
         "active" in (page.get_attribute("#modeSketch", "class") or ""),
     )
     check("инструменты включены", page.is_enabled('button[data-tool="rect"]'))
-    page.screenshot(path="/home/user/mc-sketch.png")
+    page.screenshot(path=os.path.join(SHOT_DIR, "mc-sketch.png"))
 
     # 4. Новый проект → рисуем прямоугольник и окружность
     page.click("#new")
@@ -157,7 +162,7 @@ with sync_playwright() as p:
     page.wait_for_timeout(600)
     readout3 = page.text_content("#readout") or ""
     check("тело построено из нового эскиза", "Объём" in readout3, readout3)
-    page.screenshot(path="/home/user/mc-new-model.png")
+    page.screenshot(path=os.path.join(SHOT_DIR, "mc-new-model.png"))
 
     # 7. Сохранение проекта (схема v2)
     #    проверяем через выгрузку содержимого без реального скачивания
