@@ -14,13 +14,49 @@
     "typecheck": "npm run typecheck -w @mechcraft/web && npm run typecheck -w @mechcraft/cad-kernel && npm run typecheck -w @mechcraft/project-format && npm run typecheck -w @mechcraft/feature-graph && npm run typecheck -w @mechcraft/sketch-solver",
     "policy": "node scripts/policy-check.mjs",
     "postinstall": "node scripts/patch-occt.mjs",
-    "test": "npm run policy && npm run build -w @mechcraft/sketch-solver && npm run build -w @mechcraft/cad-kernel && npm run build -w @mechcraft/feature-graph && npm run build -w @mechcraft/project-format && node scripts/geometry-check.mjs && node scripts/dxf-check.mjs"
+    "test": "npm run policy && npm run build -w @mechcraft/sketch-solver && npm run build -w @mechcraft/cad-kernel && npm run build -w @mechcraft/feature-graph && npm run build -w @mechcraft/project-format && node scripts/geometry-check.mjs && node scripts/dxf-check.mjs",
+    "desktop": "npm run build && electron .",
+    "desktop:linux": "npm run build && electron-builder --linux AppImage deb",
+    "desktop:win": "npm run build && electron-builder --win nsis"
   },
   "engines": {
-    "node": ">=20.0.0",
+    "node": ">=22.12.0",
     "npm": ">=10.0.0"
   },
   "devDependencies": {
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0",
     "esbuild": "^0.25.12"
+  },
+  "main": "apps/desktop/main.cjs",
+  "build": {
+    "appId": "org.mechcraft.cad",
+    "productName": "MechCraft CAD",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "apps/desktop/main.cjs",
+      "apps/web/dist/**/*"
+    ],
+    "linux": {
+      "target": [
+        "AppImage",
+        "deb"
+      ],
+      "category": "Graphics",
+      "maintainer": "MechCraft CAD contributors",
+      "desktopName": "mechcraft-cad.desktop",
+      "syncDesktopName": true
+    },
+    "win": {
+      "target": [
+        "nsis"
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    }
   }
 }

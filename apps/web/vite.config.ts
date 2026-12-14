@@ -1,6 +1,7 @@
 import { defineConfig } from "vite";
 
 export default defineConfig({
+  base: "./",
   // OCCT (opencascade.js): wasm-модуль должен попадать в ассеты сборки.
   assetsInclude: ["**/*.wasm"],
   build: {
