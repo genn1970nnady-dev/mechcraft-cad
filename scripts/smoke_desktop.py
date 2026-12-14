@@ -31,8 +31,16 @@ try:
     with sync_playwright() as p:
         browser = p.chromium.connect_over_cdp(endpoint)
         page = browser.contexts[0].pages[0]
-        page.wait_for_selector('#readout', timeout=120000)
-        page.wait_for_function("document.querySelector('#readout').textContent.includes('27445')", timeout=120000)
+        errors = []
+        page.on('console', lambda message: errors.append(message.text) if message.type == 'error' else None)
+        page.on('pageerror', lambda error: errors.append(str(error)))
+        page.reload(wait_until='domcontentloaded')
+        try:
+            page.wait_for_selector('#readout', state='attached', timeout=15000)
+            page.wait_for_function("document.querySelector('#readout').textContent.includes('27445')", timeout=30000)
+        except Exception:
+            print('Ошибка запуска, URL:', page.url, 'console:', errors, flush=True)
+            raise
         assert page.url == 'mechcraft://app/'
         assert page.title() == 'MechCraft CAD'
         before = float(re.search(r'Объём:\s*([\d.]+)', page.locator('#readout').inner_text()).group(1))
