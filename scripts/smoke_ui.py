@@ -394,6 +394,36 @@ with sync_playwright() as p:
     )
     page.fill("#fillet", "0")
     page.wait_for_timeout(1200)
+    # Фаска (chamfer): поле, статус, объём, взаимоисключение со скруглением
+    check("поле фаски видно", page.is_visible("#chamferField"))
+    ro_ch0 = volume_of(page.text_content("#readout") or "")
+    page.fill("#chamfer", "1")
+    page.wait_for_timeout(2500)
+    st_ch = page.text_content("#status") or ""
+    ro_ch1 = volume_of(page.text_content("#readout") or "")
+    check(
+        "фаска 1 мм: статус и объём уменьшился",
+        "фаска 1 мм" in st_ch and ro_ch0 is not None and ro_ch1 is not None and ro_ch1 < ro_ch0,
+        f"{st_ch[:120]} | {ro_ch0} -> {ro_ch1}",
+    )
+    page.fill("#fillet", "2")
+    page.wait_for_timeout(1500)
+    st_both = page.text_content("#status") or ""
+    check(
+        "скругление + фаска: взаимоисключение",
+        "одновременно" in st_both,
+        st_both[:160],
+    )
+    page.fill("#fillet", "0")
+    page.wait_for_timeout(800)
+    page.fill("#chamfer", "0")
+    page.wait_for_timeout(1500)
+    ro_ch2 = volume_of(page.text_content("#readout") or "")
+    check(
+        "фаска сброшена: объём восстановился",
+        ro_ch2 is not None and ro_ch0 is not None and abs(ro_ch2 - ro_ch0) < 1.0,
+        f"{ro_ch2} vs {ro_ch0}",
+    )
 
     # Экспорт STEP по кнопке (OCCT → ISO-10303-21)
     step_btn = page.locator("#exportStep")

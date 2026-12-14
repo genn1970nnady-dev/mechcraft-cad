@@ -93,6 +93,7 @@ function occtBuildWith<R>(
   spec: BodySpec,
   cutRings: Ring[][] | null,
   fillet: number,
+  chamfer: number,
   fn: (O: Occt, T: TrashFn, shape: any) => R
 ): R {
   const O = oc;
@@ -312,6 +313,37 @@ function occtBuildWith<R>(
       } catch {
         throw tooBig();
       }
+    } else if (chamfer > 0) {
+      // Фаска всех рёбер: та же обходка, что у скругления; Add_2(dist, edge).
+      const ch = T(new O.BRepFilletAPI_MakeChamfer(shape));
+      const exp = T(
+        new O.TopExp_Explorer_2(shape, O.TopAbs_ShapeEnum.TopAbs_EDGE, O.TopAbs_ShapeEnum.TopAbs_SHAPE)
+      );
+      let edgeCount = 0;
+      const tooBig = () =>
+        new Error("Фаска не удалась: расстояние слишком велико для этой геометрии");
+      try {
+        while (exp.More()) {
+          const edge = T(O.TopoDS.Edge_1(exp.Current()));
+          if (O.BRep_Tool.Degenerated(edge)) {
+            exp.Next();
+            continue;
+          }
+          ch.Add_2(chamfer, edge);
+          edgeCount++;
+          exp.Next();
+        }
+      } catch {
+        throw tooBig();
+      }
+      if (edgeCount === 0) throw new Error("Нет рёбер для фаски");
+      try {
+        ch.Build();
+        if (!ch.IsDone()) throw new Error("IsDone=false");
+        shape = T(ch.Shape());
+      } catch {
+        throw tooBig();
+      }
     }
 
     return fn(O, T, shape);
@@ -332,9 +364,10 @@ export function occtBuildSolid(
   depth: number,
   cutRings: Ring[][] | null,
   fillet: number,
-  cutDepth = 0
+  cutDepth = 0,
+  chamfer = 0
 ): MeshData {
-  return occtBuildWith({ kind: "prism", rings, depth, cutDepth }, cutRings, fillet, occtTessellate);
+  return occtBuildWith({ kind: "prism", rings, depth, cutDepth }, cutRings, fillet, chamfer, occtTessellate);
 }
 
 /** Тело вращения → MeshData (тесселяция). */
@@ -343,9 +376,10 @@ export function occtBuildRevolveSolid(
   axis: "x" | "y",
   angleDeg: number,
   cutRings: Ring[][] | null,
-  fillet: number
+  fillet: number,
+  chamfer = 0
 ): MeshData {
-  return occtBuildWith({ kind: "revolve", rings, axis, angleDeg }, cutRings, fillet, occtTessellate);
+  return occtBuildWith({ kind: "revolve", rings, axis, angleDeg }, cutRings, fillet, chamfer, occtTessellate);
 }
 
 function occtTessellate(O: Occt, T: TrashFn, shape: any): MeshData {
@@ -474,9 +508,10 @@ export function occtBuildStep(
   depth: number,
   cutRings: Ring[][] | null,
   fillet: number,
-  cutDepth = 0
+  cutDepth = 0,
+  chamfer = 0
 ): string {
-  return occtBuildWith({ kind: "prism", rings, depth, cutDepth }, cutRings, fillet, occtWriteStep);
+  return occtBuildWith({ kind: "prism", rings, depth, cutDepth }, cutRings, fillet, chamfer, occtWriteStep);
 }
 
 /** Тело вращения → текст STEP (ISO-10303-21, AP214, мм). */
@@ -485,9 +520,10 @@ export function occtBuildRevolveStep(
   axis: "x" | "y",
   angleDeg: number,
   cutRings: Ring[][] | null,
-  fillet: number
+  fillet: number,
+  chamfer = 0
 ): string {
-  return occtBuildWith({ kind: "revolve", rings, axis, angleDeg }, cutRings, fillet, occtWriteStep);
+  return occtBuildWith({ kind: "revolve", rings, axis, angleDeg }, cutRings, fillet, chamfer, occtWriteStep);
 }
 
 function occtWriteStep(O: Occt, T: TrashFn, shape: any): string {

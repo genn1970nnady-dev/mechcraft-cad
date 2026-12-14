@@ -109,6 +109,7 @@ app.innerHTML = `
         <div class="rowfield" id="depthField">Глубина, мм <input id="depth" type="number" min="0.1" step="0.5" value="12"></div>
         <div class="rowfield" id="revolveField" hidden>Ось <select id="revolveAxis" aria-label="Ось вращения"><option value="y">Y</option><option value="x">X</option></select> Угол, ° <input id="revolveAngle" type="number" min="1" max="360" step="5" value="360"></div>
         <div class="rowfield" id="filletField" hidden title="Скругление всех рёбер (OCCT)">Скругление, мм <input id="fillet" type="number" min="0" step="0.5" value="0"></div>
+        <div class="rowfield" id="chamferField" hidden title="Фаска всех рёбер (OCCT); взаимоисключительно со скруглением">Фаска, мм <input id="chamfer" type="number" min="0" step="0.5" value="0"></div>
         <div class="rowfield" id="cutDepthField" hidden title="0/пусто — вырез насквозь; &gt;0 — карманный вырез до этой глубины">Глубина выреза, мм <input id="cutDepth" type="number" min="0" step="0.5" placeholder="сквозь"></div>
         <h2>Материал</h2>
         <div class="rowfield">Материал <select id="material" aria-label="Материал"></select></div>
@@ -138,6 +139,8 @@ const filletField = el<HTMLDivElement>("#filletField");
 const filletInput = el<HTMLInputElement>("#fillet");
 const cutDepthField = el<HTMLDivElement>("#cutDepthField");
 const cutDepthInput = el<HTMLInputElement>("#cutDepth");
+const chamferField = el<HTMLDivElement>("#chamferField");
+const chamferInput = el<HTMLInputElement>("#chamfer");
 const opPrism = el<HTMLButtonElement>("#opPrism");
 const opRevolve = el<HTMLButtonElement>("#opRevolve");
 const fileInput = el<HTMLInputElement>("#fileInput");
@@ -327,6 +330,13 @@ function extrudeDepth(): number {
 function filletParam(): number {
   const node = graph.nodes.find(n => n.kind === "extrude" || n.kind === "body");
   const raw = Number(node?.parameters.fillet ?? 0);
+  return Number.isFinite(raw) && raw > 0 ? raw : 0;
+}
+
+/** Фаска из узла выдавливания: 0 — без фаски (взаимоисключительно со скруглением). */
+function chamferParam(): number {
+  const node = graph.nodes.find(n => n.kind === "extrude" || n.kind === "body");
+  const raw = Number(node?.parameters.chamfer ?? 0);
   return Number.isFinite(raw) && raw > 0 ? raw : 0;
 }
 
@@ -581,6 +591,10 @@ function syncOpControls(): void {
   filletField.hidden = (op !== "prism" && op !== "revolve") || !occtReady();
   if (document.activeElement !== filletInput) {
     filletInput.value = String(filletParam());
+  }
+  chamferField.hidden = (op !== "prism" && op !== "revolve") || !occtReady();
+  if (document.activeElement !== chamferInput) {
+    chamferInput.value = String(chamferParam());
   }
   const hasCut = graph.nodes.some(n => n.kind === "cut");
   cutDepthField.hidden = !inModel || op !== "prism" || !hasCut;
@@ -1422,14 +1436,19 @@ function rebuildCore(): void {
     const cutsUsable = cutLoops.length > 0;
     let result;
     if (op === "revolve") {
-      result = kernel.revolveProfile(loops, { ...rv, fillet: filletParam() }, cutLoops);
+      result = kernel.revolveProfile(
+        loops,
+        { ...rv, fillet: filletParam(), chamfer: chamferParam() },
+        cutLoops
+      );
     } else if (cutsUsable) {
       result = kernel.extrudeProfileWithCuts(loops, cutLoops, depth, {
         fillet: filletParam(),
         cutDepth: cutDepthParam(),
+        chamfer: chamferParam(),
       });
     } else {
-      result = kernel.extrudeProfile(loops, depth, { fillet: filletParam() });
+      result = kernel.extrudeProfile(loops, depth, { fillet: filletParam(), chamfer: chamferParam() });
     }
     applyMesh(result.mesh);
     syncVisibility();
@@ -1447,10 +1466,12 @@ function rebuildCore(): void {
         : "";
     const filletNow = filletParam();
     const filletNote = filletNow > 0 ? ` · скругление r${filletNow}` : "";
+    const chamferNow = chamferParam();
+    const chamferNote = chamferNow > 0 ? ` · фаска ${chamferNow} мм` : "";
     const opText =
       op === "revolve"
-        ? `вращение ${rv.angleDeg}°, ось ${rv.axis}${cutNote}${filletNote}`
-        : `${depth} мм${cutNote}${filletNote}`;
+        ? `вращение ${rv.angleDeg}°, ось ${rv.axis}${cutNote}${filletNote}${chamferNote}`
+        : `${depth} мм${cutNote}${filletNote}${chamferNote}`;
     setStatus(
       `Тело пересобрано: ${opText} · ${dofText}${warn.length ? ` · ⚠ ${warn.join("; ")}` : ""}`,
       "ok"
@@ -1868,6 +1889,15 @@ filletInput.addEventListener("input", () => {
   });
   rebuild();
 });
+chamferInput.addEventListener("input", () => {
+  const node = graph.nodes.find(n => n.kind === "extrude" || n.kind === "body");
+  if (!node) return;
+  const value = Number(chamferInput.value);
+  graph = updateParameters(graph, node.id, {
+    chamfer: Number.isFinite(value) && value > 0 ? value : 0,
+  });
+  rebuild();
+});
 cutDepthInput.addEventListener("input", () => {
   const node = graph.nodes.find(n => n.kind === "cut");
   if (!node) return;
@@ -2039,6 +2069,7 @@ el<HTMLButtonElement>("#exportStep").addEventListener("click", () => {
       cutNode && !cutNode.suppressed && sketchCut ? extractProfileLoops(sketchCut).loops : [];
     const step = kernel.exportStep(loops, cutLoops, extrudeDepth(), {
       fillet: filletParam(),
+      chamfer: chamferParam(),
       ...(currentOp() === "revolve" ? { revolve: revolveParam() } : {}),
     });
     download(new Blob([step], { type: "application/step" }), "mechcraft-part.step");

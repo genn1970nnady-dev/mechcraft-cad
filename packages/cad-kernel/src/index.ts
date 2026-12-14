@@ -78,6 +78,8 @@ export interface ExtrudeOptions {
   fillet?: number;
   /** Глубина карманного выреза, мм. 0/undefined — сквозной вырез (0..depth). */
   cutDepth?: number;
+  /** Фаска всех рёбер, мм (OCCT). 0/undefined — без фаски; взаимоисключительно с fillet. */
+  chamfer?: number;
 }
 
 /** Параметры вращения профиля (революция). */
@@ -88,6 +90,8 @@ export interface RevolveOptions {
   angleDeg: number;
   /** Радиус скругления всех рёбер, мм (OCCT). 0/undefined — без скругления. */
   fillet?: number;
+  /** Фаска всех рёбер, мм (OCCT). 0/undefined — без фаски; взаимоисключительно с fillet. */
+  chamfer?: number;
 }
 
 export interface ExportStepOptions extends ExtrudeOptions {
@@ -448,15 +452,22 @@ export function createLocalKernel(): CadKernel {
         throw new Error("Нет замкнутого контура для выдавливания");
       }
       const fillet = Number(options?.fillet ?? 0);
-      if (fillet !== 0) {
-        if (!Number.isFinite(fillet) || fillet <= 0 || fillet > 1e4) {
+      const chamfer = Number(options?.chamfer ?? 0);
+      if (chamfer !== 0 && (!Number.isFinite(chamfer) || chamfer <= 0 || chamfer > 1e4)) {
+        throw new Error("Фаска: от 0.1 до 10000 мм");
+      }
+      if (fillet !== 0 && chamfer !== 0) {
+        throw new Error("Скругление и фаска одновременно не поддерживаются — оставьте одно значение");
+      }
+      if (fillet !== 0 || chamfer !== 0) {
+        if (fillet !== 0 && (!Number.isFinite(fillet) || fillet <= 0 || fillet > 1e4)) {
           throw new Error("Радиус скругления: от 0.1 до 10000 мм");
         }
         if (!occtReady()) {
-          throw new Error("Скругление требует OCCT-движок — OCCT не загружен");
+          throw new Error("Скругление/фаска требуют OCCT-движок — OCCT не загружен");
         }
         const region = preparedToRegion(prepared);
-        const mesh = occtBuildSolid([region.exterior, ...region.holes], depth, null, fillet);
+        const mesh = occtBuildSolid([region.exterior, ...region.holes], depth, null, fillet, 0, chamfer);
         return { mesh, outlineCount: 1, holeCount: region.holes.length, warnings };
       }
       return buildPrism([preparedToRegion(prepared)], depth, warnings);
@@ -475,16 +486,23 @@ export function createLocalKernel(): CadKernel {
         throw new Error("Нет замкнутого контура для выдавливания");
       }
       const fillet = Number(options?.fillet ?? 0);
+      const chamfer = Number(options?.chamfer ?? 0);
       const cutDepth = Number(options?.cutDepth ?? 0);
       if (!Number.isFinite(cutDepth) || cutDepth < 0) {
         throw new Error("Глубина выреза: неотрицательное число (0 — сквозь)");
       }
-      if (fillet !== 0) {
-        if (!Number.isFinite(fillet) || fillet <= 0 || fillet > 1e4) {
+      if (chamfer !== 0 && (!Number.isFinite(chamfer) || chamfer <= 0 || chamfer > 1e4)) {
+        throw new Error("Фаска: от 0.1 до 10000 мм");
+      }
+      if (fillet !== 0 && chamfer !== 0) {
+        throw new Error("Скругление и фаска одновременно не поддерживаются — оставьте одно значение");
+      }
+      if (fillet !== 0 || chamfer !== 0) {
+        if (fillet !== 0 && (!Number.isFinite(fillet) || fillet <= 0 || fillet > 1e4)) {
           throw new Error("Радиус скругления: от 0.1 до 10000 мм");
         }
         if (!occtReady()) {
-          throw new Error("Скругление требует OCCT-движок — OCCT не загружен");
+          throw new Error("Скругление/фаска требуют OCCT-движок — OCCT не загружен");
         }
         const region = preparedToRegion(prepared);
         const tools = buildCutTools(cutLoops);
@@ -493,7 +511,8 @@ export function createLocalKernel(): CadKernel {
           depth,
           tools.length > 0 ? tools : null,
           fillet,
-          cutDepth
+          cutDepth,
+          chamfer
         );
         return { mesh, outlineCount: 1, holeCount: region.holes.length, warnings };
       }
@@ -551,6 +570,13 @@ export function createLocalKernel(): CadKernel {
       if (fillet !== 0 && (!Number.isFinite(fillet) || fillet <= 0 || fillet > 1e4)) {
         throw new Error("Радиус скругления: от 0.1 до 10000 мм");
       }
+      const chamfer = Number(options?.chamfer ?? 0);
+      if (chamfer !== 0 && (!Number.isFinite(chamfer) || chamfer <= 0 || chamfer > 1e4)) {
+        throw new Error("Фаска: от 0.1 до 10000 мм");
+      }
+      if (fillet !== 0 && chamfer !== 0) {
+        throw new Error("Скругление и фаска одновременно не поддерживаются — оставьте одно значение");
+      }
       const cutDepth = Number(options?.cutDepth ?? 0);
       if (!Number.isFinite(cutDepth) || cutDepth < 0) {
         throw new Error("Глубина выреза: неотрицательное число (0 — сквозь)");
@@ -583,11 +609,12 @@ export function createLocalKernel(): CadKernel {
           rv.axis,
           rv.angleDeg,
           tools.length > 0 ? tools : null,
-          fillet
+          fillet,
+          chamfer
         );
       }
       assertDepth(depth);
-      return occtBuildStep(rawRings, depth, tools.length > 0 ? tools : null, fillet, cutDepth);
+      return occtBuildStep(rawRings, depth, tools.length > 0 ? tools : null, fillet, cutDepth, chamfer);
     },
 
     revolveProfile(
@@ -641,12 +668,19 @@ export function createLocalKernel(): CadKernel {
       if (fillet !== 0 && (!Number.isFinite(fillet) || fillet <= 0 || fillet > 1e4)) {
         throw new Error("Радиус скругления: от 0.1 до 10000 мм");
       }
+      const chamfer = Number(options.chamfer ?? 0);
+      if (chamfer !== 0 && (!Number.isFinite(chamfer) || chamfer <= 0 || chamfer > 1e4)) {
+        throw new Error("Фаска: от 0.1 до 10000 мм");
+      }
+      if (fillet !== 0 && chamfer !== 0) {
+        throw new Error("Скругление и фаска одновременно не поддерживаются — оставьте одно значение");
+      }
       const tools = buildCutTools(cutLoops);
-      if (fillet > 0 || tools.length > 0) {
+      if (fillet > 0 || chamfer > 0 || tools.length > 0) {
         if (!occtReady()) {
           throw new Error(
-            fillet > 0
-              ? "Скругление требует OCCT-движок — OCCT не загружен"
+            fillet > 0 || chamfer > 0
+              ? "Скругление/фаска требуют OCCT-движок — OCCT не загружен"
               : "Вырез для вращения требует OCCT-движок — OCCT не загружен"
           );
         }
@@ -655,7 +689,8 @@ export function createLocalKernel(): CadKernel {
           axis,
           angle,
           tools.length > 0 ? tools : null,
-          fillet
+          fillet,
+          chamfer
         );
         return { mesh, outlineCount: 1, holeCount: region.holes.length, warnings };
       }

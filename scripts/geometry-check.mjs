@@ -687,5 +687,54 @@ console.log("");
   check("STEP с cutDepth5 ISO", stp.startsWith("ISO-10303-21") && stp.length > 2000, `len=${stp.length}`);
 }
 
+// ===========================================================================
+// Фаска (chamfer): OCCT-путь, взаимоисключение со скруглением
+// ===========================================================================
+{
+  await initOcct();
+  const k = createLocalKernel();
+  const rect = (x0, y0, x1, y1) => ({ kind: "polygon", points: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]] });
+  const base = [rect(0, 0, 60, 40)]; // бокс 60×40×12 = 28800
+  const volOf = (res) => k.measure(res.mesh).volume;
+
+  // Фаска 1 мм: объём строго меньше бокса (эталон probe: 28581.33)
+  const ch = volOf(k.extrudeProfile(base, 12, { chamfer: 1 }));
+  check("фаска1: объём < бокс (band)", ch > 28400 && ch < 28700, ch.toFixed(2));
+
+  // Обратная совместимость: chamfer=0 и без параметра — прежний эталон
+  check("без фаски: 28800", Math.abs(volOf(k.extrudeProfile(base, 12, {})) - 28800) < 0.5);
+  check("chamfer0: 28800", Math.abs(volOf(k.extrudeProfile(base, 12, { chamfer: 0 })) - 28800) < 0.5);
+
+  // Фаска + отверстие: объём меньше, чем без фаски (27445.01 → 27186.9)
+  const hole = [{ kind: "circle", center: [30, 20], r: 6 }];
+  const hc = volOf(k.extrudeProfileWithCuts(base, hole, 12, { chamfer: 1 }));
+  const hcPlain = volOf(k.extrudeProfileWithCuts(base, hole, 12, {}));
+  check("фаска+дырка < без фаски", hc < hcPlain && hc > 27000, `${hc.toFixed(1)} < ${hcPlain.toFixed(1)}`);
+
+  // Взаимоисключение: fillet + chamfer одновременно — честная ошибка
+  const both = (() => {
+    try { k.extrudeProfile(base, 12, { fillet: 2, chamfer: 2 }); return null; }
+    catch (e) { return e.message; }
+  })();
+  check("fillet+chamfer → ошибка", !!both && /одновременно/.test(both), both ? both.slice(0, 50) : "не бросил");
+
+  // Отрицательная фаска — русская ошибка
+  const neg = (() => {
+    try { k.extrudeProfile(base, 12, { chamfer: -1 }); return null; }
+    catch (e) { return e.message; }
+  })();
+  check("chamfer −1 → ошибка", !!neg && /Фаска/.test(neg), neg ? neg.slice(0, 40) : "не бросил");
+
+  // Вращение + фаска: объём меньше, чем у чистого вращения
+  const prof = [{ kind: "polygon", points: [[10, 0], [30, 0], [30, 40], [10, 40]] }];
+  const rvPlain = volOf(k.revolveProfile(prof, { axis: "y", angleDeg: 360 }));
+  const rvCh = volOf(k.revolveProfile(prof, { axis: "y", angleDeg: 360, chamfer: 1 }));
+  check("вращение+фаска < вращение", rvCh < rvPlain && rvCh > 0, `${rvCh.toFixed(1)} < ${rvPlain.toFixed(1)}`);
+
+  // STEP с фаской
+  const stp = k.exportStep(base, [], 12, { chamfer: 1 });
+  check("STEP с фаской ISO", stp.startsWith("ISO-10303-21") && stp.length > 2000, `len=${stp.length}`);
+}
+
 console.log(`Итого: ${passed} ok, ${failed} fail`);
 if (failed > 0) process.exit(1);
