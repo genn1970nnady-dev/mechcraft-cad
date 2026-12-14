@@ -45,9 +45,7 @@
         "deb"
       ],
       "category": "Graphics",
-      "maintainer": "MechCraft CAD contributors",
-      "desktopName": "mechcraft-cad.desktop",
-      "syncDesktopName": true
+      "maintainer": "MechCraft CAD contributors"
     },
     "win": {
       "target": [
