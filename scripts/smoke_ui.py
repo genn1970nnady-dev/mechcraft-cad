@@ -700,6 +700,90 @@ with sync_playwright() as p:
     tree_imp = page.text_content("#tree") or ""
     check("импорт DXF: дуга в дереве", "1 дуг" in tree_imp, tree_imp[:200])
 
+    # ── Отверстие (Hole) ───────────────────────────────────────────
+    # Плита 40×30×12 из DXF (известный объём 14400) + параметрическое отверстие.
+    page.click("#new")
+    page.wait_for_timeout(500)
+    page.click("#modeSketch")
+    page.wait_for_timeout(400)
+    rect_path = os.path.join(tempfile.gettempdir(), "mc-hole-plate.dxf")
+    rect_body = "\r\n".join(
+        [
+            "0", "SECTION", "2", "ENTITIES",
+            "0", "LINE", "8", "0", "10", "0", "20", "0", "11", "40", "21", "0",
+            "0", "LINE", "8", "0", "10", "40", "20", "0", "11", "40", "21", "30",
+            "0", "LINE", "8", "0", "10", "40", "20", "30", "11", "0", "21", "30",
+            "0", "LINE", "8", "0", "10", "0", "20", "30", "11", "0", "21", "0",
+            "0", "ENDSEC", "0", "EOF",
+            "",
+        ]
+    )
+    with open(rect_path, "w", encoding="ascii", newline="") as fh:
+        fh.write(rect_body)
+    page.set_input_files("#dxfInput", rect_path)
+    page.wait_for_timeout(1500)
+    v_plate = volume_of(page.text_content("#readout") or "")
+    check("отверстие: база-плита 40×30×12 = 14400", v_plate is not None and 14390 < v_plate < 14410, str(v_plate))
+
+    # «+ Оверстие» → узел в графе, панель полей, сквозное отверстие Ø6 (default).
+    page.click("#modeModel")
+    page.wait_for_timeout(400)
+    page.click("#addHole")
+    page.wait_for_timeout(1200)
+    st_hole = page.text_content("#status") or ""
+    check("отверстие: статус добавления", "Отверстие добавлено" in st_hole, st_hole[:160])
+    tree_h = page.text_content("#tree") or ""
+    check("отверстие: пункт в дереве", "Отверстие" in tree_h, tree_h[:220])
+    v_th = volume_of(page.text_content("#readout") or "")
+    # default d = min(40,30)·0.2 = 6 → r=3: 14400 − π·9·12 ≈ 14060.7
+    check(
+        "отверстие сквозь: объём ≈14061",
+        v_th is not None and 14000 < v_th < 14120,
+        str(v_th),
+    )
+
+    # Карман глубиной 6: 14400 − π·9·6 ≈ 14230.4
+    page.fill("#holeDepth", "6")
+    page.wait_for_timeout(1000)
+    v_cd = volume_of(page.text_content("#readout") or "")
+    check(
+        "отверстие глубиной 6: объём ≈14230",
+        v_cd is not None and 14180 < v_cd < 14280,
+        str(v_cd),
+    )
+
+    # Подавление ◉/○ → тело без отверстия; включение → обратно.
+    page.click('button[data-suppress="hole"]')
+    page.wait_for_timeout(1000)
+    v_sup = volume_of(page.text_content("#readout") or "")
+    check(
+        "отверстие подавлено: объём 14400",
+        v_sup is not None and abs(v_sup - 14400) < 1,
+        str(v_sup),
+    )
+    page.click('button[data-suppress="hole"]')
+    page.wait_for_timeout(1000)
+    v_unsup = volume_of(page.text_content("#readout") or "")
+    check(
+        "отверстие включено обратно: карман 6",
+        v_unsup is not None and abs(v_unsup - v_cd) < 1,
+        f"{v_unsup} vs {v_cd}",
+    )
+
+    # Удаление ✕ → пункта нет, тело исходное.
+    page.click('button[data-remove="hole"]')
+    page.wait_for_timeout(1000)
+    tree_rm = page.text_content("#tree") or ""
+    st_rm_h = page.text_content("#status") or ""
+    v_rm_h = volume_of(page.text_content("#readout") or "")
+    check("отверстие удалено: статус", "Отверстие удалено" in st_rm_h, st_rm_h[:160])
+    check("отверстие удалено: пункта нет", "Отверстие" not in tree_rm, tree_rm[:220])
+    check(
+        "отверстие удалено: объём 14400",
+        v_rm_h is not None and abs(v_rm_h - 14400) < 1,
+        str(v_rm_h),
+    )
+
     # Политика «без облака»: приложение не ходит никуда, кроме локального сервера
     check(
         "офлайн-политика: внешних запросов нет",

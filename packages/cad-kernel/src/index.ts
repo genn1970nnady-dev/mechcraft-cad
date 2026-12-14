@@ -86,6 +86,15 @@ export interface ExtrudeOptions {
   chamfer?: number;
 }
 
+/**
+ * Контур выреза или отверстия со своей глубиной: 0 (или ≥ depth) — насквозь,
+ * 0 < depth < bodyDepth — карман от верха тела вниз на depth мм.
+ */
+export interface CutSpec {
+  loop: ProfileLoop;
+  depth: number;
+}
+
 /** Параметры вращения профиля (революция). */
 export interface RevolveOptions {
   /** Ось вращения в плоскости эскиза. Профиль должен лежать по одну сторону. */
@@ -101,6 +110,11 @@ export interface RevolveOptions {
 export interface ExportStepOptions extends ExtrudeOptions {
   /** Режим вращения: тело строится вращением профиля, а не призмой. */
   revolve?: { axis: "x" | "y"; angleDeg: number };
+  /**
+   * Вырезы/отверстия со своими глубинами (приоритет над cutLoops+cutDepth):
+   * при экспорте каждый контур становится инструментом своей глубины.
+   */
+  cuts?: CutSpec[];
 }
 
 export interface CadKernel {
@@ -118,6 +132,18 @@ export interface CadKernel {
   extrudeProfileWithCuts(
     base: ProfileLoop[],
     cuts: ProfileLoop[],
+    depth: number,
+    options?: ExtrudeOptions
+  ): ExtrudeResult;
+  /**
+   * Выдавливание с вырезами и отверстиями разной глубины: каждый CutSpec
+   * вырезается со своей глубиной (0 — сквозь). Сечение меняется слоями
+   * по границам глубин; путь OCCT (fillet/chamfer) строит инструмент
+   * на глубину своей группы.
+   */
+  extrudeProfileWithCutSpecs(
+    base: ProfileLoop[],
+    cuts: CutSpec[],
     depth: number,
     options?: ExtrudeOptions
   ): ExtrudeResult;
@@ -170,6 +196,40 @@ function buildCutTools(cutLoops: ProfileLoop[]): Array<Array<Array<[number, numb
   return toolGeom.map(poly =>
     poly.map(ring => ring.map(p => [p[0], p[1]] as [number, number]))
   );
+}
+
+/** Нормальная глубина выреза: 0 — сквозь, иначе карман; невалидная → ошибка. */
+function normalizeCutDepth(cd: number, depth: number): number {
+  if (!Number.isFinite(cd) || cd < 0) {
+    throw new Error("Глубина выреза/отверстия: неотрицательное число (0 — сквозь)");
+  }
+  return cd <= 0 || cd >= depth ? 0 : cd;
+}
+
+/**
+ * Группировка контуров по нормальной глубине: инструменты OCCT (объединение
+ * внутри группы) и параллельный массив глубин для cutDepths.
+ */
+function cutToolGroups(
+  cuts: CutSpec[],
+  depth: number
+): { tools: Array<Array<Array<[number, number]>>>; depths: number[] } {
+  const byDepth = new Map<number, ProfileLoop[]>();
+  for (const c of cuts) {
+    const cd = normalizeCutDepth(Number(c.depth), depth);
+    const bucket = byDepth.get(cd);
+    if (bucket) bucket.push(c.loop);
+    else byDepth.set(cd, [c.loop]);
+  }
+  const tools: Array<Array<Array<[number, number]>>> = [];
+  const depths: number[] = [];
+  for (const [cd, loops] of byDepth) {
+    for (const poly of buildCutTools(loops)) {
+      tools.push(poly);
+      depths.push(cd);
+    }
+  }
+  return { tools, depths };
 }
 
 function signedArea(poly: Array<[number, number]>): number {
@@ -524,9 +584,121 @@ function runExport(
             );
       }
       assertDepth(depth);
+      let expTools = tools;
+      let expDepths: number[] | undefined;
+      if (options?.cuts && options.cuts.length > 0) {
+        const grouped = cutToolGroups(options.cuts, depth);
+        expTools = grouped.tools;
+        expDepths = grouped.depths;
+      }
       return kind === "step"
-        ? occtBuildStep(rawRings, depth, tools.length > 0 ? tools : null, fillet, cutDepth, chamfer)
-        : occtBuildIges(rawRings, depth, tools.length > 0 ? tools : null, fillet, cutDepth, chamfer);
+        ? occtBuildStep(
+            rawRings,
+            depth,
+            expTools.length > 0 ? expTools : null,
+            fillet,
+            cutDepth,
+            chamfer,
+            expDepths
+          )
+        : occtBuildIges(
+            rawRings,
+            depth,
+            expTools.length > 0 ? expTools : null,
+            fillet,
+            cutDepth,
+            chamfer,
+            expDepths
+          );
+}
+
+/**
+ * Общая реализация выдавливания с вырезами/отверстиями произвольных глубин.
+ * Planar: сечение меняется слоями по границам глубин (нижние слои — полное
+ * сечение, верхние — с вырезами своих глубин); OCCT (fillet/chamfer):
+ * инструмент на глубину своей группы через cutDepths.
+ */
+function buildWithCutSpecs(
+  baseLoops: ProfileLoop[],
+  cuts: CutSpec[],
+  depth: number,
+  options?: ExtrudeOptions
+): ExtrudeResult {
+  const warnings: string[] = [];
+  assertDepth(depth);
+  const prepared = prepareLoops(baseLoops, warnings);
+  if (prepared.length === 0) {
+    throw new Error("Нет замкнутого контура для выдавливания");
+  }
+  // Валидация глубин всех контуров — до прочих проверок (сообщение как у cutDepth).
+  const eff = cuts.map(c => normalizeCutDepth(Number(c.depth), depth));
+  const fillet = Number(options?.fillet ?? 0);
+  const chamfer = Number(options?.chamfer ?? 0);
+  if (chamfer !== 0 && (!Number.isFinite(chamfer) || chamfer <= 0 || chamfer > 1e4)) {
+    throw new Error("Фаска: от 0.1 до 10000 мм");
+  }
+  if (fillet !== 0 && chamfer !== 0) {
+    throw new Error("Скругление и фаска одновременно не поддерживаются — оставьте одно значение");
+  }
+  if (fillet !== 0 || chamfer !== 0) {
+    if (fillet !== 0 && (!Number.isFinite(fillet) || fillet <= 0 || fillet > 1e4)) {
+      throw new Error("Радиус скругления: от 0.1 до 10000 мм");
+    }
+    if (!occtReady()) {
+      throw new Error("Скругление/фаска требуют OCCT-движок — OCCT не загружен");
+    }
+    const region = preparedToRegion(prepared);
+    const { tools, depths } = cutToolGroups(cuts, depth);
+    const mesh = occtBuildSolid(
+      [region.exterior, ...region.holes],
+      depth,
+      tools.length > 0 ? tools : null,
+      fillet,
+      0,
+      chamfer,
+      depths.length > 0 ? depths : undefined
+    );
+    return { mesh, outlineCount: 1, holeCount: region.holes.length, warnings };
+  }
+
+  const cutPolys = cuts.map(c => loopToPolygon(c.loop));
+  const bounds = new Set<number>([0, depth]);
+  for (const cd of eff) {
+    if (cd > 0) bounds.add(depth - cd);
+  }
+  const zs = Array.from(bounds).sort((a, b) => a - b);
+  let mesh: MeshData | null = null;
+  let outlineCount = 0;
+  let holeCount = 0;
+  for (let li = 0; li + 1 < zs.length; li++) {
+    const z0 = zs[li];
+    const h = zs[li + 1] - z0;
+    if (h <= 1e-9) continue;
+    let geom: MultiPolygon = [preparedToPolygon(prepared)];
+    let active = 0;
+    for (let ci = 0; ci < cuts.length; ci++) {
+      const poly = cutPolys[ci];
+      if (!poly) continue;
+      const cutBottom = eff[ci] === 0 ? 0 : depth - eff[ci];
+      if (cutBottom <= z0 + 1e-9) {
+        geom = difference(geom, poly);
+        active++;
+      }
+    }
+    const regions = active === 0 ? [preparedToRegion(prepared)] : toRegions(geom, warnings);
+    if (regions.length === 0) {
+      throw new Error("Вырез полностью удалил тело — измените контур выреза");
+    }
+    const layer = buildPrism(regions, h, warnings);
+    const shifted = z0 > 0 ? shiftMeshZ(layer.mesh, z0) : layer.mesh;
+    mesh = mesh ? concatMeshes(mesh, shifted) : shifted;
+    outlineCount += layer.outlineCount;
+    holeCount += layer.holeCount;
+  }
+  if (!mesh) {
+    throw new Error("Нет замкнутого контура для выдавливания");
+  }
+  return { mesh, outlineCount, holeCount, warnings };
 }
 
 export function createLocalKernel(): CadKernel {
@@ -576,77 +748,25 @@ export function createLocalKernel(): CadKernel {
       depth: number,
       options?: ExtrudeOptions
     ): ExtrudeResult {
-      const warnings: string[] = [];
-      assertDepth(depth);
-      const prepared = prepareLoops(baseLoops, warnings);
-      if (prepared.length === 0) {
-        throw new Error("Нет замкнутого контура для выдавливания");
-      }
-      const fillet = Number(options?.fillet ?? 0);
-      const chamfer = Number(options?.chamfer ?? 0);
       const cutDepth = Number(options?.cutDepth ?? 0);
       if (!Number.isFinite(cutDepth) || cutDepth < 0) {
         throw new Error("Глубина выреза: неотрицательное число (0 — сквозь)");
       }
-      if (chamfer !== 0 && (!Number.isFinite(chamfer) || chamfer <= 0 || chamfer > 1e4)) {
-        throw new Error("Фаска: от 0.1 до 10000 мм");
-      }
-      if (fillet !== 0 && chamfer !== 0) {
-        throw new Error("Скругление и фаска одновременно не поддерживаются — оставьте одно значение");
-      }
-      if (fillet !== 0 || chamfer !== 0) {
-        if (fillet !== 0 && (!Number.isFinite(fillet) || fillet <= 0 || fillet > 1e4)) {
-          throw new Error("Радиус скругления: от 0.1 до 10000 мм");
-        }
-        if (!occtReady()) {
-          throw new Error("Скругление/фаска требуют OCCT-движок — OCCT не загружен");
-        }
-        const region = preparedToRegion(prepared);
-        const tools = buildCutTools(cutLoops);
-        const mesh = occtBuildSolid(
-          [region.exterior, ...region.holes],
-          depth,
-          tools.length > 0 ? tools : null,
-          fillet,
-          cutDepth,
-          chamfer
-        );
-        return { mesh, outlineCount: 1, holeCount: region.holes.length, warnings };
-      }
-      let geom: MultiPolygon = [preparedToPolygon(prepared)];
-      let cutCount = 0;
-      for (const cut of cutLoops) {
-        const poly = loopToPolygon(cut);
-        if (!poly) continue;
-        cutCount++;
-        geom = difference(geom, poly);
-      }
-      if (cutCount === 0) {
-        return buildPrism([preparedToRegion(prepared)], depth, warnings);
-      }
-      if (cutDepth > 0 && cutDepth < depth) {
-        // Карманный вырез (planar): нижний ярус — полное сечение, верхний —
-        // сечение с вырезом; два замкнутых слоя склеиваются в один меш.
-        const zSplit = depth - cutDepth;
-        const topRegions = toRegions(geom, warnings);
-        if (topRegions.length === 0) {
-          throw new Error("Вырез полностью удалил тело — измените контур выреза");
-        }
-        const bottom = buildPrism([preparedToRegion(prepared)], zSplit, warnings);
-        const top = buildPrism(topRegions, cutDepth, warnings);
-        const mesh = concatMeshes(bottom.mesh, shiftMeshZ(top.mesh, zSplit));
-        return {
-          mesh,
-          outlineCount: bottom.outlineCount + top.outlineCount,
-          holeCount: bottom.holeCount + top.holeCount,
-          warnings,
-        };
-      }
-      const regions = toRegions(geom, warnings);
-      if (regions.length === 0) {
-        throw new Error("Вырез полностью удалил тело — измените контур выреза");
-      }
-      return buildPrism(regions, depth, warnings);
+      return buildWithCutSpecs(
+        baseLoops,
+        cutLoops.map(loop => ({ loop, depth: cutDepth })),
+        depth,
+        options
+      );
+    },
+
+    extrudeProfileWithCutSpecs(
+      baseLoops: ProfileLoop[],
+      cuts: CutSpec[],
+      depth: number,
+      options?: ExtrudeOptions
+    ): ExtrudeResult {
+      return buildWithCutSpecs(baseLoops, cuts, depth, options);
     },
 
     exportStep(

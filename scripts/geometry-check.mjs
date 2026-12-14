@@ -919,5 +919,95 @@ console.log("");
   );
 }
 
+// Отверстия (CutSpec): сквозь/карман, смешанные глубины, валидация, STEP
+{
+  const k = createLocalKernel();
+  await initOcct();
+  const plate = [{ kind: "polygon", points: [[0, 0], [80, 0], [80, 50], [0, 50]] }];
+  const hole = { kind: "circle", center: [40, 25], r: 6 };
+
+  // Окружность аппроксимирована 64-угольником — эталон по площади полигона.
+  const polyA = 0.5 * 64 * 36 * Math.sin((2 * Math.PI) / 64);
+  const through = k.extrudeProfileWithCutSpecs(plate, [{ loop: hole, depth: 0 }], 10);
+  const vThrough = k.measure(through.mesh).volume;
+  const expThrough = (80 * 50 - polyA) * 10;
+  check(
+    "отверстие сквозь: объём (4000−π·6²)·10",
+    Math.abs(vThrough - expThrough) < 1,
+    `${vThrough.toFixed(2)} vs ${expThrough.toFixed(2)}`
+  );
+
+  const blind = k.extrudeProfileWithCutSpecs(plate, [{ loop: hole, depth: 5 }], 10);
+  const vBlind = k.measure(blind.mesh).volume;
+  const expBlind = 40000 - polyA * 5;
+  check(
+    "отверстие глубиной 5: 40000−π·6²·5",
+    Math.abs(vBlind - expBlind) < 1,
+    `${vBlind.toFixed(2)} vs ${expBlind.toFixed(2)}`
+  );
+
+  const pocket = { kind: "polygon", points: [[0, 0], [20, 0], [20, 10], [0, 10]] };
+  const mixed = k.extrudeProfileWithCutSpecs(
+    plate,
+    [{ loop: hole, depth: 0 }, { loop: pocket, depth: 5 }],
+    10
+  );
+  const vMixed = k.measure(mixed.mesh).volume;
+  const expMixed = 40000 - polyA * 10 - 200 * 5;
+  check(
+    "смешанные глубины: сквозь-дырка + карман 5",
+    Math.abs(vMixed - expMixed) < 1,
+    `${vMixed.toFixed(2)} vs ${expMixed.toFixed(2)}`
+  );
+
+  let negErr = null;
+  try {
+    k.extrudeProfileWithCutSpecs(plate, [{ loop: hole, depth: -1 }], 10);
+  } catch (e) {
+    negErr = e.message;
+  }
+  check("отверстие: глубина −1 → ошибка", !!negErr && /неотрицатель/.test(negErr), negErr ?? "не бросил");
+
+  const legacy = k.extrudeProfileWithCuts(plate, [hole], 10);
+  const vLegacy = k.measure(legacy.mesh).volume;
+  check(
+    "legacy extrudeProfileWithCuts не изменился",
+    Math.abs(vLegacy - expThrough) < 1,
+    vLegacy.toFixed(2)
+  );
+
+  const stepHole = k.exportStep(plate, [], 10, { cuts: [{ loop: hole, depth: 5 }] });
+  const reHole = k.importShapeText(stepHole, "step");
+  const vRe = k.measure(reHole.mesh).volume;
+  check(
+    "STEP с отверстием: roundtrip объёма ±0.5%",
+    Math.abs(vRe - vBlind) / vBlind < 0.005,
+    `${vRe.toFixed(2)} vs ${vBlind.toFixed(2)}`
+  );
+
+  const docHole = parseProject(JSON.stringify({
+    schema: "mechcraft.project",
+    schemaVersion: 2,
+    units: "mm",
+    document: { name: "отверстие", createdWith: "t" },
+    material: "PLA",
+    sketches: [],
+    features: [{
+      id: "hole-1",
+      kind: "hole",
+      label: "Отверстие",
+      parameters: { x: 10, y: 10, d: 8, depth: 5 },
+      dependsOn: [],
+      suppressed: false
+    }]
+  }));
+  const holeBack = docHole.doc.features.find(f => f.kind === "hole");
+  check(
+    "граф: узел hole переживает save/open",
+    !!holeBack && holeBack.parameters.d === 8 && holeBack.parameters.depth === 5,
+    JSON.stringify(holeBack?.parameters)
+  );
+}
+
 console.log(`Итого: ${passed} ok, ${failed} fail`);
 if (failed > 0) process.exit(1);

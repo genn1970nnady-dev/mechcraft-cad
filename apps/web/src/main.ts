@@ -1,7 +1,16 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import "./style.css";
-import { createLocalKernel, initOcct, occtReady, occtModule, type CadKernel, type MeshData } from "@mechcraft/cad-kernel";
+import {
+  createLocalKernel,
+  initOcct,
+  occtReady,
+  occtModule,
+  type CadKernel,
+  type CutSpec,
+  type MeshData,
+  type ProfileLoop
+} from "@mechcraft/cad-kernel";
 import { parseDxf, type DxfParseResult } from "./dxf-import";
 import {
   addFeature,
@@ -64,6 +73,7 @@ app.innerHTML = `
         </div>
         <div class="btnrow">
           <button id="addCut" disabled>+ Вырез</button>
+          <button id="addHole" disabled>+ Отверстие</button>
         </div>
         <div class="btnrow">
           <button id="opPrism" class="active">▭ Выдавливание</button>
@@ -119,6 +129,7 @@ app.innerHTML = `
         <div class="rowfield" id="filletField" hidden title="Скругление всех рёбер (OCCT)">Скругление, мм <input id="fillet" type="number" min="0" step="0.5" value="0"></div>
         <div class="rowfield" id="chamferField" hidden title="Фаска всех рёбер (OCCT); взаимоисключительно со скруглением">Фаска, мм <input id="chamfer" type="number" min="0" step="0.5" value="0"></div>
         <div class="rowfield" id="cutDepthField" hidden title="0/пусто — вырез насквозь; &gt;0 — карманный вырез до этой глубины">Глубина выреза, мм <input id="cutDepth" type="number" min="0" step="0.5" placeholder="сквозь"></div>
+        <div class="rowfield" id="holeField" hidden title="Отверстие: центр X/Y в мм, диаметр, глубина от верха (0/пусто — насквозь)">Отверстие X <input id="holeX" type="number" step="0.5" aria-label="X отверстия"> Y <input id="holeY" type="number" step="0.5" aria-label="Y отверстия"> Ø <input id="holeD" type="number" min="0.1" step="0.5" aria-label="Диаметр отверстия"> глуб. <input id="holeDepth" type="number" min="0" step="0.5" placeholder="сквозь" aria-label="Глубина отверстия"></div>
         <h2>Материал</h2>
         <div class="rowfield">Материал <select id="material" aria-label="Материал"></select></div>
         <h2>Ограничения</h2>
@@ -147,6 +158,11 @@ const filletField = el<HTMLDivElement>("#filletField");
 const filletInput = el<HTMLInputElement>("#fillet");
 const cutDepthField = el<HTMLDivElement>("#cutDepthField");
 const cutDepthInput = el<HTMLInputElement>("#cutDepth");
+const holeField = el<HTMLDivElement>("#holeField");
+const holeXInput = el<HTMLInputElement>("#holeX");
+const holeYInput = el<HTMLInputElement>("#holeY");
+const holeDInput = el<HTMLInputElement>("#holeD");
+const holeDepthInput = el<HTMLInputElement>("#holeDepth");
 const chamferField = el<HTMLDivElement>("#chamferField");
 const chamferInput = el<HTMLInputElement>("#chamfer");
 const opPrism = el<HTMLButtonElement>("#opPrism");
@@ -362,6 +378,69 @@ function cutDepthParam(): number {
   return Number.isFinite(raw) && raw > 0 ? raw : 0;
 }
 
+function holeNodeRef(): { id: string; parameters: Record<string, number | string | boolean> } | undefined {
+  return graph.nodes.find(n => n.kind === "hole");
+}
+
+/** Параметры узла отверстия с валидацией (выбрасывает понятную ошибку). */
+function holeParamsOf(node: { parameters: Record<string, number | string | boolean> }): {
+  x: number;
+  y: number;
+  d: number;
+  depth: number;
+} {
+  const x = Number(node.parameters.x ?? 0);
+  const y = Number(node.parameters.y ?? 0);
+  const d = Number(node.parameters.d ?? 0);
+  const depth = Number(node.parameters.depth ?? 0);
+  if (!Number.isFinite(x) || !Number.isFinite(y)) {
+    throw new Error("Отверстие: X и Y — числа");
+  }
+  if (!Number.isFinite(d) || d <= 0) {
+    throw new Error("Отверстие: диаметр должен быть больше 0");
+  }
+  if (!Number.isFinite(depth) || depth < 0) {
+    throw new Error("Глубина выреза/отверстия: неотрицательное число (0 — сквозь)");
+  }
+  return { x, y, d, depth };
+}
+
+/** Центр базового эскиза — позиция по умолчания для нового отверстия. */
+function defaultHoleParams(): { x: number; y: number; d: number; depth: number } {
+  const pts = sketchBase.points;
+  if (pts.length === 0) return { x: 0, y: 0, d: 8, depth: 0 };
+  const xs = pts.map(p => p.x);
+  const ys = pts.map(p => p.y);
+  const x = (Math.min(...xs) + Math.max(...xs)) / 2;
+  const y = (Math.min(...ys) + Math.max(...ys)) / 2;
+  const span = Math.min(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys));
+  const d = Math.max(2, Math.round(span * 0.2 * 10) / 10);
+  return { x, y, d, depth: 0 };
+}
+
+/**
+ * Актуальные вырезы/отверстия: контуры выреза со своей глубиной + активные
+ * узлы kind=hole окружностями своей глубины. loops — только контуры выреза
+ * (для вращения, где отверстия не применяются).
+ */
+function currentCuts(): { specs: CutSpec[]; loops: ProfileLoop[] } {
+  const specs: CutSpec[] = [];
+  const loops: ProfileLoop[] = [];
+  const cutNode = graph.nodes.find(n => n.kind === "cut");
+  if (cutNode && !cutNode.suppressed && sketchCut) {
+    const cd = cutDepthParam();
+    for (const l of extractProfileLoops(sketchCut).loops) {
+      specs.push({ loop: l, depth: cd });
+      loops.push(l);
+    }
+  }
+  for (const h of graph.nodes.filter(n => n.kind === "hole" && !n.suppressed)) {
+    const p = holeParamsOf(h);
+    specs.push({ loop: { kind: "circle", center: [p.x, p.y], r: p.d / 2 }, depth: p.depth });
+  }
+  return { specs, loops };
+}
+
 function syncDepthInput(): void {
   depthInput.value = String(extrudeDepth());
 }
@@ -429,6 +508,19 @@ function renderTree(): void {
       <button class="treeremove" data-remove="cut" title="Удалить вырез">✕</button>
     </div>`
     : "";
+  const holeRefs = graph.nodes.filter(n => n.kind === "hole");
+  const holeItem = holeRefs.length > 0
+    ? (() => {
+        const first = holeRefs.find(n => !n.suppressed) ?? holeRefs[0];
+        const hp = holeParamsOf(first);
+        const allMuted = holeRefs.every(n => n.suppressed);
+        return `<div class="treeitem${allMuted ? " muted" : ""}" data-node="hole">
+      <span>⚙️ ${holeRefs.length > 1 ? `Отверстия: ${holeRefs.length}` : "Отверстие"} <span class="muted">Ø${hp.d}${hp.depth > 0 ? ` ×${hp.depth}` : " сквозь"}</span></span>
+      <button class="treemute" data-suppress="hole" title="Подавить/включить отверстие">${allMuted ? "○" : "●"}</button>
+      <button class="treeremove" data-remove="hole" title="Удалить отверстие">✕</button>
+    </div>`;
+      })()
+    : "";
   const importNodeRef = graph.nodes.find(n => n.kind === "import");
   const importItem = importNodeRef
     ? `<div class="treeitem${importNodeRef.suppressed ? " muted" : ""}" data-node="import">
@@ -446,7 +538,7 @@ function renderTree(): void {
       <span>${opNow === "revolve" ? `🧱 Вращение ${rvNow.angleDeg}°` : "🧱 Выдавливание"}</span>
       <span class="muted">${opNow === "revolve" ? `ось ${rvNow.axis}` : hasSolid ? `${extrudeDepth()} мм` : "—"}</span>
       <button class="treemute" data-suppress="extrude" title="Подавить/включить выдавливание">${extrudeSuppressed ? "○" : "●"}</button>
-    </div>${cutItem}${importItem}`;
+    </div>${cutItem}${holeItem}${importItem}`;
   treeEl.querySelectorAll<HTMLElement>(".treeitem").forEach(item => {
     item.addEventListener("click", () => {
       const node = item.dataset.node;
@@ -478,6 +570,19 @@ function renderTree(): void {
         setStatus("Импорт удалён — тело строится из эскиза.", "ok");
         return;
       }
+      if (btn.dataset.remove === "hole") {
+        const hole = graph.nodes.find(n => n.kind === "hole");
+        if (!hole) return;
+        const resHole = removeFeature(graph, hole.id);
+        if (!resHole.removed) {
+          setStatus(resHole.reason ?? "Нельзя удалить операцию", "error");
+          return;
+        }
+        graph = resHole.graph;
+        rebuild();
+        setStatus("Отверстие удалено.", "ok");
+        return;
+      }
       if (btn.dataset.remove !== "cut") return;
       const cutNode = graph.nodes.find(n => n.kind === "cut");
       if (!cutNode) return;
@@ -507,6 +612,8 @@ function renderTree(): void {
       rebuild();
       if (kind === "cut" && willSuppress) {
         setStatus("Вырез подавлен — тело без вычитания.", "ok");
+      } else if (kind === "hole" && willSuppress) {
+        setStatus("Отверстие подавлено — тело без отверстия.", "ok");
       } else if (kind === "import" && willSuppress) {
         setStatus("Импорт подавлен — тело строится из эскиза.", "ok");
       } else if (kind === "import" && !willSuppress) {
@@ -649,6 +756,17 @@ function syncOpControls(): void {
     const cd = cutDepthParam();
     cutDepthInput.value = cd > 0 ? String(cd) : "";
   }
+  const holeRef = holeNodeRef();
+  holeField.hidden = !inModel || op !== "prism" || !holeRef;
+  if (holeRef) {
+    const hp = holeParamsOf(holeRef);
+    if (document.activeElement !== holeXInput) holeXInput.value = String(Math.round(hp.x * 1000) / 1000);
+    if (document.activeElement !== holeYInput) holeYInput.value = String(Math.round(hp.y * 1000) / 1000);
+    if (document.activeElement !== holeDInput) holeDInput.value = String(hp.d);
+    if (document.activeElement !== holeDepthInput) {
+      holeDepthInput.value = hp.depth > 0 ? String(hp.depth) : "";
+    }
+  }
 }
 
 function updateActionButtons(): void {
@@ -675,6 +793,8 @@ function updateActionButtons(): void {
   el<HTMLButtonElement>("#modeModel").classList.toggle("active", mode === "model");
   el<HTMLButtonElement>("#modeSketch").classList.toggle("active", mode === "sketch");
   el<HTMLButtonElement>("#addCut").disabled = mode !== "model" || sketchCut !== null;
+  el<HTMLButtonElement>("#addHole").disabled =
+    mode !== "model" || currentOp() !== "prism" || graph.nodes.some(n => n.kind === "hole");
   syncOpControls();
 }
 
@@ -1609,11 +1729,10 @@ function rebuildCore(): void {
   try {
     const depth = extrudeDepth();
     const cutNode = graph.nodes.find(n => n.kind === "cut");
-    const cutLoops =
-      cutNode && !cutNode.suppressed && sketchCut ? extractProfileLoops(sketchCut).loops : [];
+    const { specs: cutSpecs, loops: cutLoops } = currentCuts();
     const op = currentOp();
     const rv = revolveParam();
-    const cutsUsable = cutLoops.length > 0;
+    const cutsUsable = cutSpecs.length > 0;
     let result;
     if (op === "revolve") {
       result = kernel.revolveProfile(
@@ -1622,9 +1741,8 @@ function rebuildCore(): void {
         cutLoops
       );
     } else if (cutsUsable) {
-      result = kernel.extrudeProfileWithCuts(loops, cutLoops, depth, {
+      result = kernel.extrudeProfileWithCutSpecs(loops, cutSpecs, depth, {
         fillet: filletParam(),
-        cutDepth: cutDepthParam(),
         chamfer: chamferParam(),
       });
     } else {
@@ -1638,20 +1756,32 @@ function rebuildCore(): void {
     if (op === "revolve" && cutDepthParam() > 0) {
       warn.push("карманный вырез недоступен для вращения — вырез сквозь");
     }
+    const activeHoles = graph.nodes.filter(n => n.kind === "hole" && !n.suppressed);
+    if (op === "revolve" && activeHoles.length > 0) {
+      warn.push("отверстия не применяются при вращении — используйте вырез");
+    }
     const cutDepthNow = cutDepthParam();
-    const cutNote = cutsUsable
+    const cutNote = cutLoops.length > 0
       ? ` · вырезов: ${cutLoops.length}${cutDepthNow > 0 && op === "prism" ? `, карманный ${cutDepthNow} мм` : ""}`
-      : cutNode?.suppressed
+      : cutNode && cutNode.suppressed
         ? " · вырез отключён"
         : "";
+    const holeNote = (() => {
+      if (op !== "prism" || activeHoles.length === 0) return "";
+      const parts = activeHoles.map(h => {
+        const hp = holeParamsOf(h);
+        return `Ø${hp.d}${hp.depth > 0 ? `×${hp.depth}` : " сквозь"}`;
+      });
+      return ` · отверстий: ${activeHoles.length} (${parts.join(", ")})`;
+    })();
     const filletNow = filletParam();
     const filletNote = filletNow > 0 ? ` · скругление r${filletNow}` : "";
     const chamferNow = chamferParam();
     const chamferNote = chamferNow > 0 ? ` · фаска ${chamferNow} мм` : "";
     const opText =
       op === "revolve"
-        ? `вращение ${rv.angleDeg}°, ось ${rv.axis}${cutNote}${filletNote}${chamferNote}`
-        : `${depth} мм${cutNote}${filletNote}${chamferNote}`;
+        ? `вращение ${rv.angleDeg}°, ось ${rv.axis}${cutNote}${holeNote}${filletNote}${chamferNote}`
+        : `${depth} мм${cutNote}${holeNote}${filletNote}${chamferNote}`;
     setStatus(
       `Тело пересобрано: ${opText} · ${dofText}${warn.length ? ` · ⚠ ${warn.join("; ")}` : ""}`,
       "ok"
@@ -2013,6 +2143,26 @@ el<HTMLButtonElement>("#addCut").addEventListener("click", () => {
     "ok"
   );
 });
+el<HTMLButtonElement>("#addHole").addEventListener("click", () => {
+  if (graph.nodes.some(n => n.kind === "hole")) return;
+  const extrudeId = graph.nodes.find(n => n.kind === "extrude" || n.kind === "body")?.id ?? "extrude-1";
+  const p = defaultHoleParams();
+  graph = addFeature(graph, {
+    id: "hole-1",
+    kind: "hole",
+    label: "Отверстие",
+    parameters: { x: p.x, y: p.y, d: p.d, depth: 0 },
+    dependsOn: [extrudeId],
+    suppressed: false
+  });
+  renderAll();
+  rebuild();
+  setStatus(
+    `Отверстие добавлено (Ø${p.d} в центре эскиза, насквозь) — задайте X, Y, Ø и глубину справа (0 — насквозь).`,
+    "ok"
+  );
+});
+
 el<HTMLButtonElement>("#modeModel").addEventListener("click", () => setMode("model"));
 el<HTMLButtonElement>("#modeSketch").addEventListener("click", () => setMode("sketch"));
 
@@ -2100,6 +2250,34 @@ cutDepthInput.addEventListener("input", () => {
     cutDepth: Number.isFinite(value) && value > 0 ? value : 0,
   });
   rebuild();
+});
+
+function updateHoleParam(key: "x" | "y" | "d" | "depth", value: number): void {
+  const node = holeNodeRef();
+  if (!node) return;
+  graph = updateParameters(graph, node.id, { [key]: value });
+  rebuild();
+}
+holeXInput.addEventListener("input", () => {
+  const v = Number(holeXInput.value);
+  if (Number.isFinite(v)) updateHoleParam("x", v);
+});
+holeYInput.addEventListener("input", () => {
+  const v = Number(holeYInput.value);
+  if (Number.isFinite(v)) updateHoleParam("y", v);
+});
+holeDInput.addEventListener("input", () => {
+  const v = Number(holeDInput.value);
+  if (Number.isFinite(v) && v > 0) updateHoleParam("d", v);
+});
+holeDepthInput.addEventListener("input", () => {
+  const v = Number(holeDepthInput.value);
+  // Пустое поле — «сквозь» (0), как у глубины выреза.
+  if (holeDepthInput.value.trim() === "") {
+    updateHoleParam("depth", 0);
+    return;
+  }
+  if (Number.isFinite(v) && v >= 0) updateHoleParam("depth", v);
 });
 
 // --- Экспорт эскиза в DXF (R12, геометрия в мм) ---
@@ -2344,13 +2522,12 @@ el<HTMLButtonElement>("#exportStep").addEventListener("click", () => {
       setStatus("Нет контура для STEP-экспорта.", "error");
       return;
     }
-    const cutNode = graph.nodes.find(n => n.kind === "cut");
-    const cutLoops =
-      cutNode && !cutNode.suppressed && sketchCut ? extractProfileLoops(sketchCut).loops : [];
+    const { specs: cutSpecs, loops: cutLoops } = currentCuts();
     const step = kernel.exportStep(loops, cutLoops, extrudeDepth(), {
       fillet: filletParam(),
       chamfer: chamferParam(),
       ...(currentOp() === "revolve" ? { revolve: revolveParam() } : {}),
+      ...(currentOp() !== "revolve" && cutSpecs.length > 0 ? { cuts: cutSpecs } : {}),
     });
     download(new Blob([step], { type: "application/step" }), "mechcraft-part.step");
     const kb = Math.max(1, Math.round(step.length / 1024));
@@ -2377,13 +2554,12 @@ el<HTMLButtonElement>("#exportIges").addEventListener("click", () => {
       setStatus("Нет контура для IGES-экспорта.", "error");
       return;
     }
-    const cutNode = graph.nodes.find(n => n.kind === "cut");
-    const cutLoops =
-      cutNode && !cutNode.suppressed && sketchCut ? extractProfileLoops(sketchCut).loops : [];
+    const { specs: cutSpecs, loops: cutLoops } = currentCuts();
     const iges = kernel.exportIges(loops, cutLoops, extrudeDepth(), {
       fillet: filletParam(),
       chamfer: chamferParam(),
       ...(currentOp() === "revolve" ? { revolve: revolveParam() } : {}),
+      ...(currentOp() !== "revolve" && cutSpecs.length > 0 ? { cuts: cutSpecs } : {}),
     });
     download(new Blob([iges], { type: "application/iges" }), "mechcraft-part.iges");
     const kb = Math.max(1, Math.round(iges.length / 1024));

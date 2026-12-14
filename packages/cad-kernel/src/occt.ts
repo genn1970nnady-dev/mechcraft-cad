@@ -81,7 +81,7 @@ function signedArea(ring: Ring): number {
  * Спецификация базового тела: призма (выдавливание) или тело вращения.
  */
 type BodySpec =
-  | { kind: "prism"; rings: Ring[]; depth: number; cutDepth?: number }
+  | { kind: "prism"; rings: Ring[]; depth: number; cutDepth?: number; cutDepths?: number[] }
   | { kind: "revolve"; rings: Ring[]; axis: "x" | "y"; angleDeg: number };
 
 /**
@@ -255,15 +255,10 @@ function occtBuildWith<R>(
     //2. Вырезы: инструменты насквозь вдоль Z (для вращения Z-диапазон
     //    покрывает весь корпус: ±(макс. радиус профиля +1))
     if (cutRings && cutRings.length > 0) {
-      let toolZ = -1;
-      let toolH = 0;
-      if (spec.kind === "prism") {
-        // Карманный вырез (cutDepth>0): инструмент от (depth−cutDepth) вверх
-        // с заходом над верхом; cutDepth=0 или ≥ depth — сквозь (как раньше).
-        const cd = spec.cutDepth ?? 0;
-        toolZ = cd > 0 ? spec.depth - cd : -1;
-        toolH = cd > 0 ? cd + 1 : spec.depth + 2;
-      } else {
+      // Для вращения инструмент покрывает весь корпус: ±(макс. радиус + 1).
+      let revolveZ = -1;
+      let revolveH = 0;
+      if (spec.kind !== "prism") {
         let maxR = 0;
         for (const ring of spec.rings) {
           for (const [x, y] of ring) {
@@ -271,10 +266,25 @@ function occtBuildWith<R>(
             if (r > maxR) maxR = r;
           }
         }
-        toolZ = -(maxR + 1);
-        toolH = 2 * (maxR + 1);
+        revolveZ = -(maxR + 1);
+        revolveH = 2 * (maxR + 1);
       }
-      for (const toolRings of cutRings) {
+      for (let ti = 0; ti < cutRings.length; ti++) {
+        const toolRings = cutRings[ti];
+        let toolZ: number;
+        let toolH: number;
+        if (spec.kind === "prism") {
+          // Глубина инструмента: cutDepths[ti] (отверстия со своей глубиной)
+          // или общий cutDepth. 0/≥ depth — сквозь; >0 и < depth — карман
+          // от (depth−cd) вверх с заходом над верхом.
+          const cd = spec.cutDepths ? spec.cutDepths[ti] ?? 0 : spec.cutDepth ?? 0;
+          const blind = cd > 0 && cd < spec.depth;
+          toolZ = blind ? spec.depth - cd : -1;
+          toolH = blind ? cd + 1 : spec.depth + 2;
+        } else {
+          toolZ = revolveZ;
+          toolH = revolveH;
+        }
         const tool = makePrism(makeFace(toolRings[0], toolRings.slice(1), toolZ), toolH);
         shape = cutShapes(shape, tool);
         if (!hasFaces(shape)) {
@@ -368,9 +378,16 @@ export function occtBuildSolid(
   cutRings: Ring[][] | null,
   fillet: number,
   cutDepth = 0,
-  chamfer = 0
+  chamfer = 0,
+  cutDepths?: number[]
 ): MeshData {
-  return occtBuildWith({ kind: "prism", rings, depth, cutDepth }, cutRings, fillet, chamfer, occtTessellate);
+  return occtBuildWith(
+    { kind: "prism", rings, depth, cutDepth, cutDepths },
+    cutRings,
+    fillet,
+    chamfer,
+    occtTessellate
+  );
 }
 
 /** Тело вращения → MeshData (тесселяция). */
@@ -512,9 +529,16 @@ export function occtBuildStep(
   cutRings: Ring[][] | null,
   fillet: number,
   cutDepth = 0,
-  chamfer = 0
+  chamfer = 0,
+  cutDepths?: number[]
 ): string {
-  return occtBuildWith({ kind: "prism", rings, depth, cutDepth }, cutRings, fillet, chamfer, occtWriteStep);
+  return occtBuildWith(
+    { kind: "prism", rings, depth, cutDepth, cutDepths },
+    cutRings,
+    fillet,
+    chamfer,
+    occtWriteStep
+  );
 }
 
 /** Призма → текст IGES (S/G/D/P/T-секции) через IGESControl_Writer. */
@@ -524,9 +548,16 @@ export function occtBuildIges(
   cutRings: Ring[][] | null,
   fillet: number,
   cutDepth = 0,
-  chamfer = 0
+  chamfer = 0,
+  cutDepths?: number[]
 ): string {
-  return occtBuildWith({ kind: "prism", rings, depth, cutDepth }, cutRings, fillet, chamfer, occtWriteIges);
+  return occtBuildWith(
+    { kind: "prism", rings, depth, cutDepth, cutDepths },
+    cutRings,
+    fillet,
+    chamfer,
+    occtWriteIges
+  );
 }
 
 /** Тело вращения → текст IGES через IGESControl_Writer. */
