@@ -48,12 +48,15 @@ function arcToSegments(
   r: number,
   startRad: number,
   sweepRad: number,
-  out: DxfLine[]
+  out: DxfLine[],
+  budget: { left: number }
 ): void {
   const absR = Math.abs(r);
   const tolStep = absR > 0 ? 2 * Math.acos(Math.max(-1, Math.min(1, 1 - 0.1 / absR))) : 0.1;
   const step = Math.max(Math.min(tolStep, Math.PI / 36), 1e-3);
   const n = Math.max(1, Math.ceil(Math.abs(sweepRad) / step));
+  if (n > budget.left) throw new Error(`DXF слишком сложный: более ${MAX_SEGMENTS} сегментов`);
+  budget.left -= n;
   let px = cx + r * Math.cos(startRad);
   let py = cy + r * Math.sin(startRad);
   for (let i = 1; i <= n; i++) {
@@ -73,9 +76,12 @@ function bulgeSegment(
   x2: number,
   y2: number,
   bulge: number,
-  out: DxfLine[]
+  out: DxfLine[],
+  budget: { left: number }
 ): void {
   if (Math.abs(bulge) < 1e-12) {
+    if (budget.left < 1) throw new Error(`DXF слишком сложный: более ${MAX_SEGMENTS} сегментов`);
+    budget.left--;
     out.push({ x1, y1, x2, y2 });
     return;
   }
@@ -93,12 +99,13 @@ function bulgeSegment(
   const cy = my + ny * h;
   const r = Math.hypot(x1 - cx, y1 - cy);
   const start = Math.atan2(y1 - cy, x1 - cx);
-  arcToSegments(cx, cy, r, start, theta, out);
+  arcToSegments(cx, cy, r, start, theta, out, budget);
 }
 
 interface RawEntity {
   type: string;
   codes: Map<number, string[]>;
+  pairs: Array<[number, string]>;
 }
 
 function flushEntity(
@@ -112,13 +119,13 @@ function flushEntity(
     const v = ent.codes.get(code)?.[0];
     return v === undefined ? NaN : Number(v);
   };
-  const all = (code: number): string[] => ent.codes.get(code) ?? [];
 
   if (ent.type === "LINE") {
     const line: DxfLine = { x1: first(10), y1: first(20), x2: first(11), y2: first(21) };
     if ([line.x1, line.y1, line.x2, line.y2].every(Number.isFinite)) {
       result.lines.push(line);
       segmentBudget.left--;
+      if (segmentBudget.left < 0) throw new Error(`DXF слишком сложный: более ${MAX_SEGMENTS} сегментов`);
     } else {
       result.skipped.push("LINE(координаты)");
     }
@@ -137,8 +144,8 @@ function flushEntity(
     const a1 = first(51);
     if ([cx, cy, r, a0, a1].every(Number.isFinite) && r > 0) {
       const start = (a0 * Math.PI) / 180;
-      let sweep = ((a1 - a0) * Math.PI) / 180;
-      if (sweep <= 1e-12) sweep += Math.PI * 2;
+      let sweep = (((a1 - a0) % 360 + 360) % 360) * Math.PI / 180;
+      if (sweep <= 1e-12) sweep = Math.PI * 2;
       // Нативная дуга эскиза (не сегменты) — концы стыкуются с линиями
       // по координатам при сборке контура.
       result.arcs.push({ cx, cy, r, start, sweep });
@@ -146,30 +153,25 @@ function flushEntity(
       result.skipped.push("ARC(данные)");
     }
   } else if (ent.type === "LWPOLYLINE") {
-    const xs = all(10).map(Number);
-    const ys = all(20).map(Number);
-    const bulgesRaw = all(42).map(Number);
+    const vertices: Array<{ x: number; y: number; bulge: number }> = [];
+    for (const [code, value] of ent.pairs) {
+      if (code === 10) vertices.push({ x: Number(value), y: NaN, bulge: 0 });
+      else if (code === 20 && vertices.length) vertices[vertices.length - 1].y = Number(value);
+      else if (code === 42 && vertices.length) vertices[vertices.length - 1].bulge = Number(value);
+    }
     const flags = first(70);
     const closed = Number.isFinite(flags) && (Math.round(flags) & 1) === 1;
-    const n = Math.min(xs.length, ys.length);
-    if (n >= 2 && xs.every(Number.isFinite) && ys.every(Number.isFinite)) {
-      const bulgeAt = (i: number): number => {
-        const b = bulgesRaw[i];
-        return Number.isFinite(b) ? b : 0;
-      };
-      for (let i = 0; i < n - 1; i++) {
-        bulgeSegment(xs[i], ys[i], xs[i + 1], ys[i + 1], bulgeAt(i), result.lines);
-        segmentBudget.left--;
-      }
-      if (closed) {
-        bulgeSegment(xs[n - 1], ys[n - 1], xs[0], ys[0], bulgeAt(n - 1), result.lines);
-        segmentBudget.left--;
+    if (vertices.length >= 2 && vertices.every(v => [v.x, v.y, v.bulge].every(Number.isFinite))) {
+      const count = closed ? vertices.length : vertices.length - 1;
+      for (let i = 0; i < count; i++) {
+        const a = vertices[i], b = vertices[(i + 1) % vertices.length];
+        bulgeSegment(a.x, a.y, b.x, b.y, a.bulge, result.lines, segmentBudget);
       }
     } else {
       result.skipped.push("LWPOLYLINE(вершины)");
     }
-  } else if (ent.type !== "SEQEND" && ent.type !== "VERTEX" && ent.type !== "POLYLINE") {
-    // SEQEND/VERTEX/POLYLINE — служебные; прочие типы помечаем как пропущенные.
+  } else if (ent.type !== "SEQEND" && ent.type !== "VERTEX") {
+    // Вершины старой POLYLINE не обрабатываются; сам тип явно показываем в предупреждении.
     if (!result.skipped.includes(ent.type)) result.skipped.push(ent.type);
   }
 }
@@ -189,7 +191,7 @@ export function parseDxf(text: string): DxfParseResult {
     if (!inEntities) return;
     flushEntity(current, result, budget);
     current = null;
-    if (budget.left <= 0) {
+    if (budget.left < 0) {
       throw new Error(`DXF слишком сложный: более ${MAX_SEGMENTS} сегментов`);
     }
   };
@@ -216,7 +218,7 @@ export function parseDxf(text: string): DxfParseResult {
         if (result.entities >= MAX_ENTITIES) {
           throw new Error(`DXF слишком большой: более ${MAX_ENTITIES} сущностей`);
         }
-        current = { type: value, codes: new Map() };
+        current = { type: value, codes: new Map(), pairs: [] };
       }
       continue;
     }
@@ -227,6 +229,7 @@ export function parseDxf(text: string): DxfParseResult {
     }
     awaitingSectionName = false;
     if (inEntities && current) {
+      current.pairs.push([code, value]);
       const list = current.codes.get(code);
       if (list) list.push(value);
       else current.codes.set(code, [value]);
