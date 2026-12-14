@@ -28,6 +28,18 @@ for (let i = 0; i < 45; i++) {
   if (state?.readout?.includes('27445')) break;
   await pause(2000);
 }
-ws.close();
 if (!state?.readout?.includes('27445')) throw new Error('Демо-модель не загрузилась: ' + JSON.stringify(state));
-console.log('Android emulator: локальная страница и объём демо-модели — ok');
+const trigger = await evaluate("(() => {const f=document.querySelector('#fillet');if(!f || f.closest('[hidden]')) return false;f.value='2';f.dispatchEvent(new Event('input',{bubbles:true}));f.dispatchEvent(new Event('change',{bubbles:true}));return true})()");
+if (!trigger.result.result.value) throw new Error('OCCT не инициализировался: поле скругления недоступно');
+let fillet;
+for (let i = 0; i < 45; i++) {
+  const result = await evaluate("JSON.stringify({status:document.querySelector('#status')?.textContent,readout:document.querySelector('#readout')?.textContent})");
+  try { fillet = JSON.parse(result.result.result.value); } catch { fillet = null; }
+  if (fillet?.status?.includes('скругление r2')) break;
+  await pause(2000);
+}
+ws.close();
+if (!fillet?.status?.includes('скругление r2')) throw new Error('OCCT скругление не выполнилось: ' + JSON.stringify(fillet));
+const volume = Number(fillet.readout.match(/Объём:\s*([\d.]+)/)?.[1]);
+if (!(volume > 0 && volume < 27445)) throw new Error('Неверный объём после скругления: ' + volume);
+console.log('Android emulator: локальная страница, демо-модель и скругление OCCT — ok');
