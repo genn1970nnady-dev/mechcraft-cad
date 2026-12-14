@@ -1020,6 +1020,84 @@ with sync_playwright() as p:
     )
     page.fill("#fcurveX", "30*cos(t)")
 
+    # ── B-сплайн по контрольным точкам ──────────────────────────────
+    # 8 контрольных точек (углы + середины сторон) — кривая выпуклая,
+    # объём = площадь×глубина точно; площадь считается shoelace по
+    # фактическим контрольным точкам из DXF-экспорта (клики зависят от
+    # камеры, эталон — нет). Жёсткий эталон ядра: geometry-check 26395.83.
+    page.click("#new")
+    page.wait_for_timeout(500)
+    page.click("#modeSketch")
+    page.wait_for_timeout(400)
+    page.click('button[data-tool="bspline"]')
+    page.mouse.click(cx - 120, cy - 90)
+    page.mouse.click(cx, cy - 90)
+    page.mouse.click(cx + 120, cy - 90)
+    page.keyboard.press("Enter")
+    page.wait_for_timeout(400)
+    st_bs_err = page.text_content("#status") or ""
+    check(
+        "B-сплайн: 3 контрольные → отказ с минимумом",
+        "минимум 4" in st_bs_err,
+        st_bs_err[:160],
+    )
+    page.mouse.click(cx + 120, cy)
+    page.mouse.click(cx + 120, cy + 90)
+    page.mouse.click(cx, cy + 90)
+    page.mouse.click(cx - 120, cy + 90)
+    page.mouse.click(cx - 120, cy)
+    page.check("#splineClosed")
+    # Снять фокус с чекбокса, чтобы Enter дошёл до канваса, а не input.
+    page.evaluate("() => document.activeElement && document.activeElement.blur()")
+    page.keyboard.press("Enter")
+    page.wait_for_timeout(1200)
+    st_bs = page.text_content("#status") or ""
+    check(
+        "B-сплайн: замкнутый контур собран",
+        "Тело пересобрано" in st_bs and "Незамкнутый" not in st_bs,
+        st_bs[:160],
+    )
+    v_bs = volume_of(page.text_content("#readout") or "")
+    # Контрольные точки из DXF (11 wrapped точек: 8 углов/середин + первые 3).
+    with page.expect_download() as dl_bs:
+        page.click("#exportDxf")
+    dxf_bs = open(dl_bs.value.path(), encoding="utf-8", errors="replace", newline="").read()
+    ctl_bs = []
+    cur_x = None
+    lines_d = dxf_bs.split("\r\n")
+    i_s = lines_d.index("SPLINE")
+    j = i_s + 1
+    while j + 1 < len(lines_d) and lines_d[j] not in ("LINE", "CIRCLE", "ARC", "ENDSEC"):
+        if lines_d[j] == "10":
+            cur_x = float(lines_d[j + 1])
+        elif lines_d[j] == "20" and cur_x is not None:
+            ctl_bs.append((cur_x, float(lines_d[j + 1])))
+            cur_x = None
+        j += 2
+    # Замкнутый DXF-экспорт дописывает первые 3 контрольные в конец (wrap) —
+    # убрать их, иначе shoelace добавит «лепесток» A,B,C.
+    ctl_bs = ctl_bs[:-3] if len(ctl_bs) > 3 else ctl_bs
+    area_bs = abs(
+        0.5 * sum(
+            ctl_bs[k][0] * ctl_bs[(k + 1) % len(ctl_bs)][1] - ctl_bs[(k + 1) % len(ctl_bs)][0] * ctl_bs[k][1]
+            for k in range(len(ctl_bs))
+        )
+    )
+    # Площадь кривой = 0.9165208 × площадь контрольного полигона (замерено
+    # нодой на 60×40: 2199.65/2400; аффинно-инвариантно для пропорции
+    # «углы + середины сторон»; подтверждено readout: 31903.6/34809.5 = 0.9165).
+    v_exp_bs = 0.9165208 * area_bs * 12
+    check(
+        "B-сплайн: объём = площадь контроль-полигона ×12",
+        v_bs is not None and abs(v_bs - v_exp_bs) < max(2.0, 0.01 * v_exp_bs),
+        f"readout={v_bs} expected={v_exp_bs:.1f}",
+    )
+    check(
+        "B-сплайн: DXF содержит SPLINE с узлами",
+        dxf_bs.count("\r\nSPLINE\r\n") == 1 and "\r\n40\r\n" in dxf_bs,
+        f"SPLINE={dxf_bs.count(chr(13) + chr(10) + 'SPLINE' + chr(13) + chr(10))}",
+    )
+
     # ── Сквозь-отверстие при вращении ───────────────────────────────
     # Профиль (20,0)–(60,30) вокруг оси X: 113097.3 (как в geometry-check);
     # сквозь-отверстие Ø6 в центре вычитает полный тор: −2π·15·polyA ≈ −2660.6.

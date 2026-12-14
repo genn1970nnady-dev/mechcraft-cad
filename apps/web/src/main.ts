@@ -39,6 +39,8 @@ import {
   setConstraintValue,
   setPointFixed,
   solveSketch,
+  clampedKnots,
+  splineControlPolyline,
   splinePolyline,
   type Sketch,
   type SketchConstraint,
@@ -94,6 +96,8 @@ app.innerHTML = `
           <button data-tool="circle">Окружность</button>
           <button data-tool="arc">Дуга</button>
           <button data-tool="spline" title="Сплайн через точки: клики добавляют точки, Enter/двойной клик — завершить">Сплайн</button>
+          <button data-tool="bspline" title="B-сплайн по контрольным точкам: кривая скользит по полигону (de Boor), проходит через первую и последнюю точки; Enter/двойной клик — завершить">B-сплайн</button>
+          <label title="При завершении (Enter / двойной клик / правая кнопка) кривая замыкается в первую точку и образует контур"><input id="splineClosed" type="checkbox"> замкнуть</label>
           <button id="exportDxf" title="Экспорт активного эскиза в DXF (R12, мм)">DXF</button>
           <button id="importDxf" title="Импорт DXF в активный эскиз с переводом единиц в мм">Импорт DXF</button>
           <input id="dxfInput" type="file" accept=".dxf,application/dxf,image/vnd.dxf">
@@ -318,7 +322,7 @@ let sketch: Sketch = sketchBase;
 let editingCut = false;
 let graph: FeatureGraph = createFeatureGraph();
 let mode: "model" | "sketch" = "model";
-let tool: "select" | "line" | "rect" | "circle" | "arc" | "spline" = "select";
+let tool: "select" | "line" | "rect" | "circle" | "arc" | "spline" | "bspline" = "select";
 const selection = new Set<string>();
 let lastSolve: SolveResult | null = null;
 let solidMesh: THREE.Mesh | null = null;
@@ -355,6 +359,8 @@ let arcStartId: string | null = null;
 let arcEndId: string | null = null;
 /** Точки незавершённого сплайна (инструмент «Сплайн»). */
 let splinePts: string[] = [];
+/** true, пока активен инструмент «B-сплайн» — точки кликов считаются контрольными. */
+let splineCtl = false;
 /** Лимит опорных точек сплайна — буфер превью 1024 вершин не переполнить. */
 const SPLINE_MAX_POINTS = 30;
 let dragState: { id: string; moved: boolean; startX: number; startY: number } | null = null;
@@ -1015,6 +1021,16 @@ function updateOverlay(): void {
       }
       coords.push([p.x, p.y]);
     }
+    if (spline.mode === "control") {
+      if (coords.length < 4) continue;
+      const polyCtl = splineControlPolyline(coords, spline.closed === true);
+      if (!polyCtl) continue;
+      const colorCtl = colorOf(spline.id, [0.9, 0.6, 0.95]);
+      for (let i = 0; i + 1 < polyCtl.length; i++) {
+        segs.push({ a: polyCtl[i], b: polyCtl[i + 1], color: colorCtl });
+      }
+      continue;
+    }
     if (coords.length < 3) continue;
     const poly = splinePolyline(coords, spline.closed === true);
     if (!poly) continue;
@@ -1147,6 +1163,17 @@ function pickEntity(sx: number, sy: number): string | null {
       }
       coords.push([p.x, p.y]);
     }
+    if (spline.mode === "control") {
+      if (coords.length < 4) continue;
+      const polyCtl = splineControlPolyline(coords, spline.closed === true);
+      if (!polyCtl) continue;
+      for (let i = 0; i + 1 < polyCtl.length; i++) {
+        const a1 = projectToScreen(polyCtl[i][0], polyCtl[i][1]);
+        const b1 = projectToScreen(polyCtl[i + 1][0], polyCtl[i + 1][1]);
+        if (distToSegment(sx, sy, a1.x, a1.y, b1.x, b1.y) < PICK_EDGE_PX) return spline.id;
+      }
+      continue;
+    }
     if (coords.length < 3) continue;
     const poly = splinePolyline(coords, spline.closed === true);
     if (!poly) continue;
@@ -1239,9 +1266,10 @@ function syncVisibility(): void {
   document.body.dataset.cutref = ghost ? "on" : "off";
 }
 
-function setTool(next: "select" | "line" | "rect" | "circle" | "arc" | "spline"): void {
+function setTool(next: "select" | "line" | "rect" | "circle" | "arc" | "spline" | "bspline"): void {
   cancelPending();
   tool = next;
+  splineCtl = next === "bspline";
   updateActionButtons();
 }
 
@@ -1451,7 +1479,7 @@ function handleToolClick(sx: number, sy: number, world: THREE.Vector3, shiftKey:
     rebuild();
   }
 
-  if (tool === "spline") {
+  if (tool === "spline" || tool === "bspline") {
     if (splinePts.length >= SPLINE_MAX_POINTS) {
       setStatus(`Сплайн: максимум ${SPLINE_MAX_POINTS} точек — завершите построение.`, "error");
       return;
@@ -1459,10 +1487,11 @@ function handleToolClick(sx: number, sy: number, world: THREE.Vector3, shiftKey:
     const id = ensurePoint(sx, sy, world);
     if (splinePts.length > 0 && id === splinePts[splinePts.length - 1]) return;
     splinePts.push(id);
+    const kind = splineCtl ? "B-сплайн" : "Сплайн";
     setStatus(
       splinePts.length === 1
-        ? "Сплайн: укажите следующую точку (минимум 3, завершение — Enter / двойной клик / правая кнопка)."
-        : `Сплайн: точек ${splinePts.length}. Завершите — Enter / двойной клик / правая кнопка.`
+        ? `${kind}: укажите ${splineCtl ? "контрольные точки (минимум 4" : "следующую точку (минимум 3"}, завершение — Enter / двойной клик / правая кнопка).`
+        : `${kind}: точек ${splinePts.length}. Завершите — Enter / двойной клик / правая кнопка.`
     );
   }
 }
@@ -1476,8 +1505,12 @@ function finishChain(): void {
 
 /** Завершает сплайн: минимум 3 различных точки, иначе предупреждение. */
 function commitSpline(): void {
-  if (splinePts.length < 3) {
-    setStatus("Сплайн: нужно минимум 3 точки (Enter / двойной клик — завершить).");
+  const minPts = splineCtl ? 4 : 3;
+  if (splinePts.length < minPts) {
+    setStatus(
+      `${splineCtl ? "B-сплайн" : "Сплайн"}: нужно минимум ${minPts} точек (Enter / двойной клик — завершить).`,
+      "error"
+    );
     return;
   }
   const coords: Array<[number, number]> = [];
@@ -1490,15 +1523,32 @@ function commitSpline(): void {
     }
     coords.push([p.x, p.y]);
   }
-  if (!splinePolyline(coords)) {
-    setStatus("Сплайн вырожден — нужно минимум 3 различных точки.", "error");
+  const poly = splineCtl ? splineControlPolyline(coords) : splinePolyline(coords);
+  if (!poly) {
+    setStatus(
+      splineCtl
+        ? "B-сплайн вырожден — нужно минимум 4 различных контрольных точки."
+        : "Сплайн вырожден — нужно минимум 3 различных точки.",
+      "error"
+    );
     return;
   }
   if (!sketch.splines) sketch.splines = [];
-  sketch.splines.push({ id: nextId("sp"), points: [...splinePts] });
+  const closed = el<HTMLInputElement>("#splineClosed").checked;
+  sketch.splines.push({
+    id: nextId("sp"),
+    points: [...splinePts],
+    closed: closed || undefined,
+    mode: splineCtl ? "control" : undefined
+  });
   splinePts = [];
   previewSpline.visible = false;
-  setStatus("Сплайн построен. Точки можно перетаскивать и ограничивать.", "ok");
+  setStatus(
+    splineCtl
+      ? `B-сплайн построен${closed ? " и замкнут — контур готов к выдавливанию" : ""}: кривая скользит по полигону, концы закреплены. Контрольные точки можно перетаскивать.`
+      : `Сплайн построен${closed ? " и замкнут — контур готов к выдавливанию" : ""}. Точки можно перетаскивать и ограничивать.`,
+    "ok"
+  );
   rebuild();
 }
 
@@ -2234,14 +2284,21 @@ function updatePreview(): void {
       }
     }
   }
-  if (tool === "spline" && splinePts.length > 0) {
+  if ((tool === "spline" || tool === "bspline") && splinePts.length > 0) {
     const coords: Array<[number, number]> = [];
     for (const id of splinePts) {
       const p = findPoint(sketch, id);
       if (p) coords.push([p.x, p.y]);
     }
     coords.push([w.x, w.y]);
-    const poly = coords.length >= 3 ? splinePolyline(coords) : null;
+    const poly =
+      splineCtl
+        ? coords.length >= 4
+          ? splineControlPolyline(coords)
+          : null
+        : coords.length >= 3
+          ? splinePolyline(coords)
+          : null;
     const line = poly ?? coords;
     setPositions(previewSpline, line.map(([x, y]) => [x, y, 0] as [number, number, number]));
     previewSpline.visible = true;
@@ -2326,12 +2383,12 @@ window.addEventListener("pointerup", e => {
 renderer.domElement.addEventListener("contextmenu", e => {
   e.preventDefault();
   if (chainStartId) finishChain();
-  else if (tool === "spline" && splinePts.length >= 3) commitSpline();
+  else if ((tool === "spline" || tool === "bspline") && splinePts.length >= (splineCtl ? 4 : 3)) commitSpline();
   else cancelPending();
 });
 
 renderer.domElement.addEventListener("dblclick", e => {
-  if (mode === "sketch" && tool === "spline") {
+  if (mode === "sketch" && (tool === "spline" || tool === "bspline")) {
     e.preventDefault();
     commitSpline();
   }
@@ -2363,7 +2420,7 @@ window.addEventListener("keydown", e => {
 
   if (e.key === "Escape") {
     if (chainStartId) finishChain();
-    else if (tool === "spline" && splinePts.length >= 3) commitSpline();
+    else if ((tool === "spline" || tool === "bspline") && splinePts.length >= (splineCtl ? 4 : 3)) commitSpline();
     else cancelPending();
     if (tool !== "select") setTool("select");
   } else if (e.key === "Delete" || e.key === "Backspace") {
@@ -2371,7 +2428,7 @@ window.addEventListener("keydown", e => {
       e.preventDefault();
       deleteSelection();
     }
-  } else if (e.key === "Enter" && mode === "sketch" && tool === "spline") {
+  } else if (e.key === "Enter" && mode === "sketch" && (tool === "spline" || tool === "bspline")) {
     e.preventDefault();
     commitSpline();
   } else if (e.code === "Digit2") {
@@ -2461,7 +2518,7 @@ el<HTMLButtonElement>("#modeSketch").addEventListener("click", () => setMode("sk
 document.querySelectorAll<HTMLButtonElement>("button[data-tool]").forEach(btn => {
   btn.addEventListener("click", () => {
     const tool = btn.dataset.tool;
-    if (tool === "select" || tool === "line" || tool === "rect" || tool === "circle" || tool === "arc" || tool === "spline")
+    if (tool === "select" || tool === "line" || tool === "rect" || tool === "circle" || tool === "arc" || tool === "spline" || tool === "bspline")
       setTool(tool);
   });
 });
@@ -2716,6 +2773,23 @@ function exportDxf(): void {
       coords.push({ x: p.x, y: p.y });
     }
     if (coords.length < 3) continue;
+    if (spline.mode === "control") {
+      // B-сплайн: контрольные точки (10/20/30) + clamped узловой вектор (40).
+      // Наш импорт и современные CAD читают это как точную кривую de Boor.
+      if (coords.length < 4) continue;
+      const wrapped = spline.closed ? [...coords, coords[0], coords[1], coords[2]] : coords;
+      const knots = spline.closed
+        ? Array.from({ length: wrapped.length + 4 }, (_, i) => i)
+        : clampedKnots(wrapped.length, 3);
+      out.push(
+        "0", "SPLINE", "8", "SKETCH",
+        "70", String(spline.closed ? 9 : 8),
+        "71", "3"
+      );
+      for (const kv of knots) out.push("40", num(kv));
+      for (const c of wrapped) out.push("10", num(c.x), "20", num(c.y), "30", "0.0");
+      continue;
+    }
     // SPLINE с fit-точками (11/21): современные CAD и наш импорт читают их
     // как сглаженную кривую через опорные точки. Флаги: планарная (+замкнутая).
     const flags = spline.closed ? 9 : 8;

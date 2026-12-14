@@ -45,7 +45,10 @@ export interface SketchArc {
 }
 
 /**
- * Сплайн через опорные точки (Catmull–Rom, C1, проходит через каждую точку).
+ * Сплайн через опорные точки (Catmull–Rom, C1, проходит через каждую точку)
+ * или B-сплайн по контрольным точкам (mode: "control" — clamped кубический
+ * de Boor; кривая проходит только через первую/последнюю контрольную, форма
+ * управляется полигоном; замкнутый обходит полигон и возвращается в первую).
  * Все точки — обычные точки решателя (с ними работают coincident/distance);
  * замкнутый сплайн сам образует контур (первая точка замыкает последнюю).
  */
@@ -53,6 +56,8 @@ export interface SketchSpline {
   id: EntityId;
   points: PointId[];
   closed?: boolean;
+  /** По умолчанию "fit" (Catmull–Rom); "control" — B-сплайн по контрольным точкам. */
+  mode?: "fit" | "control";
 }
 
 export type ConstraintType =
@@ -249,6 +254,143 @@ export function splinePolyline(
   }
   // Точный последний узел: конец кривой (или замыкание к первой точке).
   out.push(closed ? [distinct[0][0], distinct[0][1]] : [distinct[n - 1][0], distinct[n - 1][1]]);
+  return out;
+}
+
+/** Точка на B-сплайне: de Boor в span k (knots[k] ≤ t < knots[k+1], k ≥ degree). */
+export function deBoorXY(
+  ctrl: Array<[number, number]>,
+  knots: number[],
+  degree: number,
+  k: number,
+  t: number
+): [number, number] {
+  const d = ctrl.slice(k - degree, k + 1);
+  for (let r = 1; r <= degree; r++) {
+    for (let j = degree; j >= r; j--) {
+      const i = k - degree + j;
+      const den = knots[i + degree - r + 1] - knots[i];
+      const alpha = den > 1e-12 ? (t - knots[i]) / den : 1;
+      d[j] = [(1 - alpha) * d[j - 1][0] + alpha * d[j][0], (1 - alpha) * d[j - 1][1] + alpha * d[j][1]];
+    }
+  }
+  return d[degree];
+}
+
+/** Clamped равномерный узловой вектор (нормирован на [0,1]) для m точек. */
+export function clampedKnots(m: number, degree: number): number[] {
+  const knots: number[] = [];
+  for (let i = 0; i < degree + 1; i++) knots.push(0);
+  const inner = m - degree - 1;
+  for (let i = 1; i <= inner; i++) knots.push(i / (inner + 1));
+  for (let i = 0; i < degree + 1; i++) knots.push(1);
+  return knots;
+}
+
+/**
+ * Полилиния B-сплайна по контрольным точкам (degree ≤ 3, шаг 24 узла на
+ * спан — как у Catmull–Rom). Открытая кривая — clamped: проходит через
+ * первую и последнюю контрольные точки. Замкнутая — периодическая
+ * (равномерные unclamped узлы, контролы + первые degree в конце): гладкий
+ * обход полигона, старт/конец в первой точке. Соседние совпадающие точки
+ * схлопываются.
+ */
+export function splineControlPolyline(
+  pts: Array<[number, number]>,
+  closed = false,
+  subdivisions = 24
+): Array<[number, number]> | null {
+  const MIN_DIST = 1e-9;
+  const distinct: Array<[number, number]> = [];
+  for (const p of pts) {
+    const last = distinct[distinct.length - 1];
+    if (!last || Math.hypot(p[0] - last[0], p[1] - last[1]) > MIN_DIST) distinct.push(p);
+  }
+  const m = distinct.length;
+  if (m < 2) return null;
+  const degree = Math.min(3, m - 1);
+  if (closed) {
+    if (m < 4) return null;
+    const poly: Array<[number, number]> = [...distinct, distinct[0], distinct[1], distinct[2]];
+    const knots = periodicKnots(poly.length, degree);
+    return samplePeriodic(poly, knots, degree, m * subdivisions, distinct[0]);
+  }
+  const knots = clampedKnots(m, degree);
+  return sampleClamped(distinct, knots, degree, (m - degree) * subdivisions, distinct[m - 1]);
+}
+
+/**
+ * Равномерный unclamped узловой вектор [0..n+p] (длина n+p+1): домен
+ * кривой [p, n] делится на n−p спанов, по одному на контрольную точку.
+ */
+function periodicKnots(n: number, degree: number): number[] {
+  return Array.from({ length: n + degree + 1 }, (_, i) => i);
+}
+
+/** Сэмплы периодического B-сплайна по домену [knots[degree], knots[n]]. */
+function samplePeriodic(
+  ctrl: Array<[number, number]>,
+  knots: number[],
+  degree: number,
+  steps: number,
+  end: [number, number]
+): Array<[number, number]> {
+  const out: Array<[number, number]> = [ctrl[0]];
+  const n = ctrl.length;
+  const t0 = knots[degree];
+  const t1 = knots[n];
+  let prev = ctrl[0];
+  for (let s = 1; s < steps; s++) {
+    const t = t0 + ((t1 - t0) * s) / steps;
+    let k = degree;
+    for (let i = degree; i < n; i++) {
+      if (knots[i] <= t && t < knots[i + 1]) {
+        k = i;
+        break;
+      }
+    }
+    const p = deBoorXY(ctrl, knots, degree, k, t);
+    if (Math.hypot(p[0] - prev[0], p[1] - prev[1]) > 1e-12) {
+      out.push(p);
+      prev = p;
+    }
+  }
+  // Периодичность: кривая при t1 возвращается в старт (численный дрейф ≤1e-12
+  // отсекается); конец контура — точная стартовая точка.
+  out.push(end);
+  return out;
+}
+
+/** Сэмплы clamped B-сплайна: steps равномерных значений по домену [0,1]. */
+function sampleClamped(
+  ctrl: Array<[number, number]>,
+  knots: number[],
+  degree: number,
+  steps: number,
+  end: [number, number]
+): Array<[number, number]> {
+  const out: Array<[number, number]> = [];
+  const n = ctrl.length;
+  let prev = ctrl[0];
+  out.push(prev);
+  for (let s = 1; s <= steps; s++) {
+    const t = s / steps;
+    let k = degree;
+    for (let i = degree; i < n; i++) {
+      if (knots[i] <= t && t < knots[i + 1]) {
+        k = i;
+        break;
+      }
+    }
+    if (t >= 1) k = n - 1;
+    const p = deBoorXY(ctrl, knots, degree, k, Math.min(t, 1));
+    if (Math.hypot(p[0] - prev[0], p[1] - prev[1]) > 1e-12) {
+      out.push(p);
+      prev = p;
+    }
+  }
+  // Точный конец: открытая — последняя контрольная точка, замкнутая — старт.
+  out.push(end);
   return out;
 }
 
@@ -858,9 +1000,16 @@ export function extractProfileLoops(sketch: Sketch): LoopExtractionResult {
       issues.push("Сплайн ссылается на несуществующую точку");
       continue;
     }
-    const poly = splinePolyline(coords, spline.closed === true);
+    const poly =
+      spline.mode === "control"
+        ? splineControlPolyline(coords, spline.closed === true)
+        : splinePolyline(coords, spline.closed === true);
     if (!poly) {
-      issues.push("Сплайн вырожден (меньше 3 различных точек)");
+      issues.push(
+        spline.mode === "control"
+          ? "Сплайн вырожден (нужно минимум 4 различных контрольных точки)"
+          : "Сплайн вырожден (меньше 3 различных точек)"
+      );
       continue;
     }
     for (let i = 0; i + 1 < poly.length; i++) {
