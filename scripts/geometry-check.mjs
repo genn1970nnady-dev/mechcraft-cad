@@ -736,5 +736,41 @@ console.log("");
   check("STEP с фаской ISO", stp.startsWith("ISO-10303-21") && stp.length > 2000, `len=${stp.length}`);
 }
 
+// ===========================================================================
+// Экспорт IGES: секции S/G/D/P/T, общий конвейер со STEP
+// ===========================================================================
+{
+  await initOcct();
+  const k = createLocalKernel();
+  const rect = (x0, y0, x1, y1) => ({ kind: "polygon", points: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]] });
+  const base = [rect(0, 0, 60, 40)];
+  const cut = [rect(20, 10, 40, 30)];
+  const sections = (text) => {
+    const flags = new Set();
+    for (const l of text.split("\n")) if (l.length >= 73) flags.add(l[72]);
+    return flags;
+  };
+  const valid = (text) => {
+    const f = sections(text);
+    return ["S", "G", "D", "P", "T"].every(c => f.has(c));
+  };
+
+  const plain = k.exportIges(base, [], 12, {});
+  check("IGES plain: секции S/G/D/P/T", valid(plain) && plain.length > 3000, `len=${plain.length}`);
+
+  const cutCh = k.exportIges(base, cut, 12, { chamfer: 1 });
+  check("IGES вырез+фаска: секции", valid(cutCh) && cutCh.length > 10000, `len=${cutCh.length}`);
+
+  const prof = [{ kind: "polygon", points: [[10, 0], [30, 0], [30, 40], [10, 40]] }];
+  const rv = k.exportIges(prof, [], 12, { revolve: { axis: "y", angleDeg: 360 } });
+  check("IGES вращение: секции", valid(rv) && rv.length > 3000, `len=${rv.length}`);
+
+  const both = (() => {
+    try { k.exportIges(base, [], 12, { fillet: 2, chamfer: 2 }); return null; }
+    catch (e) { return e.message; }
+  })();
+  check("IGES fillet+chamfer → ошибка", !!both && /одновременно/.test(both), both ? both.slice(0, 40) : "не бросил");
+}
+
 console.log(`Итого: ${passed} ok, ${failed} fail`);
 if (failed > 0) process.exit(1);

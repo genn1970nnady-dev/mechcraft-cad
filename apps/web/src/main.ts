@@ -49,6 +49,7 @@ app.innerHTML = `
         <button id="open">Открыть</button>
         <button id="stl" class="primary">Экспорт STL</button>
         <button id="exportStep" title="Экспорт тела в STEP (B-rep, OCCT, мм)">Экспорт STEP</button>
+        <button id="exportIges" title="Экспорт тела в IGES (B-rep, OCCT, мм)">Экспорт IGES</button>
         <input id="fileInput" type="file" accept=".json,application/json">
       </div>
     </header>
@@ -2077,6 +2078,29 @@ el<HTMLButtonElement>("#exportStep").addEventListener("click", () => {
     setStatus(`STEP экспортирован: ${kb} КБ.`, "ok");
   } catch (err) {
     setStatus(err instanceof Error ? err.message : "Ошибка STEP-экспорта", "error");
+  }
+});
+
+el<HTMLButtonElement>("#exportIges").addEventListener("click", () => {
+  try {
+    const { loops } = extractProfileLoops(sketchBase);
+    if (loops.length === 0) {
+      setStatus("Нет контура для IGES-экспорта.", "error");
+      return;
+    }
+    const cutNode = graph.nodes.find(n => n.kind === "cut");
+    const cutLoops =
+      cutNode && !cutNode.suppressed && sketchCut ? extractProfileLoops(sketchCut).loops : [];
+    const iges = kernel.exportIges(loops, cutLoops, extrudeDepth(), {
+      fillet: filletParam(),
+      chamfer: chamferParam(),
+      ...(currentOp() === "revolve" ? { revolve: revolveParam() } : {}),
+    });
+    download(new Blob([iges], { type: "application/iges" }), "mechcraft-part.iges");
+    const kb = Math.max(1, Math.round(iges.length / 1024));
+    setStatus(`IGES экспортирован: ${kb} КБ.`, "ok");
+  } catch (err) {
+    setStatus(err instanceof Error ? err.message : "Ошибка IGES-экспорта", "error");
   }
 });
 

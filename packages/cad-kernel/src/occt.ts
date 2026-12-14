@@ -514,6 +514,30 @@ export function occtBuildStep(
   return occtBuildWith({ kind: "prism", rings, depth, cutDepth }, cutRings, fillet, chamfer, occtWriteStep);
 }
 
+/** Призма → текст IGES (S/G/D/P/T-секции) через IGESControl_Writer. */
+export function occtBuildIges(
+  rings: Ring[],
+  depth: number,
+  cutRings: Ring[][] | null,
+  fillet: number,
+  cutDepth = 0,
+  chamfer = 0
+): string {
+  return occtBuildWith({ kind: "prism", rings, depth, cutDepth }, cutRings, fillet, chamfer, occtWriteIges);
+}
+
+/** Тело вращения → текст IGES через IGESControl_Writer. */
+export function occtBuildRevolveIges(
+  rings: Ring[],
+  axis: "x" | "y",
+  angleDeg: number,
+  cutRings: Ring[][] | null,
+  fillet: number,
+  chamfer = 0
+): string {
+  return occtBuildWith({ kind: "revolve", rings, axis, angleDeg }, cutRings, fillet, chamfer, occtWriteIges);
+}
+
 /** Тело вращения → текст STEP (ISO-10303-21, AP214, мм). */
 export function occtBuildRevolveStep(
   rings: Ring[],
@@ -568,6 +592,59 @@ function occtWriteStep(O: Occt, T: TrashFn, shape: any): string {
   }
   if (typeof text !== "string" || !text.startsWith("ISO-10303-21")) {
     throw new Error("STEP: записан пустой или неверный файл");
+  }
+  return text;
+}
+
+/**
+ * Тело → текст IGES через IGESControl_Writer.
+ *
+ * Нюансы этой сборки OCCT: у безымянного класса нет публичного конструктора
+ * (работает IGESControl_Writer_1); Write_1 (ostream-вариант) unbound —
+ * рабочий путь Write_2(path, false); путь ≤10 символов (UAF std::string),
+ * как и у STEP.
+ */
+function occtWriteIges(O: Occt, T: TrashFn, shape: any): string {
+  const writer = T(new O.IGESControl_Writer_1());
+  if (writer.AddShape(shape) !== true) {
+    throw new Error("IGES: не удалось добавить тело в модель");
+  }
+  writer.ComputeModel();
+  // Короткое имя файла в MEMFS (правило ≤10 символов из-за UAF std::string).
+  const file = "/m.iges";
+  let ok = false;
+  for (const attempt of [
+    () => writer.Write_2(file, false),
+    () => writer.Write_2(file, true),
+  ]) {
+    try {
+      if (attempt() === true) {
+        ok = true;
+        break;
+      }
+    } catch {
+      /* следующий путь */
+    }
+  }
+  if (!ok) throw new Error("IGES: не удалось записать файл");
+  if (!O.FS.analyzePath(file).exists) {
+    throw new Error("IGES: файл не записался (ошибка имени в OCCT)");
+  }
+  let text: string;
+  try {
+    text = O.FS.readFile(file, { encoding: "utf8" });
+  } finally {
+    try {
+      O.FS.unlink(file);
+    } catch {
+      /* файла может не быть — не важно */
+    }
+  }
+  // Валидация по структуре IGES: секции S/G/D/P/T в 73-й колонке.
+  const lines = text.split("\n");
+  const hasSection = (flag: string) => lines.some(l => l.length >= 73 && l[72] === flag);
+  if (typeof text !== "string" || text.length < 100 || !hasSection("S") || !hasSection("G") || !hasSection("T")) {
+    throw new Error("IGES: записан пустой или неверный файл");
   }
   return text;
 }

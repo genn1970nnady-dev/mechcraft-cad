@@ -444,6 +444,29 @@ with sync_playwright() as p:
     else:
         check("STEP-файл прочитан", False, "файл недоступен")
 
+    # Экспорт IGES по кнопке (OCCT → секции S/G/D/P/T в 73-й колонке)
+    iges_btn = page.locator("#exportIges")
+    check("кнопка «Экспорт IGES» в тулбаре", iges_btn.count() == 1)
+    with page.expect_download(timeout=120000) as dlig:
+        iges_btn.click()
+    dlv = dlig.value
+    check(
+        "IGES скачан как mechcraft-part.iges",
+        dlv.suggested_filename == "mechcraft-part.iges",
+        f"suggested={dlv.suggested_filename}",
+    )
+    ip = dlv.path()
+    if ip:
+        itxt = open(ip, "rb").read().decode("utf-8", "replace")
+        iflags = {l[72] for l in itxt.split("\n") if len(l) >= 73}
+        check(
+            "IGES: секции S/G/D/P/T",
+            {"S", "G", "D", "P", "T"} <= iflags,
+            "".join(sorted(iflags)),
+        )
+    else:
+        check("IGES-файл прочитан", False, "файл недоступен")
+
     # Вращение + активный вырез: статус (вырез применяется) и поле скругления
     page.click("#opRevolve")
     page.wait_for_timeout(2500)

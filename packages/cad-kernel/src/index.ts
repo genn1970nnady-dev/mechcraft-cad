@@ -27,8 +27,10 @@ import {
   occtReady,
   occtBuildSolid,
   occtBuildStep,
+  occtBuildIges,
   occtBuildRevolveSolid,
   occtBuildRevolveStep,
+  occtBuildRevolveIges,
   occtModule,
 } from "./occt.js";
 export { initOcct, occtReady, occtModule };
@@ -135,6 +137,13 @@ export interface CadKernel {
    * Требует загруженный OCCT. Вращение этим методом не покрывается.
    */
   exportStep(
+    base: ProfileLoop[],
+    cuts: ProfileLoop[],
+    depth: number,
+    options?: ExportStepOptions
+  ): string;
+  /** Текст IGES (S/G/D/P/T-секции) — те же тело/вырезы/скругление/фаска/вращение. */
+  exportIges(
     base: ProfileLoop[],
     cuts: ProfileLoop[],
     depth: number,
@@ -432,6 +441,88 @@ function buildPrism(regions: Region[], depth: number, warnings: string[]): Extru
   };
 }
 
+/** Общий конвейер экспорта (STEP или IGES): валидация + тело → текст. */
+function runExport(
+  baseLoops: ProfileLoop[],
+  cutLoops: ProfileLoop[],
+  depth: number,
+  options: ExportStepOptions | undefined,
+  kind: "step" | "iges"
+): string {
+      if (!occtReady()) {
+        throw new Error(
+          kind === "step"
+            ? "STEP-экспорт требует OCCT-движок — OCCT не загружен"
+            : "IGES-экспорт требует OCCT-движок — OCCT не загружен"
+        );
+      }
+      const warnings: string[] = [];
+      const prepared = prepareLoops(baseLoops, warnings);
+      if (prepared.length === 0) {
+        throw new Error("Нет замкнутого контура для экспорта");
+      }
+      const fillet = Number(options?.fillet ?? 0);
+      if (fillet !== 0 && (!Number.isFinite(fillet) || fillet <= 0 || fillet > 1e4)) {
+        throw new Error("Радиус скругления: от 0.1 до 10000 мм");
+      }
+      const chamfer = Number(options?.chamfer ?? 0);
+      if (chamfer !== 0 && (!Number.isFinite(chamfer) || chamfer <= 0 || chamfer > 1e4)) {
+        throw new Error("Фаска: от 0.1 до 10000 мм");
+      }
+      if (fillet !== 0 && chamfer !== 0) {
+        throw new Error("Скругление и фаска одновременно не поддерживаются — оставьте одно значение");
+      }
+      const cutDepth = Number(options?.cutDepth ?? 0);
+      if (!Number.isFinite(cutDepth) || cutDepth < 0) {
+        throw new Error("Глубина выреза: неотрицательное число (0 — сквозь)");
+      }
+      const region = preparedToRegion(prepared);
+      const rawRings = [region.exterior, ...region.holes];
+      const tools = buildCutTools(cutLoops);
+      const rv = options?.revolve;
+      if (rv) {
+        if (!Number.isFinite(rv.angleDeg) || rv.angleDeg <= 0 || rv.angleDeg > 360) {
+          throw new Error("Угол вращения: от 0.1° до 360°");
+        }
+        let maxR = 0;
+        for (const ring of rawRings) {
+          for (const [x, y] of ring) {
+            const r = rv.axis === "y" ? x : y;
+            if (r < -1e-9) {
+              throw new Error(
+                rv.axis === "y"
+                  ? "Профиль пересекает ось вращения Y (x < 0) — разместите контур по одну сторону от оси"
+                  : "Профиль пересекает ось вращения X (y < 0) — разместите контур по одну сторону от оси"
+              );
+            }
+            if (r > maxR) maxR = r;
+          }
+        }
+        if (maxR < 1e-9) throw new Error("Профиль вырожден: нулевой радиус вращения");
+        return kind === "step"
+          ? occtBuildRevolveStep(
+              rawRings,
+              rv.axis,
+              rv.angleDeg,
+              tools.length > 0 ? tools : null,
+              fillet,
+              chamfer
+            )
+          : occtBuildRevolveIges(
+              rawRings,
+              rv.axis,
+              rv.angleDeg,
+              tools.length > 0 ? tools : null,
+              fillet,
+              chamfer
+            );
+      }
+      assertDepth(depth);
+      return kind === "step"
+        ? occtBuildStep(rawRings, depth, tools.length > 0 ? tools : null, fillet, cutDepth, chamfer)
+        : occtBuildIges(rawRings, depth, tools.length > 0 ? tools : null, fillet, cutDepth, chamfer);
+}
+
 export function createLocalKernel(): CadKernel {
   return {
     status(): KernelStatus {
@@ -558,63 +649,16 @@ export function createLocalKernel(): CadKernel {
       depth: number,
       options?: ExportStepOptions
     ): string {
-      if (!occtReady()) {
-        throw new Error("STEP-экспорт требует OCCT-движок — OCCT не загружен");
-      }
-      const warnings: string[] = [];
-      const prepared = prepareLoops(baseLoops, warnings);
-      if (prepared.length === 0) {
-        throw new Error("Нет замкнутого контура для экспорта");
-      }
-      const fillet = Number(options?.fillet ?? 0);
-      if (fillet !== 0 && (!Number.isFinite(fillet) || fillet <= 0 || fillet > 1e4)) {
-        throw new Error("Радиус скругления: от 0.1 до 10000 мм");
-      }
-      const chamfer = Number(options?.chamfer ?? 0);
-      if (chamfer !== 0 && (!Number.isFinite(chamfer) || chamfer <= 0 || chamfer > 1e4)) {
-        throw new Error("Фаска: от 0.1 до 10000 мм");
-      }
-      if (fillet !== 0 && chamfer !== 0) {
-        throw new Error("Скругление и фаска одновременно не поддерживаются — оставьте одно значение");
-      }
-      const cutDepth = Number(options?.cutDepth ?? 0);
-      if (!Number.isFinite(cutDepth) || cutDepth < 0) {
-        throw new Error("Глубина выреза: неотрицательное число (0 — сквозь)");
-      }
-      const region = preparedToRegion(prepared);
-      const rawRings = [region.exterior, ...region.holes];
-      const tools = buildCutTools(cutLoops);
-      const rv = options?.revolve;
-      if (rv) {
-        if (!Number.isFinite(rv.angleDeg) || rv.angleDeg <= 0 || rv.angleDeg > 360) {
-          throw new Error("Угол вращения: от 0.1° до 360°");
-        }
-        let maxR = 0;
-        for (const ring of rawRings) {
-          for (const [x, y] of ring) {
-            const r = rv.axis === "y" ? x : y;
-            if (r < -1e-9) {
-              throw new Error(
-                rv.axis === "y"
-                  ? "Профиль пересекает ось вращения Y (x < 0) — разместите контур по одну сторону от оси"
-                  : "Профиль пересекает ось вращения X (y < 0) — разместите контур по одну сторону от оси"
-              );
-            }
-            if (r > maxR) maxR = r;
-          }
-        }
-        if (maxR < 1e-9) throw new Error("Профиль вырожден: нулевой радиус вращения");
-        return occtBuildRevolveStep(
-          rawRings,
-          rv.axis,
-          rv.angleDeg,
-          tools.length > 0 ? tools : null,
-          fillet,
-          chamfer
-        );
-      }
-      assertDepth(depth);
-      return occtBuildStep(rawRings, depth, tools.length > 0 ? tools : null, fillet, cutDepth, chamfer);
+      return runExport(baseLoops, cutLoops, depth, options, "step");
+    },
+
+    exportIges(
+      baseLoops: ProfileLoop[],
+      cutLoops: ProfileLoop[],
+      depth: number,
+      options?: ExportStepOptions
+    ): string {
+      return runExport(baseLoops, cutLoops, depth, options, "iges");
     },
 
     revolveProfile(

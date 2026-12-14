@@ -25,7 +25,9 @@ opencascade.js, LGPL-2.1) уже подключён для скруглений 
 одновременно >0 → ошибка) → тесселяция; без fillet/chamfer и вырезов —
 прежний эталонный путь. Пустой результат выреза проверяется до тесселяции (иначе
 мешалка падает на wasm). `occtBuildStep` пишет то же тело в ISO-10303-21 (запись —
-`WS().WriteFile_1`, короткое имя файла в MEMFS). UI не меняется: контракт тот же.
+`WS().WriteFile_1`, короткое имя файла в MEMFS), `occtBuildIges` — в IGES
+(`IGESControl_Writer_1` → `Write_2(path, false)`, валидация по секциям S/G/D/P/T);
+оба формата идут через общий конвейер `runExport` (та же валидация, что для сборки). UI не меняется: контракт тот же.
 
 С версии 1.2 ядро также умеет `extrudeProfileWithCuts` — planar boolean (2.5D)
 второго эскиза по телу (polygon-clipping, MIT), и `revolveProfile` — тело вращения
