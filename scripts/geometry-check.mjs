@@ -15,7 +15,8 @@ import {
   findCircle,
   setConstraintValue,
   circumCircle,
-  arcPolyline
+  arcPolyline,
+  splinePolyline
 } from "../packages/sketch-solver/dist/index.js";
 import { createLocalKernel, initOcct, occtReady } from "../packages/cad-kernel/dist/index.js";
 import {
@@ -916,6 +917,148 @@ console.log("");
     "project-format: arcs переживают save/open",
     back.doc.sketches[0].arcs?.length === 1 && back.doc.sketches[0].arcs[0].id === "ar9",
     JSON.stringify(back.doc.sketches[0].arcs)
+  );
+}
+
+// Сплайны эскиза: интерполяция, контур, объём, ограничения, миграция формата
+{
+  // Полилиния: точные концы, интерполяция всех опорных точек, объём узлов.
+  const spts = [[0, 0], [20, 30], [40, 0]];
+  const sp = splinePolyline(spts);
+  check(
+    "splinePolyline: точные концы и интерполяция",
+    sp && sp[0][0] === 0 && sp[0][1] === 0 &&
+      sp[sp.length - 1][0] === 40 && sp[sp.length - 1][1] === 0 &&
+      spts.every(p => sp.some(q => Math.hypot(q[0] - p[0], q[1] - p[1]) < 1e-9)) &&
+      sp.length >= 2 * 12,
+    sp ? `nodes=${sp.length}` : "null"
+  );
+  check("splinePolyline: меньше 3 точек → null", splinePolyline([[0, 0], [10, 0]]) === null);
+  const closedPoly = splinePolyline([[0, 0], [30, 0], [30, 20], [0, 20]], true);
+  check(
+    "splinePolyline: замкнутый возвращается в старт",
+    closedPoly &&
+      Math.hypot(closedPoly[closedPoly.length - 1][0], closedPoly[closedPoly.length - 1][1]) < 1e-9 &&
+      closedPoly.length >= 4 * 12,
+    closedPoly ? `nodes=${closedPoly.length}` : "null"
+  );
+
+  // Замкнутый сплайн сам образует контур → тело; объём = площадь полигона × глубина.
+  const sk = createSketch();
+  sk.points.push(
+    { id: "s0", x: 0, y: 0, fixed: true },
+    { id: "s1", x: 30, y: 0, fixed: true },
+    { id: "s2", x: 30, y: 20, fixed: true },
+    { id: "s3", x: 0, y: 20, fixed: true }
+  );
+  sk.splines?.push({ id: "sp1", points: ["s0", "s1", "s2", "s3"], closed: true });
+  const solved = solveSketch(sk);
+  check("сплайн: решатель", solved.ok === true, `ok=${solved.ok} dof=${solved.dof}`);
+  const res = extractProfileLoops(sk);
+  check(
+    "сплайн: замкнутый → 1 полигон",
+    res.loops.length === 1 && res.loops[0].kind === "polygon" && res.issues.length === 0,
+    `contours=${res.loops.length} kind=${res.loops[0]?.kind} issues=${res.issues.join(";")}`
+  );
+  if (occtReady && res.loops.length === 1 && res.loops[0].kind === "polygon") {
+    const k = createLocalKernel();
+    await initOcct();
+    const vol = k.measure(k.extrudeProfile(res.loops, 10).mesh).volume;
+    const poly = res.loops[0].points;
+    const area = 0.5 * poly.reduce((s, p, i) => {
+      const q = poly[(i + 1) % poly.length];
+      return s + (p[0] * q[1] - q[0] * p[1]);
+    }, 0);
+    check(
+      "сплайн: экструзия = площадь×глубина",
+      Math.abs(vol - Math.abs(area) * 10) < Math.abs(area) * 1e-6 + 1e-6,
+      `vol=${vol.toFixed(4)} expected=${(Math.abs(area) * 10).toFixed(4)}`
+    );
+  } else {
+    check("сплайн: экструзия (OCCT)", false, "OCCT не инициализирован или контур не собран");
+  }
+
+  // Сплайн + замыкающая линия: общий walk контуров, как у дуги.
+  const sk2 = createSketch();
+  sk2.points.push(
+    { id: "u0", x: 0, y: 0, fixed: true },
+    { id: "u1", x: 60, y: 0, fixed: true },
+    { id: "u2", x: 30, y: 25, fixed: true }
+  );
+  sk2.splines?.push({ id: "sp2", points: ["u0", "u2", "u1"] });
+  sk2.lines.push({ id: "l9", a: "u1", b: "u0" });
+  const res2 = extractProfileLoops(sk2);
+  check(
+    "сплайн: 1 полигон (сплайн+линия)",
+    res2.loops.length === 1 && res2.loops[0].kind === "polygon" && res2.loops[0].points.length >= 3,
+    `contours=${res2.loops.length} kind=${res2.loops[0]?.kind} issues=${res2.issues.join(";")}`
+  );
+
+  // Расстояние между точками сплайна решается как у любых точек.
+  const sk3 = createSketch();
+  sk3.points.push(
+    { id: "v0", x: 0, y: 0 },
+    { id: "v1", x: 36, y: 0 },
+    { id: "v2", x: 18, y: 9 }
+  );
+  sk3.splines?.push({ id: "sp3", points: ["v0", "v2", "v1"] });
+  const errD = addConstraint(sk3, { id: "kD", type: "distance", targets: ["v0", "v1"], value: 40 });
+  check("сплайн: distance-ограничение принимается", errD === null, errD ?? "null");
+  const solvedD = solveSketch(sk3);
+  const w0 = findPoint(sk3, "v0");
+  const w1 = findPoint(sk3, "v1");
+  const dist = w0 && w1 ? Math.hypot(w1.x - w0.x, w1.y - w0.y) : NaN;
+  check(
+    "сплайн: решено, расстояние = 40",
+    solvedD.ok && Math.abs(dist - 40) < 1e-6,
+    `ok=${solvedD.ok} dist=${dist.toFixed(4)} res=${solvedD.residual.toExponential(1)}`
+  );
+
+  // Вырожденный сплайн (совпавшие точки) → ошибка извлечения, не молчаливый пропуск.
+  const bad = createSketch();
+  bad.points.push(
+    { id: "x0", x: 0, y: 0, fixed: true },
+    { id: "x1", x: 0, y: 0, fixed: true },
+    { id: "x2", x: 0, y: 0, fixed: true }
+  );
+  bad.splines?.push({ id: "sp4", points: ["x0", "x1", "x2"] });
+  const badRes = extractProfileLoops(bad);
+  check(
+    "сплайн: вырождение → ошибка извлечения",
+    badRes.loops.length === 0 && badRes.issues.some(i => /вырожден/i.test(i)),
+    `contours=${badRes.loops.length} issues=${badRes.issues.join(";")}`
+  );
+
+  // project-format: splines переживают save/open (включая closed).
+  const doc = parseProject(JSON.stringify({
+    schema: "mechcraft.project",
+    schemaVersion: 2,
+    units: "mm",
+    document: { name: "сплайны", createdWith: "t" },
+    material: "PLA",
+    sketches: [{
+      id: "sketch-1",
+      name: "Эскиз 1",
+      points: [
+        { id: "p1", x: 0, y: 0 }, { id: "p2", x: 30, y: 0 },
+        { id: "p3", x: 30, y: 20 }, { id: "p4", x: 0, y: 20 }
+      ],
+      lines: [],
+      circles: [],
+      arcs: [],
+      splines: [{ id: "sp9", points: ["p1", "p2", "p3", "p4"], closed: true }],
+      constraints: []
+    }],
+    features: []
+  }));
+  const back = parseProject(serializeProject(doc.doc));
+  check(
+    "project-format: splines переживают save/open",
+    back.doc.sketches[0].splines?.length === 1 &&
+      back.doc.sketches[0].splines[0].id === "sp9" &&
+      back.doc.sketches[0].splines[0].closed === true &&
+      back.doc.sketches[0].splines[0].points.length === 4,
+    JSON.stringify(back.doc.sketches[0].splines)
   );
 }
 

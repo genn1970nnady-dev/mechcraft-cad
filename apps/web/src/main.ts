@@ -36,6 +36,7 @@ import {
   setConstraintValue,
   setPointFixed,
   solveSketch,
+  splinePolyline,
   type Sketch,
   type SketchConstraint,
   type SolveResult
@@ -89,6 +90,7 @@ app.innerHTML = `
           <button data-tool="rect">Прямоугольник</button>
           <button data-tool="circle">Окружность</button>
           <button data-tool="arc">Дуга</button>
+          <button data-tool="spline" title="Сплайн через точки: клики добавляют точки, Enter/двойной клик — завершить">Сплайн</button>
           <button id="exportDxf" title="Экспорт активного эскиза в DXF (R12, мм)">DXF</button>
           <button id="importDxf" title="Импорт DXF в активный эскиз с переводом единиц в мм">Импорт DXF</button>
           <input id="dxfInput" type="file" accept=".dxf,application/dxf,image/vnd.dxf">
@@ -263,13 +265,16 @@ const previewLine = new THREE.Line(
 const previewRect = new THREE.Line(bufferGeometry(5), previewMaterial);
 const previewCircle = new THREE.LineLoop(bufferGeometry(64), previewMaterial);
 const previewArc = new THREE.Line(bufferGeometry(64), previewMaterial);
+const previewSpline = new THREE.Line(bufferGeometry(1024), previewMaterial);
 previewLine.renderOrder = 20;
 previewRect.renderOrder = 20;
 previewCircle.renderOrder = 20;
+previewSpline.renderOrder = 20;
 previewLine.visible = false;
 previewRect.visible = false;
 previewCircle.visible = false;
-sketchGroup.add(previewLine, previewRect, previewCircle, previewArc);
+previewSpline.visible = false;
+sketchGroup.add(previewLine, previewRect, previewCircle, previewArc, previewSpline);
 
 function bufferGeometry(count: number): THREE.BufferGeometry {
   const geo = new THREE.BufferGeometry();
@@ -289,7 +294,7 @@ let sketch: Sketch = sketchBase;
 let editingCut = false;
 let graph: FeatureGraph = createFeatureGraph();
 let mode: "model" | "sketch" = "model";
-let tool: "select" | "line" | "rect" | "circle" | "arc" = "select";
+let tool: "select" | "line" | "rect" | "circle" | "arc" | "spline" = "select";
 const selection = new Set<string>();
 let lastSolve: SolveResult | null = null;
 let solidMesh: THREE.Mesh | null = null;
@@ -324,6 +329,10 @@ let rectFirst: { id: string; x: number; y: number } | null = null;
 let circleCenterId: string | null = null;
 let arcStartId: string | null = null;
 let arcEndId: string | null = null;
+/** Точки незавершённого сплайна (инструмент «Сплайн»). */
+let splinePts: string[] = [];
+/** Лимит опорных точек сплайна — буфер превью 1024 вершин не переполнить. */
+const SPLINE_MAX_POINTS = 30;
 let dragState: { id: string; moved: boolean; startX: number; startY: number } | null = null;
 let downPos: { x: number; y: number } | null = null;
 let cursorWorld: THREE.Vector3 | null = null;
@@ -531,6 +540,8 @@ function entityLabel(id: string): string {
   if (ci >= 0) return `Окружность ${ci + 1}`;
   const ai = (sketch.arcs ?? []).findIndex(a => a.id === id);
   if (ai >= 0) return `Дуга ${ai + 1}`;
+  const si = (sketch.splines ?? []).findIndex(s => s.id === id);
+  if (si >= 0) return `Сплайн ${si + 1}`;
   return id;
 }
 
@@ -556,15 +567,19 @@ function renderTree(): void {
   const baseLines = sketchBase.lines.length;
   const baseCircles = sketchBase.circles.length;
   const baseArcs = (sketchBase.arcs ?? []).length;
+  const baseSplines = (sketchBase.splines ?? []).length;
   const cutLines = sketchCut?.lines.length ?? 0;
   const cutCircles = sketchCut?.circles.length ?? 0;
   const cutArcs = (sketchCut?.arcs ?? []).length;
+  const cutSplines = (sketchCut?.splines ?? []).length;
+  const sketchSummary = (lines: number, circles: number, arcs: number, splines: number): string =>
+    `${lines} лин · ${circles} окр${arcs ? ` · ${arcs} дуг` : ""}${splines ? ` · ${splines} ${pluralRu(splines, "сплайн", "сплайна", "сплайнов")}` : ""}`;
   const hasSolid = currentMeshData !== null;
   const cutItem = sketchCut
     ? `
     <div class="treeitem ${mode === "sketch" && editingCut ? "active" : ""}" data-node="sketch-cut">
       <span>✏️ Эскиз 2 · вырез</span>
-      <span class="muted">${cutLines} лин · ${cutCircles} окр${cutArcs ? ` · ${cutArcs} дуг` : ""}</span>
+      <span class="muted">${sketchSummary(cutLines, cutCircles, cutArcs, cutSplines)}</span>
     </div>
     <div class="treeitem${cutSuppressed ? " muted" : ""}" data-node="cut">
       <span>✂️ Вырез${(() => {
@@ -597,7 +612,7 @@ function renderTree(): void {
   treeEl.innerHTML = `
     <div class="treeitem ${mode === "sketch" && !editingCut ? "active" : ""}" data-node="sketch">
       <span>✏️ Эскиз 1</span>
-      <span class="muted">${baseLines} лин · ${baseCircles} окр${baseArcs ? ` · ${baseArcs} дуг` : ""}</span>
+      <span class="muted">${sketchSummary(baseLines, baseCircles, baseArcs, baseSplines)}</span>
     </div>
     <div class="treeitem ${mode === "model" ? "active" : ""}${extrudeSuppressed ? " muted" : ""}" data-node="model">
       <span>${opNow === "revolve" ? `🧱 Вращение ${rvNow.angleDeg}°` : "🧱 Выдавливание"}</span>
@@ -937,6 +952,24 @@ function updateOverlay(): void {
       segs.push({ a: poly[i], b: poly[i + 1], color });
     }
   }
+  for (const spline of sketch.splines ?? []) {
+    const coords: Array<[number, number]> = [];
+    for (const pid of spline.points) {
+      const p = findPoint(sketch, pid);
+      if (!p) {
+        coords.length = 0;
+        break;
+      }
+      coords.push([p.x, p.y]);
+    }
+    if (coords.length < 3) continue;
+    const poly = splinePolyline(coords, spline.closed === true);
+    if (!poly) continue;
+    const color = colorOf(spline.id, [0.9, 0.6, 0.95]);
+    for (let i = 0; i + 1 < poly.length; i++) {
+      segs.push({ a: poly[i], b: poly[i + 1], color });
+    }
+  }
   const ePos = new Float32Array(segs.length * 6);
   const eCol = new Float32Array(segs.length * 6);
   segs.forEach((s, i) => {
@@ -1051,6 +1084,25 @@ function pickEntity(sx: number, sy: number): string | null {
       if (distToSegment(sx, sy, a1.x, a1.y, b1.x, b1.y) < PICK_EDGE_PX) return arc.id;
     }
   }
+  for (const spline of sketch.splines ?? []) {
+    const coords: Array<[number, number]> = [];
+    for (const pid of spline.points) {
+      const p = findPoint(sketch, pid);
+      if (!p) {
+        coords.length = 0;
+        break;
+      }
+      coords.push([p.x, p.y]);
+    }
+    if (coords.length < 3) continue;
+    const poly = splinePolyline(coords, spline.closed === true);
+    if (!poly) continue;
+    for (let i = 0; i + 1 < poly.length; i++) {
+      const a1 = projectToScreen(poly[i][0], poly[i][1]);
+      const b1 = projectToScreen(poly[i + 1][0], poly[i + 1][1]);
+      if (distToSegment(sx, sy, a1.x, a1.y, b1.x, b1.y) < PICK_EDGE_PX) return spline.id;
+    }
+  }
   return null;
 }
 
@@ -1134,7 +1186,7 @@ function syncVisibility(): void {
   document.body.dataset.cutref = ghost ? "on" : "off";
 }
 
-function setTool(next: "select" | "line" | "rect" | "circle" | "arc"): void {
+function setTool(next: "select" | "line" | "rect" | "circle" | "arc" | "spline"): void {
   cancelPending();
   tool = next;
   updateActionButtons();
@@ -1147,10 +1199,12 @@ function cancelPending(): void {
   circleCenterId = null;
   arcStartId = null;
   arcEndId = null;
+  splinePts = [];
   previewLine.visible = false;
   previewRect.visible = false;
   previewCircle.visible = false;
   previewArc.visible = false;
+  previewSpline.visible = false;
 }
 
 // ---------------------------------------------------------------------------
@@ -1343,12 +1397,55 @@ function handleToolClick(sx: number, sy: number, world: THREE.Vector3, shiftKey:
     setStatus("Дуга построена. Наложите радиус, чтобы закрепить размер.", "ok");
     rebuild();
   }
+
+  if (tool === "spline") {
+    if (splinePts.length >= SPLINE_MAX_POINTS) {
+      setStatus(`Сплайн: максимум ${SPLINE_MAX_POINTS} точек — завершите построение.`, "error");
+      return;
+    }
+    const id = ensurePoint(sx, sy, world);
+    if (splinePts.length > 0 && id === splinePts[splinePts.length - 1]) return;
+    splinePts.push(id);
+    setStatus(
+      splinePts.length === 1
+        ? "Сплайн: укажите следующую точку (минимум 3, завершение — Enter / двойной клик / правая кнопка)."
+        : `Сплайн: точек ${splinePts.length}. Завершите — Enter / двойной клик / правая кнопка.`
+    );
+  }
 }
 
 function finishChain(): void {
   chainStartId = null;
   lastChainId = null;
   previewLine.visible = false;
+  rebuild();
+}
+
+/** Завершает сплайн: минимум 3 различных точки, иначе предупреждение. */
+function commitSpline(): void {
+  if (splinePts.length < 3) {
+    setStatus("Сплайн: нужно минимум 3 точки (Enter / двойной клик — завершить).");
+    return;
+  }
+  const coords: Array<[number, number]> = [];
+  for (const id of splinePts) {
+    const p = findPoint(sketch, id);
+    if (!p) {
+      cancelPending();
+      setStatus("Сплайн: точка построения не найдена.", "error");
+      return;
+    }
+    coords.push([p.x, p.y]);
+  }
+  if (!splinePolyline(coords)) {
+    setStatus("Сплайн вырожден — нужно минимум 3 различных точки.", "error");
+    return;
+  }
+  if (!sketch.splines) sketch.splines = [];
+  sketch.splines.push({ id: nextId("sp"), points: [...splinePts] });
+  splinePts = [];
+  previewSpline.visible = false;
+  setStatus("Сплайн построен. Точки можно перетаскивать и ограничивать.", "ok");
   rebuild();
 }
 
@@ -1572,7 +1669,10 @@ function deleteSelection(): void {
     const usedByArc = (sketch.arcs ?? []).some(
       a => (a.a === pid || a.m === pid || a.b === pid) && !selection.has(a.id)
     );
-    if (usedByLine || usedByCircle || usedByArc) {
+    const usedBySpline = (sketch.splines ?? []).some(
+      s => s.points.includes(pid) && !selection.has(s.id)
+    );
+    if (usedByLine || usedByCircle || usedByArc || usedBySpline) {
       setStatus(`Нельзя удалить ${entityLabel(pid)}: к ней привязаны другие объекты.`, "error");
       return;
     }
@@ -1580,10 +1680,12 @@ function deleteSelection(): void {
   sketch.lines = sketch.lines.filter(l => !selection.has(l.id));
   sketch.circles = sketch.circles.filter(c => !selection.has(c.id));
   if (sketch.arcs) sketch.arcs = sketch.arcs.filter(a => !selection.has(a.id));
+  if (sketch.splines) sketch.splines = sketch.splines.filter(s => !selection.has(s.id));
   sketch.points = sketch.points.filter(p => !selection.has(p.id));
   const alive = (id: string) =>
     findPoint(sketch, id) || findLine(sketch, id) || findCircle(sketch, id) ||
-    (sketch.arcs ?? []).some(a => a.id === id);
+    (sketch.arcs ?? []).some(a => a.id === id) ||
+    (sketch.splines ?? []).some(s => s.id === id);
   sketch.constraints = sketch.constraints.filter(c => c.targets.every(alive));
   selection.clear();
   setStatus("Объекты удалены.", "ok");
@@ -1937,6 +2039,7 @@ function applyProject(doc: ProjectDoc, migratedFrom?: number): void {
         lines: sketchDoc.lines.map(l => ({ ...l })),
         circles: sketchDoc.circles.map(c => ({ ...c })),
         arcs: (sketchDoc.arcs ?? []).map(a => ({ ...a })),
+        splines: (sketchDoc.splines ?? []).map(s => ({ ...s, points: [...s.points] })),
         constraints: sketchDoc.constraints.map(c => ({ ...c, targets: [...c.targets] }))
       }
     : createSketch();
@@ -1947,6 +2050,7 @@ function applyProject(doc: ProjectDoc, migratedFrom?: number): void {
         lines: cutDoc.lines.map(l => ({ ...l })),
         circles: cutDoc.circles.map(c => ({ ...c })),
         arcs: (cutDoc.arcs ?? []).map(a => ({ ...a })),
+        splines: (cutDoc.splines ?? []).map(s => ({ ...s, points: [...s.points] })),
         constraints: cutDoc.constraints.map(c => ({ ...c, targets: [...c.targets] }))
       }
     : null;
@@ -2030,6 +2134,7 @@ function updatePreview(): void {
   previewRect.visible = false;
   previewCircle.visible = false;
   previewArc.visible = false;
+  previewSpline.visible = false;
   if (mode !== "sketch" || !cursorWorld) return;
   const w = cursorWorld;
 
@@ -2075,6 +2180,18 @@ function updatePreview(): void {
         previewArc.visible = true;
       }
     }
+  }
+  if (tool === "spline" && splinePts.length > 0) {
+    const coords: Array<[number, number]> = [];
+    for (const id of splinePts) {
+      const p = findPoint(sketch, id);
+      if (p) coords.push([p.x, p.y]);
+    }
+    coords.push([w.x, w.y]);
+    const poly = coords.length >= 3 ? splinePolyline(coords) : null;
+    const line = poly ?? coords;
+    setPositions(previewSpline, line.map(([x, y]) => [x, y, 0] as [number, number, number]));
+    previewSpline.visible = true;
   }
 }
 
@@ -2156,7 +2273,15 @@ window.addEventListener("pointerup", e => {
 renderer.domElement.addEventListener("contextmenu", e => {
   e.preventDefault();
   if (chainStartId) finishChain();
+  else if (tool === "spline" && splinePts.length >= 3) commitSpline();
   else cancelPending();
+});
+
+renderer.domElement.addEventListener("dblclick", e => {
+  if (mode === "sketch" && tool === "spline") {
+    e.preventDefault();
+    commitSpline();
+  }
 });
 
 window.addEventListener("keydown", e => {
@@ -2185,6 +2310,7 @@ window.addEventListener("keydown", e => {
 
   if (e.key === "Escape") {
     if (chainStartId) finishChain();
+    else if (tool === "spline" && splinePts.length >= 3) commitSpline();
     else cancelPending();
     if (tool !== "select") setTool("select");
   } else if (e.key === "Delete" || e.key === "Backspace") {
@@ -2192,6 +2318,9 @@ window.addEventListener("keydown", e => {
       e.preventDefault();
       deleteSelection();
     }
+  } else if (e.key === "Enter" && mode === "sketch" && tool === "spline") {
+    e.preventDefault();
+    commitSpline();
   } else if (e.code === "Digit2") {
     setMode("sketch");
   } else if (e.code === "Digit3") {
@@ -2253,7 +2382,7 @@ el<HTMLButtonElement>("#modeSketch").addEventListener("click", () => setMode("sk
 document.querySelectorAll<HTMLButtonElement>("button[data-tool]").forEach(btn => {
   btn.addEventListener("click", () => {
     const tool = btn.dataset.tool;
-    if (tool === "select" || tool === "line" || tool === "rect" || tool === "circle" || tool === "arc")
+    if (tool === "select" || tool === "line" || tool === "rect" || tool === "circle" || tool === "arc" || tool === "spline")
       setTool(tool);
   });
 });
@@ -2383,7 +2512,8 @@ function exportDxf(): void {
   const lines = sketch?.lines ?? [];
   const circles = sketch?.circles ?? [];
   const arcs = sketch?.arcs ?? [];
-  if (lines.length === 0 && circles.length === 0 && arcs.length === 0) {
+  const splines = sketch?.splines ?? [];
+  if (lines.length === 0 && circles.length === 0 && arcs.length === 0 && splines.length === 0) {
     setStatus("Нечего экспортировать: активный эскиз пуст.", "error");
     return;
   }
@@ -2436,11 +2566,34 @@ function exportDxf(): void {
       "50", num(startDeg), "51", num(endDeg)
     );
   }
+  for (const spline of splines) {
+    const coords: Array<{ x: number; y: number }> = [];
+    for (const pid of spline.points) {
+      const p = pts.find(q => q.id === pid);
+      if (!p) {
+        coords.length = 0;
+        break;
+      }
+      coords.push({ x: p.x, y: p.y });
+    }
+    if (coords.length < 3) continue;
+    // SPLINE с fit-точками (11/21): современные CAD и наш импорт читают их
+    // как сглаженную кривую через опорные точки. Флаги: планарная (+замкнутая).
+    const flags = spline.closed ? 9 : 8;
+    out.push(
+      "0", "SPLINE", "8", "SKETCH",
+      "70", String(flags),
+      "71", "3", "72", "0", "73", "0", "74", String(coords.length)
+    );
+    for (const c of coords) {
+      out.push("11", num(c.x), "21", num(c.y), "31", "0.0");
+    }
+  }
   out.push("0", "ENDSEC", "0", "EOF");
   const blob = new Blob([out.join("\r\n") + "\r\n"], { type: "application/dxf" });
   download(blob, "mechcraft-sketch.dxf");
   setStatus(
-    `DXF экспортирован: ${lines.length} линий, ${circles.length} окружностей, ${arcs.length} дуг.`,
+    `DXF экспортирован: ${lines.length} линий, ${circles.length} окружностей, ${arcs.length} дуг, ${splines.length} сплайнов.`,
     "ok"
   );
 }
@@ -2495,8 +2648,22 @@ function applyDxfImport(res: DxfParseResult): void {
     sketch.arcs.push({ id: nextId("ar"), a: idA, m: idM, b: idB });
     addedArcs++;
   }
-  if (addedLines === 0 && addedCircles === 0 && addedArcs === 0) {
-    setStatus("DXF импортирован, но подходящих сущностей (LINE/CIRCLE/ARC/LWPOLYLINE/POLYLINE) нет.", "error");
+  let addedSplines = 0;
+  for (const sp of res.splines) {
+    if (sp.points.length < 3) continue;
+    const ids = sp.points.map(p => pid(p.x, p.y));
+    // Три совпавшие вершины с допуском 0.001 мм — вырожденный сплайн.
+    if (new Set(ids).size < 3) continue;
+    if (!sketch.splines) sketch.splines = [];
+    sketch.splines.push({
+      id: nextId("sp"),
+      points: ids,
+      closed: sp.closed || undefined
+    });
+    addedSplines++;
+  }
+  if (addedLines === 0 && addedCircles === 0 && addedArcs === 0 && addedSplines === 0) {
+    setStatus("DXF импортирован, но подходящих сущностей (LINE/CIRCLE/ARC/LWPOLYLINE/POLYLINE/SPLINE) нет.", "error");
     return;
   }
   const unitNote = res.units ? `; единицы: ${res.units} → мм` : "; единицы не указаны — приняты мм";
@@ -2506,7 +2673,8 @@ function applyDxfImport(res: DxfParseResult): void {
   setStatus(
     `Импорт DXF: ${addedLines} ${pluralRu(addedLines, "линия", "линии", "линий")}, ` +
       `${addedCircles} ${pluralRu(addedCircles, "окружность", "окружности", "окружностей")}, ` +
-      `${addedArcs} ${pluralRu(addedArcs, "дуга", "дуги", "дуг")}` +
+      `${addedArcs} ${pluralRu(addedArcs, "дуга", "дуги", "дуг")}, ` +
+      `${addedSplines} ${pluralRu(addedSplines, "сплайн", "сплайна", "сплайнов")}` +
       `${unitNote}${skipNote}.`,
     "ok"
   );

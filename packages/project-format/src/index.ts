@@ -122,6 +122,7 @@ export function parseProject(text: string): ParsedProject {
         lines: Array.isArray(entry.lines) ? entry.lines : [],
         circles: Array.isArray(entry.circles) ? entry.circles : [],
         arcs: Array.isArray(entry.arcs) ? entry.arcs : [],
+        splines: Array.isArray(entry.splines) ? entry.splines : [],
         constraints: Array.isArray(entry.constraints) ? entry.constraints : []
       });
     }

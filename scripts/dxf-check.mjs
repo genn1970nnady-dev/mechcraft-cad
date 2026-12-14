@@ -47,4 +47,75 @@ assert.ok(cmPoly.lines.length > 2);
 assert.equal(parseDxf(withUnits(0, '0\nCIRCLE\n10\n0\n20\n0\n40\n1\n')).units, null);
 assert.throws(() => parseDxf(withUnits(99, '0\nLINE\n10\n0\n20\n0\n11\n1\n21\n1\n')), /неизвестные единицы/);
 assert.throws(() => parseDxf(`0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n0\nENDSEC\n${dxf('0\nLINE\n10\n0\n20\n0\n11\n1\n21\n1\n')}`), /отсутствует значение/);
+
+// SPLINE: fit-точки → нативная сущность; закрытый флаг; единицы.
+const splineFit = parseDxf(dxf(
+  '0\nSPLINE\n70\n8\n71\n3\n72\n0\n73\n0\n74\n3\n' +
+  '11\n0\n21\n0\n31\n0\n11\n20\n21\n30\n31\n0\n11\n40\n21\n0\n31\n0\n'
+));
+assert.equal(splineFit.splines.length, 1, 'fit-точки → нативный сплайн');
+assert.equal(splineFit.splines[0].points.length, 3);
+assert.equal(splineFit.splines[0].closed, false);
+const splineClosed = parseDxf(dxf(
+  '0\nSPLINE\n70\n9\n71\n3\n74\n3\n' +
+  '11\n0\n21\n0\n31\n0\n11\n15\n21\n25\n31\n0\n11\n30\n21\n0\n31\n0\n'
+));
+assert.equal(splineClosed.splines[0].closed, true, 'флаг 70=9 → closed');
+const splineUnits = parseDxf(withUnits(5, '0\nSPLINE\n70\n8\n71\n3\n74\n2\n11\n1\n21\n2\n31\n0\n11\n3\n21\n4\n31\n0\n'));
+assert.ok(Math.abs(splineUnits.lines[0].x2 - 30) < 1e-10, 'fit-точки масштабируются единицами (см→мм)');
+assert.deepEqual(splineUnits.lines[0], { x1: 10, y1: 20, x2: 30, y2: 40 }, 'две fit-точки → отрезок в мм');
+assert.equal(splineUnits.splines.length, 0);
+
+// SPLINE: только контрольные точки → точный de Boor (кубический Безье на
+// зажатом векторе [0,0,0,0,1,1,1,1]); B(0.5) = (P0+3P1+3P2+P3)/8.
+const ctrlSpline = parseDxf(dxf(
+  '0\nSPLINE\n70\n8\n71\n3\n72\n8\n73\n4\n74\n0\n' +
+  '10\n0\n20\n0\n30\n0\n10\n10\n20\n0\n30\n0\n10\n20\n20\n10\n30\n0\n10\n30\n20\n10\n30\n0\n' +
+  '40\n0\n40\n0\n40\n0\n40\n0\n40\n1\n40\n1\n40\n1\n40\n1\n'
+));
+assert.equal(ctrlSpline.splines.length, 0, 'без fit-точек сплайн-сущности нет');
+assert.ok(ctrlSpline.lines.length >= 12, `de Boor → отрезки (${ctrlSpline.lines.length})`);
+assert.ok(Math.hypot(ctrlSpline.lines[0].x1 - 0, ctrlSpline.lines[0].y1 - 0) < 1e-9, 'начало = P0');
+const last = ctrlSpline.lines.at(-1);
+assert.ok(Math.hypot(last.x2 - 30, last.y2 - 10) < 1e-9, 'конец = P3');
+assert.ok(
+  ctrlSpline.lines.some(l =>
+    Math.hypot((l.x1 + l.x2) / 2 - 15, (l.y1 + l.y2) / 2 - 5) < 1e-6 ||
+    Math.hypot(l.x1 - 15, l.y1 - 5) < 1e-6 || Math.hypot(l.x2 - 15, l.y2 - 5) < 1e-6
+  ),
+  'B(0.5) = (15, 5) для Безье P0(0,0) P1(10,0) P2(20,10) P3(30,10)'
+);
+// Замкнутый контрольный сплайн: контур возвращается в старт (последняя
+// контрольная точка совпадает с первой; 6 точек + степень 3 → 10 узлов).
+const ctrlClosed = parseDxf(dxf(
+  '0\nSPLINE\n70\n9\n71\n3\n72\n10\n73\n6\n74\n0\n' +
+  '10\n0\n20\n0\n10\n10\n20\n0\n10\n10\n20\n10\n10\n0\n20\n10\n10\n0\n20\n0\n10\n0\n20\n0\n' +
+  '40\n0\n40\n1\n40\n2\n40\n3\n40\n4\n40\n5\n40\n6\n40\n7\n40\n8\n40\n9\n'
+));
+const firstSeg = ctrlClosed.lines[0];
+const anyEndAtOrigin = ctrlClosed.lines.some(l => Math.hypot(l.x2 - 0, l.y2 - 0) < 1e-9 || Math.hypot(l.x1 - 0, l.y1 - 0) < 1e-9);
+assert.ok(ctrlClosed.lines.length > 0 && firstSeg.x1 === 0 && firstSeg.y1 === 0 && anyEndAtOrigin, 'замкнутый: контур возвращается в старт');
+
+// SPLINE: рациональная (weights ≠ 1) — честный пропуск, не молчаливая аппроксимация.
+const rational = parseDxf(dxf(
+  '0\nSPLINE\n70\n12\n71\n3\n72\n8\n73\n4\n74\n0\n' +
+  '10\n0\n20\n0\n10\n10\n20\n0\n10\n20\n20\n10\n10\n30\n20\n10\n' +
+  '40\n0\n40\n0\n40\n0\n40\n0\n40\n1\n40\n1\n40\n1\n40\n1\n41\n1\n41\n1\n41\n2\n41\n1\n'
+));
+assert.equal(rational.splines.length, 0);
+assert.equal(rational.lines.length, 0);
+assert.ok(rational.skipped.includes('SPLINE(рациональная)'));
+// SPLINE: битые данные (узлов меньше, чем нужно) → пропуск с предупреждением.
+const broken = parseDxf(dxf('0\nSPLINE\n70\n8\n71\n3\n72\n0\n73\n4\n74\n0\n10\n0\n20\n0\n10\n1\n20\n0\n10\n2\n20\n0\n10\n3\n20\n0\n'));
+assert.equal(broken.splines.length, 0);
+assert.ok(broken.skipped.includes('SPLINE(данные)'));
+// SPLINE: степень 1 (полилиния из контрольных точек) → точные отрезки.
+const deg1 = parseDxf(dxf(
+  '0\nSPLINE\n70\n8\n71\n1\n72\n5\n73\n3\n74\n0\n' +
+  '10\n0\n20\n0\n10\n10\n20\n0\n10\n10\n20\n10\n40\n0\n40\n0\n40\n0\n40\n1\n40\n1\n'
+));
+assert.deepEqual(deg1.lines, [
+  { x1: 0, y1: 0, x2: 10, y2: 0 },
+  { x1: 10, y1: 0, x2: 10, y2: 10 }
+], 'степень 1 → прямые отрезки');
 console.log('DXF checks: passed');

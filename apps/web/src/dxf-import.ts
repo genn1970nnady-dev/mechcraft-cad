@@ -2,7 +2,9 @@
  * Импорт DXF (ASCII, R12-совместимый) → сущности эскиза.
  *
  * Поддержаны: LINE, CIRCLE, ARC (нативная дуга эскиза), LWPOLYLINE и 2D POLYLINE
- * (включая bulge — сегменты дуги).
+ * (включая bulge — сегменты дуги), SPLINE (fit-точки → нативный сплайн эскиза;
+ * только контрольные точки — точное вычисление de Boor в отрезки; рациональные
+ * пропускаются с предупреждением).
  * $INSUNITS переводится в мм; при отсутствии или нуле единицы принимаются за мм.
  */
 
@@ -28,10 +30,17 @@ export interface DxfArc {
   sweep: number;
 }
 
+/** Сплайн с опорными точками (fit points) — переносится как нативная сущность. */
+export interface DxfSpline {
+  points: Array<{ x: number; y: number }>;
+  closed: boolean;
+}
+
 export interface DxfParseResult {
   lines: DxfLine[];
   circles: DxfCircle[];
   arcs: DxfArc[];
+  splines: DxfSpline[];
   /** Типы сущностей, которые не поддержаны (для статуса). */
   skipped: string[];
   /** Число прочитанных сущностей ENTITIES. */
@@ -120,6 +129,170 @@ function bulgeSegment(
   arcToSegments(cx, cy, r, start, theta, out, budget);
 }
 
+/** Точка на B-сплайне (de Boor, span k: knots[k] ≤ t < knots[k+1], k ≥ degree). */
+function deBoorPoint(
+  ctrl: Array<{ x: number; y: number }>,
+  knots: number[],
+  degree: number,
+  k: number,
+  t: number
+): { x: number; y: number } {
+  const d = ctrl.slice(k - degree, k + 1);
+  for (let r = 1; r <= degree; r++) {
+    for (let j = degree; j >= r; j--) {
+      const i = k - degree + j;
+      const den = knots[i + degree - r + 1] - knots[i];
+      const alpha = den > 1e-12 ? (t - knots[i]) / den : 1;
+      d[j] = {
+        x: (1 - alpha) * d[j - 1].x + alpha * d[j].x,
+        y: (1 - alpha) * d[j - 1].y + alpha * d[j].y
+      };
+    }
+  }
+  return d[degree];
+}
+
+/**
+ * B-сплайн по контрольным точкам → отрезки (точная геометрия с шагом по
+ * хорде ~0.1 мм, как у дуг). Нерациональные только: weights ≠ 1 не допускаются.
+ * Кратные узлы во внутренних областях дают alpha=1 (вырожденный шаг) —
+ * это корректное поведение de Boor, сегмент не теряется.
+ */
+function bsplineToSegments(
+  ctrl: Array<{ x: number; y: number }>,
+  knots: number[],
+  degree: number,
+  out: DxfLine[],
+  budget: { left: number }
+): void {
+  const n = ctrl.length;
+  const t0 = knots[degree];
+  const t1 = knots[n];
+  if (!Number.isFinite(t0) || !Number.isFinite(t1) || !(t1 > t0)) {
+    throw new Error("DXF SPLINE: некорректный узловой вектор");
+  }
+  // Число интервалов узлов внутри домена (кратные узлы не растягивают кривую).
+  let spans = 0;
+  for (let i = degree; i < n; i++) if (knots[i + 1] > knots[i]) spans++;
+  const steps = Math.max(spans * 12, 1);
+  if (steps > budget.left) throw new Error(`DXF слишком сложный: более ${MAX_SEGMENTS} сегментов`);
+  budget.left -= steps;
+  let px = ctrl[0].x;
+  let py = ctrl[0].y;
+  for (let s = 1; s <= steps; s++) {
+    const t = t0 + ((t1 - t0) * s) / steps;
+    let k = degree;
+    for (let i = degree; i < n; i++) {
+      if (knots[i] <= t && t < knots[i + 1]) {
+        k = i;
+        break;
+      }
+    }
+    if (t >= t1) k = n - 1;
+    const p = deBoorPoint(ctrl, knots, degree, k, Math.min(t, t1));
+    if (Math.hypot(p.x - px, p.y - py) > 1e-12) {
+      out.push({ x1: px, y1: py, x2: p.x, y2: p.y });
+      px = p.x;
+      py = p.y;
+    }
+  }
+}
+
+/** Разбирает SPLINE: fit-точки → нативный сплайн, контрольные точки → de Boor. */
+function parseSpline(
+  ent: RawEntity,
+  first: (code: number) => number,
+  result: DxfParseResult,
+  budget: { left: number }
+): void {
+  const flagsRaw = first(70);
+  const flags = Number.isFinite(flagsRaw) ? Math.round(flagsRaw) : 0;
+  const closed = (flags & 1) !== 0;
+  const degreeRaw = first(71);
+  const degree = Number.isFinite(degreeRaw) ? Math.round(degreeRaw) : 3;
+
+  // Веса: нерациональные только (weights ≠ 1 меняют геометрию — не аппроксимируем).
+  const weights = ent.codes.get(41)?.map(Number) ?? [];
+  if (weights.some(w => Number.isFinite(w) && Math.abs(w - 1) > 1e-9)) {
+    result.skipped.push("SPLINE(рациональная)");
+    return;
+  }
+
+  // Точки идут тройками (10/20/30 для контрольных, 11/21/31 для fit).
+  const readPts = (xCode: number, yCode: number, zCode: number): Array<{ x: number; y: number; z: number }> => {
+    const pts: Array<{ x: number; y: number; z: number }> = [];
+    let cur: { x: number; y: number; z: number } | null = null;
+    for (const [code, value] of ent.pairs) {
+      if (code === xCode) {
+        cur = { x: Number(value), y: NaN, z: 0 };
+        pts.push(cur);
+      } else if (code === yCode && cur) {
+        cur.y = Number(value);
+      } else if (code === zCode && cur) {
+        cur.z = Number(value);
+      }
+    }
+    return pts;
+  };
+
+  const fitRaw = readPts(11, 21, 31);
+  if (fitRaw.some(p => Number.isFinite(p.x) && Number.isFinite(p.y) && (!Number.isFinite(p.z) || Math.abs(p.z) > 1e-9))) {
+    result.skipped.push("SPLINE(3D)");
+    return;
+  }
+  const fit = fitRaw.filter(p => Number.isFinite(p.x) && Number.isFinite(p.y));
+  if (fit.length >= 3) {
+    result.splines.push({ points: fit, closed });
+    return;
+  }
+  if (fit.length === 2) {
+    // Две опорные точки — это отрезок, не сплайн.
+    result.lines.push({ x1: fit[0].x, y1: fit[0].y, x2: fit[1].x, y2: fit[1].y });
+    budget.left--;
+    if (budget.left < 0) throw new Error(`DXF слишком сложный: более ${MAX_SEGMENTS} сегментов`);
+    return;
+  }
+
+  const ctrlRaw = readPts(10, 20, 30);
+  if (ctrlRaw.some(p => Number.isFinite(p.x) && Number.isFinite(p.y) && (!Number.isFinite(p.z) || Math.abs(p.z) > 1e-9))) {
+    result.skipped.push("SPLINE(3D)");
+    return;
+  }
+  const ctrl = ctrlRaw.filter(p => Number.isFinite(p.x) && Number.isFinite(p.y));
+  if (fitRaw.length === 1 && fit.length === 1) {
+    result.skipped.push("SPLINE(точек)");
+    return;
+  }
+  const knots = (ent.codes.get(40) ?? []).map(Number).filter(Number.isFinite);
+  if (ctrl.length >= 2 && knots.length === ctrl.length + degree + 1) {
+    if (degree <= 1) {
+      const count = closed ? ctrl.length : ctrl.length - 1;
+      for (let i = 0; i < count; i++) {
+        const a = ctrl[i];
+        const b = ctrl[(i + 1) % ctrl.length];
+        if (budget.left < 1) throw new Error(`DXF слишком сложный: более ${MAX_SEGMENTS} сегментов`);
+        budget.left--;
+        result.lines.push({ x1: a.x, y1: a.y, x2: b.x, y2: b.y });
+      }
+      return;
+    }
+    if (ctrl.length > degree && degree >= 2 && degree <= 5) {
+      bsplineToSegments(ctrl, knots, degree, result.lines, budget);
+      if (closed) {
+        const a = ctrl[ctrl.length - 1];
+        const b = ctrl[0];
+        if (Math.hypot(a.x - b.x, a.y - b.y) > 1e-9) {
+          if (budget.left < 1) throw new Error(`DXF слишком сложный: более ${MAX_SEGMENTS} сегментов`);
+          budget.left--;
+          result.lines.push({ x1: a.x, y1: a.y, x2: b.x, y2: b.y });
+        }
+      }
+      return;
+    }
+  }
+  result.skipped.push("SPLINE(данные)");
+}
+
 interface RawEntity {
   type: string;
   codes: Map<number, string[]>;
@@ -170,6 +343,8 @@ function flushEntity(
     } else {
       result.skipped.push("ARC(данные)");
     }
+  } else if (ent.type === "SPLINE") {
+    parseSpline(ent, first, result, segmentBudget);
   } else if (ent.type === "LWPOLYLINE") {
     const vertices: Array<{ x: number; y: number; bulge: number }> = [];
     for (const [code, value] of ent.pairs) {
@@ -196,7 +371,7 @@ function flushEntity(
 
 /** Разбирает ASCII-DXF и возвращает линии/окружности для эскиза. Бросает Error по-русски. */
 export function parseDxf(text: string): DxfParseResult {
-  const result: DxfParseResult = { lines: [], circles: [], arcs: [], skipped: [], entities: 0, units: null };
+  const result: DxfParseResult = { lines: [], circles: [], arcs: [], splines: [], skipped: [], entities: 0, units: null };
   const rows = text.split(/\r\n|\r|\n/);
   if (rows.length < 4) throw new Error("Не удалось прочитать DXF: файл слишком короткий");
 
