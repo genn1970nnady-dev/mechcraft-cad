@@ -118,6 +118,11 @@ app.innerHTML = `
           <label><input id="fcurveClosed" type="checkbox" checked> замкнуть</label>
           <button id="fcurveBuild" title="Сэмплы X(t), Y(t) → сплайн эскиза; замкнутая кривая образует контур">Построить</button>
         </div>
+        <div class="btnrow mobile-sketch-actions" aria-label="Сенсорные действия эскиза">
+          <button id="touchMulti" type="button" aria-pressed="false" title="Выбор нескольких объектов без клавиши Shift">Мультивыбор</button>
+          <button id="touchFinish" type="button" title="Завершить цепочку или сплайн">Завершить</button>
+          <button id="touchCancel" type="button" title="Отменить текущий инструмент">Отмена</button>
+        </div>
         <h2>Ограничения и размеры</h2>
         <div class="btnrow">
           <button id="cDistance" disabled>Расстояние</button>
@@ -353,6 +358,7 @@ let splinePts: string[] = [];
 /** Лимит опорных точек сплайна — буфер превью 1024 вершин не переполнить. */
 const SPLINE_MAX_POINTS = 30;
 let dragState: { id: string; moved: boolean; startX: number; startY: number } | null = null;
+let touchMulti = false;
 let downPos: { x: number; y: number } | null = null;
 let cursorWorld: THREE.Vector3 | null = null;
 
@@ -2292,7 +2298,7 @@ window.addEventListener("pointerup", e => {
       rebuild();
       if (snapped) renderConstraints();
     } else {
-      if (e.shiftKey) {
+      if (e.shiftKey || (e.pointerType === "touch" && touchMulti)) {
         if (selection.has(id)) selection.delete(id);
         else selection.add(id);
       } else {
@@ -2314,7 +2320,7 @@ window.addEventListener("pointerup", e => {
     return; // это было панорамирование/другое действие
   }
   downPos = null;
-  handleToolClick(pos.x, pos.y, world, e.shiftKey);
+  handleToolClick(pos.x, pos.y, world, e.shiftKey || (e.pointerType === "touch" && touchMulti));
 });
 
 renderer.domElement.addEventListener("contextmenu", e => {
@@ -2429,6 +2435,24 @@ el<HTMLButtonElement>("#addHole").addEventListener("click", () => {
     `Отверстие №${idx} добавлено (Ø${p.d}, насквозь) — задайте X, Y, Ø и глубину в списке справа (0 — насквозь).`,
     "ok"
   );
+});
+
+el<HTMLButtonElement>("#touchMulti").addEventListener("click", () => {
+  touchMulti = !touchMulti;
+  el<HTMLButtonElement>("#touchMulti").setAttribute("aria-pressed", String(touchMulti));
+  setStatus(touchMulti ? "Мультивыбор включён: касайтесь нескольких объектов." : "Мультивыбор выключен.");
+});
+el<HTMLButtonElement>("#touchFinish").addEventListener("click", () => {
+  if (mode !== "sketch") return;
+  if (tool === "spline") commitSpline();
+  else if (chainStartId) { finishChain(); setStatus("Цепочка завершена.", "ok"); }
+  else setStatus("Нет цепочки для завершения.");
+});
+el<HTMLButtonElement>("#touchCancel").addEventListener("click", () => {
+  if (mode !== "sketch") return;
+  cancelPending();
+  setTool("select");
+  setStatus("Текущий инструмент отменён.");
 });
 
 el<HTMLButtonElement>("#modeModel").addEventListener("click", () => setMode("model"));

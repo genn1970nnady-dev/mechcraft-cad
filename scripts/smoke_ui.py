@@ -1150,6 +1150,42 @@ with sync_playwright() as p:
     check("мобильный экран: панели закрываются", not mobile_page.is_visible(".panel.left") and not mobile_page.is_visible(".panel.right"))
     mobile_page.close()
 
+    # Реальные touch pointer-события: рисование и множественный выбор без Shift.
+    touch_page = browser.new_page(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
+    touch_page.goto(URL, wait_until="networkidle")
+    touch_page.click("#new")
+    touch_page.click("#mobileTools")
+    touch_page.click("#modeSketch")
+    touch_page.click('button[data-tool="rect"]')
+    touch_page.click("#mobileView")
+    touch_box = touch_page.locator("#viewport").bounding_box()
+    tx = touch_box["x"] + touch_box["width"] / 2
+    ty = touch_box["y"] + touch_box["height"] / 2
+    touch_page.touchscreen.tap(tx - 70, ty - 70)
+    touch_page.touchscreen.tap(tx + 70, ty + 70)
+    touch_page.wait_for_timeout(400)
+    touch_page.click("#mobileTools")
+    check("touch: прямоугольник из двух касаний", "4 лин" in (touch_page.text_content("#tree") or ""))
+    touch_page.click("#touchMulti")
+    touch_page.click('button[data-tool="select"]')
+    touch_page.click("#mobileView")
+    touch_page.touchscreen.tap(tx - 70, ty - 70)
+    touch_page.touchscreen.tap(tx + 70, ty - 70)
+    touch_page.click("#mobileTools")
+    check("touch: мультивыбор двух точек", touch_page.is_enabled("#cDistance"))
+    touch_page.click("#touchMulti")
+    touch_page.click("#new")
+    touch_page.click('button[data-tool="spline"]')
+    touch_page.click("#mobileView")
+    for dx, dy in [(-80, 20), (0, -65), (80, 20)]:
+        touch_page.touchscreen.tap(tx + dx, ty + dy)
+    touch_page.click("#mobileTools")
+    touch_page.click("#touchFinish")
+    check("touch: завершение сплайна кнопкой", "1 сплайн" in (touch_page.text_content("#tree") or ""))
+    touch_page.click("#touchCancel")
+    check("touch: отмена возвращает инструмент выбора", "active" in (touch_page.get_attribute('button[data-tool="select"]', "class") or ""))
+    touch_page.close()
+
     # Политика «без облака»: приложение не ходит никуда, кроме локального сервера
     check(
         "офлайн-политика: внешних запросов нет",

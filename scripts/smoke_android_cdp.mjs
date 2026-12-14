@@ -103,8 +103,27 @@ for (let i = 0; i < 30; i++) {
   if (opened?.status?.includes('Проект открыт')) break;
   await pause(1000);
 }
-ws.close();
 if (!opened?.status?.includes('Проект открыт')) throw new Error('Проект не открыт: ' + JSON.stringify(opened) + ' UI: ' + screen().slice(0, 20000) + ' logs: ' + adb('logcat', '-d', '-s', 'MechCraft:I', 'chromium:E').slice(-6000));
 const restored = Number(opened.readout.match(/Объём:\s*([\d.]+)/)?.[1]);
 if (!(Math.abs(restored - volume) < 1)) throw new Error(`Объём после открытия: ${restored}, ожидался ${volume}`);
-console.log('Android emulator: модель, OCCT, панели и системные диалоги сохранения/открытия — ok');
+// Два настоящих касания эмулятора по холсту после выбора инструмента.
+const geometry = await evaluate(`(() => {
+  document.querySelector('#new').click();
+  document.querySelector('#modeSketch').click();
+  document.querySelector('[data-tool="rect"]').click();
+  document.querySelector('#mobileView').click();
+  const r = document.querySelector('#viewport').getBoundingClientRect();
+  return JSON.stringify({x:r.x + r.width / 2, y:r.y + r.height / 2, width:innerWidth});
+})()`);
+const position = JSON.parse(geometry.result.result.value);
+const size = adb('shell', 'wm', 'size').match(/(?:Override|Physical) size: (\d+)x(\d+)/);
+if (!size) throw new Error('Не удалось определить размер экрана эмулятора');
+const factor = Number(size[1]) / position.width;
+const tap = (x, y) => adb('shell', 'input', 'tap', String(Math.round(x * factor)), String(Math.round(y * factor)));
+tap(position.x - 50, position.y - 50);
+tap(position.x + 50, position.y + 50);
+await pause(1500);
+const tree = await evaluate("document.querySelector('#tree').textContent");
+ws.close();
+if (!tree.result.result.value.includes('4 лин')) throw new Error('Touch-рисование не создало прямоугольник: ' + tree.result.result.value);
+console.log('Android emulator: модель, OCCT, touch и системные диалоги сохранения/открытия — ok');
