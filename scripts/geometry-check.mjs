@@ -772,5 +772,48 @@ console.log("");
   check("IGES fillet+chamfer → ошибка", !!both && /одновременно/.test(both), both ? both.slice(0, 40) : "не бросил");
 }
 
+// ===========================================================================
+// Импорт STEP/IGES: roundtrip, экспорт импорта, ошибки
+// ===========================================================================
+{
+  await initOcct();
+  const k = createLocalKernel();
+  const rect = (x0, y0, x1, y1) => ({ kind: "polygon", points: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]] });
+  const base = [rect(0, 0, 60, 40)];
+  const volOf = (res) => k.measure(res.mesh).volume;
+
+  // STEP roundtrip: экспорт → импорт → точный объём
+  const stepText = k.exportStep(base, [], 12, {});
+  const stepBack = k.importShapeText(stepText, "step");
+  check("импорт STEP: roundtrip 28800", Math.abs(volOf(stepBack) - 28800) < 0.5, volOf(stepBack).toFixed(2));
+
+  // IGES roundtrip (после Canonize-фикса стен призмы)
+  const igesText = k.exportIges(base, [], 12, {});
+  const igesBack = k.importShapeText(igesText, "iges");
+  check("импорт IGES: roundtrip 28800", Math.abs(volOf(igesBack) - 28800) < 0.5, volOf(igesBack).toFixed(2));
+
+  // Экспорт импорта в другой формат
+  const toIges = k.exportImported(stepText, "step", "iges");
+  const igFlags = new Set(toIges.split("\n").filter(l => l.length >= 73).map(l => l[72]));
+  check("STEP→IGES: секции S/G/D/P/T", ["S","G","D","P","T"].every(c => igFlags.has(c)), `len=${toIges.length}`);
+
+  const toStep = k.exportImported(igesText, "iges", "step");
+  check("IGES→STEP: ISO-10303-21", toStep.startsWith("ISO-10303-21") && toStep.length > 2000, `len=${toStep.length}`);
+
+  // Мусорный файл — честная русская ошибка
+  const junk = (() => {
+    try { k.importShapeText("это не STEP и не IGES вообще", "step"); return null; }
+    catch (e) { return e.message; }
+  })();
+  check("импорт мусора → ошибка", !!junk && /не распознан/.test(junk), junk ? junk.slice(0, 40) : "не бросил");
+
+  // Пустой текст
+  const empty = (() => {
+    try { k.importShapeText("", "iges"); return null; }
+    catch (e) { return e.message; }
+  })();
+  check("импорт пустого файла → ошибка", !!empty && /слишком мал/.test(empty), empty ? empty.slice(0, 40) : "не бросил");
+}
+
 console.log(`Итого: ${passed} ok, ${failed} fail`);
 if (failed > 0) process.exit(1);

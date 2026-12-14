@@ -31,6 +31,8 @@ import {
   occtBuildRevolveSolid,
   occtBuildRevolveStep,
   occtBuildRevolveIges,
+  occtImportMeshText,
+  occtExportImportedText,
   occtModule,
 } from "./occt.js";
 export { initOcct, occtReady, occtModule };
@@ -149,6 +151,10 @@ export interface CadKernel {
     depth: number,
     options?: ExportStepOptions
   ): string;
+  /** Текст STEP/IGES → меш (терминальное тело импорта, OCCT). */
+  importShapeText(text: string, format: "step" | "iges"): ExtrudeResult;
+  /** Импортированное тело → текст STEP/IGES (roundtrip-экспорт). */
+  exportImported(text: string, format: "step" | "iges", out: "step" | "iges"): string;
 }
 
 const CIRCLE_SEGMENTS = 64;
@@ -659,6 +665,26 @@ export function createLocalKernel(): CadKernel {
       options?: ExportStepOptions
     ): string {
       return runExport(baseLoops, cutLoops, depth, options, "iges");
+    },
+
+    importShapeText(text: string, format: "step" | "iges"): ExtrudeResult {
+      if (!occtReady()) {
+        throw new Error("Импорт требует OCCT-движок — OCCT не загружен");
+      }
+      const warnings: string[] = [];
+      const mesh = occtImportMeshText(text, format === "iges" ? "iges" : "step");
+      return { mesh, outlineCount: 1, holeCount: 0, warnings };
+    },
+
+    exportImported(text: string, format: "step" | "iges", out: "step" | "iges"): string {
+      if (!occtReady()) {
+        throw new Error("Экспорт импортированного тела требует OCCT-движок — OCCT не загружен");
+      }
+      return occtExportImportedText(
+        text,
+        format === "iges" ? "iges" : "step",
+        out === "iges" ? "iges" : "step"
+      );
     },
 
     revolveProfile(

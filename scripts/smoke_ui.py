@@ -563,6 +563,66 @@ with sync_playwright() as p:
         st_bad[:160],
     )
 
+    # Импорт STEP/IGES: roundtrip через UI (экспорт тела → импорт обратно)
+    page.click("#modeModel")
+    page.wait_for_timeout(500)
+    v_dxf = volume_of(page.text_content("#readout") or "")
+    check("база для импорта: объём DXF-тела", v_dxf is not None and v_dxf > 0, str(v_dxf))
+
+    with page.expect_download(timeout=120000) as dls:
+        page.click("#exportStep")
+    step_path = dls.value.path()
+    page.set_input_files("#stepInput", step_path)
+    page.wait_for_timeout(3000)
+    st_imp = page.text_content("#status") or ""
+    v_imp = volume_of(page.text_content("#readout") or "")
+    check("импорт STEP: статус", "Импорт STEP" in st_imp, st_imp[:160])
+    check(
+        "импорт STEP: объём совпал с исходным",
+        v_imp is not None and v_dxf is not None and abs(v_imp - v_dxf) < v_dxf * 0.01,
+        f"{v_imp} vs {v_dxf}",
+    )
+    tree_imp = page.text_content("#tree") or ""
+    check("дерево: пункт «Импорт STEP»", "Импорт STEP" in tree_imp, tree_imp[:200])
+
+    with page.expect_download(timeout=120000) as dls2:
+        page.click("#exportStep")
+    head_imp = open(dls2.value.path(), "rb").read(16)
+    check("STEP из импорта: ISO-10303-21", head_imp.startswith(b"ISO-10303-21"), repr(head_imp[:16]))
+
+    with page.expect_download(timeout=120000) as dli:
+        page.click("#exportIges")
+    iges_path = dli.value.path()
+    page.set_input_files("#igesInput", iges_path)
+    page.wait_for_timeout(3000)
+    st_ig = page.text_content("#status") or ""
+    v_ig = volume_of(page.text_content("#readout") or "")
+    check("импорт IGES: статус", "Импорт IGES" in st_ig, st_ig[:160])
+    check(
+        "импорт IGES: объём совпал",
+        v_ig is not None and v_dxf is not None and abs(v_ig - v_dxf) < v_dxf * 0.01,
+        f"{v_ig} vs {v_dxf}",
+    )
+
+    junk_path = os.path.join(tempfile.gettempdir(), "mc-junk.step")
+    with open(junk_path, "w", encoding="utf-8") as fh:
+        fh.write("this is not a STEP file at all, really")
+    page.set_input_files("#stepInput", junk_path)
+    page.wait_for_timeout(1500)
+    st_junk = page.text_content("#status") or ""
+    check("импорт мусора → ошибка", "не распознан" in st_junk, st_junk[:160])
+
+    page.click('button[data-remove="import"]')
+    page.wait_for_timeout(1500)
+    st_rm = page.text_content("#status") or ""
+    v_rm = volume_of(page.text_content("#readout") or "")
+    check("удаление импорта: статус", "Импорт удалён" in st_rm, st_rm[:160])
+    check(
+        "удаление импорта: тело вернулось из эскиза",
+        v_rm is not None and v_dxf is not None and abs(v_rm - v_dxf) < 1.0,
+        f"{v_rm} vs {v_dxf}",
+    )
+
     # Политика «без облака»: приложение не ходит никуда, кроме локального сервера
     check(
         "офлайн-политика: внешних запросов нет",

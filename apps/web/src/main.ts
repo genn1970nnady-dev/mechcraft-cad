@@ -78,6 +78,10 @@ app.innerHTML = `
           <button id="exportDxf" title="Экспорт активного эскиза в DXF (R12, мм)">DXF</button>
           <button id="importDxf" title="Импорт DXF (R12, мм) в активный эскиз">Импорт DXF</button>
           <input id="dxfInput" type="file" accept=".dxf,application/dxf,image/vnd.dxf">
+          <button id="importStep" title="Импорт тела STEP (OCCT)">Импорт STEP</button>
+          <input id="stepInput" type="file" accept=".step,.stp,application/step">
+          <button id="importIges" title="Импорт тела IGES (OCCT)">Импорт IGES</button>
+          <input id="igesInput" type="file" accept=".iges,.igs,model/iges">
         </div>
         <h2>Ограничения и размеры</h2>
         <div class="btnrow">
@@ -146,6 +150,8 @@ const opPrism = el<HTMLButtonElement>("#opPrism");
 const opRevolve = el<HTMLButtonElement>("#opRevolve");
 const fileInput = el<HTMLInputElement>("#fileInput");
 const dxfInput = el<HTMLInputElement>("#dxfInput");
+const stepInput = el<HTMLInputElement>("#stepInput");
+const igesInput = el<HTMLInputElement>("#igesInput");
 const materialSelect = el<HTMLSelectElement>("#material");
 const undoBtn = el<HTMLButtonElement>("#undo");
 const redoBtn = el<HTMLButtonElement>("#redo");
@@ -251,6 +257,8 @@ const selection = new Set<string>();
 let lastSolve: SolveResult | null = null;
 let solidMesh: THREE.Mesh | null = null;
 let currentMeshData: MeshData | null = null;
+/** Кэш разобранного импорта: каждый rebuild заново не парсит STEP/IGES. */
+let shapeImportCache: { src: string; format: string; mesh: MeshData } | null = null;
 
 // Материалы (плотность, г/см³)
 const MATERIALS: Record<string, { name: string; density: number }> = {
@@ -411,6 +419,14 @@ function renderTree(): void {
       <button class="treeremove" data-remove="cut" title="Удалить вырез">✕</button>
     </div>`
     : "";
+  const importNodeRef = graph.nodes.find(n => n.kind === "import");
+  const importItem = importNodeRef
+    ? `<div class="treeitem${importNodeRef.suppressed ? " muted" : ""}" data-node="import">
+      <span>📥 Импорт ${String(importNodeRef.parameters.format) === "iges" ? "IGES" : "STEP"}</span>
+      <button class="treemute" data-suppress="import" title="Подавить/включить импорт">${importNodeRef.suppressed ? "○" : "●"}</button>
+      <button class="treeremove" data-remove="import" title="Удалить импорт">✕</button>
+    </div>`
+    : "";
   treeEl.innerHTML = `
     <div class="treeitem ${mode === "sketch" && !editingCut ? "active" : ""}" data-node="sketch">
       <span>✏️ Эскиз 1</span>
@@ -420,7 +436,7 @@ function renderTree(): void {
       <span>${opNow === "revolve" ? `🧱 Вращение ${rvNow.angleDeg}°` : "🧱 Выдавливание"}</span>
       <span class="muted">${opNow === "revolve" ? `ось ${rvNow.axis}` : hasSolid ? `${extrudeDepth()} мм` : "—"}</span>
       <button class="treemute" data-suppress="extrude" title="Подавить/включить выдавливание">${extrudeSuppressed ? "○" : "●"}</button>
-    </div>${cutItem}`;
+    </div>${cutItem}${importItem}`;
   treeEl.querySelectorAll<HTMLElement>(".treeitem").forEach(item => {
     item.addEventListener("click", () => {
       const node = item.dataset.node;
@@ -430,12 +446,28 @@ function renderTree(): void {
       } else if (node === "sketch-cut") {
         setActiveSketch(true);
         setMode("sketch");
+      } else if (node === "import") {
+        setMode("model");
       } else setMode("model");
     });
   });
   treeEl.querySelectorAll<HTMLButtonElement>(".treeremove").forEach(btn => {
     btn.addEventListener("click", e => {
       e.stopPropagation();
+      if (btn.dataset.remove === "import") {
+        const imp = graph.nodes.find(n => n.kind === "import");
+        if (!imp) return;
+        const resImp = removeFeature(graph, imp.id);
+        if (!resImp.removed) {
+          setStatus(resImp.reason ?? "Нельзя удалить операцию", "error");
+          return;
+        }
+        graph = resImp.graph;
+        shapeImportCache = null;
+        rebuild();
+        setStatus("Импорт удалён — тело строится из эскиза.", "ok");
+        return;
+      }
       if (btn.dataset.remove !== "cut") return;
       const cutNode = graph.nodes.find(n => n.kind === "cut");
       if (!cutNode) return;
@@ -465,6 +497,10 @@ function renderTree(): void {
       rebuild();
       if (kind === "cut" && willSuppress) {
         setStatus("Вырез подавлен — тело без вычитания.", "ok");
+      } else if (kind === "import" && willSuppress) {
+        setStatus("Импорт подавлен — тело строится из эскиза.", "ok");
+      } else if (kind === "import" && !willSuppress) {
+        shapeImportCache = null;
       }
     });
   });
@@ -1399,6 +1435,38 @@ function rebuildCore(): void {
     return;
   }
 
+  // Импорт STEP/IGES: терминальное тело из файла — приоритет над эскизным телом.
+  const importNode = graph.nodes.find(n => n.kind === "import");
+  if (importNode && !importNode.suppressed) {
+    try {
+      const fmt: "step" | "iges" =
+        String(importNode.parameters.format) === "iges" ? "iges" : "step";
+      const src = String(importNode.parameters.source ?? "");
+      let mesh: MeshData;
+      if (shapeImportCache && shapeImportCache.src === src && shapeImportCache.format === fmt) {
+        mesh = shapeImportCache.mesh;
+      } else {
+        mesh = kernel.importShapeText(src, fmt).mesh;
+        shapeImportCache = { src, format: fmt, mesh };
+      }
+      applyMesh(mesh);
+      syncVisibility();
+      const kb = Math.max(1, Math.round(src.length / 1024));
+      setStatus(
+        `Импорт ${fmt.toUpperCase()}: тело из файла (${kb} КБ) — эскиз и вырезы не применяются.`,
+        "ok"
+      );
+    } catch (err) {
+      clearSolid();
+      syncVisibility();
+      setStatus(err instanceof Error ? err.message : "Ошибка импорта", "error");
+    }
+    renderTree();
+    renderReadout();
+    updateActionButtons();
+    return;
+  }
+
   const extrudeNode = graph.nodes.find(n => n.kind === "extrude" || n.kind === "body");
   if (extrudeNode?.suppressed) {
     clearSolid();
@@ -2033,6 +2101,44 @@ dxfInput.addEventListener("change", async () => {
   }
   dxfInput.value = "";
 });
+el<HTMLButtonElement>("#importStep").addEventListener("click", () => stepInput.click());
+el<HTMLButtonElement>("#importIges").addEventListener("click", () => igesInput.click());
+
+/** Импорт STEP/IGES: валидация до записи, узел в графе, пересборка. */
+async function handleShapeImport(input: HTMLInputElement, format: "step" | "iges"): Promise<void> {
+  const file = input.files?.[0];
+  if (!file) return;
+  try {
+    const text = await file.text();
+    kernel.importShapeText(text, format); // валидация до записи в граф
+    shapeImportCache = null;
+    const existing = graph.nodes.find(n => n.kind === "import");
+    if (existing) {
+      graph = updateParameters(graph, existing.id, { format, source: text });
+      if (graph.nodes.find(n => n.id === existing.id)?.suppressed) {
+        graph = suppressFeature(graph, existing.id, false);
+      }
+    } else {
+      graph = addFeature(graph, {
+        id: "import-1",
+        kind: "import",
+        label: `Импорт ${format.toUpperCase()}`,
+        parameters: { format, source: text },
+        dependsOn: [],
+        suppressed: false,
+      });
+    }
+    setMode("model");
+    rebuild();
+  } catch (err) {
+    setStatus(err instanceof Error ? err.message : "Ошибка чтения файла", "error");
+  }
+  input.value = "";
+}
+
+stepInput.addEventListener("change", () => void handleShapeImport(stepInput, "step"));
+igesInput.addEventListener("change", () => void handleShapeImport(igesInput, "iges"));
+
 el<HTMLButtonElement>("#undo").addEventListener("click", undo);
 el<HTMLButtonElement>("#redo").addEventListener("click", redo);
 el<HTMLButtonElement>("#open").addEventListener("click", () => fileInput.click());
@@ -2060,6 +2166,16 @@ el<HTMLButtonElement>("#stl").addEventListener("click", () => {
 
 el<HTMLButtonElement>("#exportStep").addEventListener("click", () => {
   try {
+    const importNode = graph.nodes.find(n => n.kind === "import");
+    if (importNode && !importNode.suppressed) {
+      const fmt = String(importNode.parameters.format) === "iges" ? "iges" : "step";
+      const src = String(importNode.parameters.source ?? "");
+      const step = kernel.exportImported(src, fmt, "step");
+      download(new Blob([step], { type: "application/step" }), "mechcraft-part.step");
+      const kb = Math.max(1, Math.round(step.length / 1024));
+      setStatus(`STEP экспортирован (из импорта): ${kb} КБ.`, "ok");
+      return;
+    }
     const { loops } = extractProfileLoops(sketchBase);
     if (loops.length === 0) {
       setStatus("Нет контура для STEP-экспорта.", "error");
@@ -2083,6 +2199,16 @@ el<HTMLButtonElement>("#exportStep").addEventListener("click", () => {
 
 el<HTMLButtonElement>("#exportIges").addEventListener("click", () => {
   try {
+    const importNode = graph.nodes.find(n => n.kind === "import");
+    if (importNode && !importNode.suppressed) {
+      const fmt = String(importNode.parameters.format) === "iges" ? "iges" : "step";
+      const src = String(importNode.parameters.source ?? "");
+      const iges = kernel.exportImported(src, fmt, "iges");
+      download(new Blob([iges], { type: "application/iges" }), "mechcraft-part.iges");
+      const kb = Math.max(1, Math.round(iges.length / 1024));
+      setStatus(`IGES экспортирован (из импорта): ${kb} КБ.`, "ok");
+      return;
+    }
     const { loops } = extractProfileLoops(sketchBase);
     if (loops.length === 0) {
       setStatus("Нет контура для IGES-экспорта.", "error");

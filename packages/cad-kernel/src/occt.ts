@@ -210,7 +210,10 @@ function occtBuildWith<R>(
 
   const makePrism = (face: any, h: number): any => {
     const vec = mkVec(0, 0, h);
-    const pmk = T(new O.BRepPrimAPI_MakePrism_1(face, vec, false, false));
+    // Canonize=true: стены призмы становятся Geom_Plane, а не
+    // SurfaceOfLinearExtrusion — иначе IGES-писатель пишет их типом 122,
+    // который ридер OCCT не переводит в грани (roundtrip терял 4 стены).
+    const pmk = T(new O.BRepPrimAPI_MakePrism_1(face, vec, false, true));
     if (!pmk.IsDone()) throw new Error("Не удалось выполнить выдавливание (OCCT)");
     return T(pmk.Shape());
   };
@@ -647,4 +650,98 @@ function occtWriteIges(O: Occt, T: TrashFn, shape: any): string {
     throw new Error("IGES: записан пустой или неверный файл");
   }
   return text;
+}
+
+
+// ---------------------------------------------------------------------------
+// Импорт STEP/IGES: текст файла → shape → меш / повторный экспорт
+// ---------------------------------------------------------------------------
+
+/** Коллектор + доступ к движку для разовых операций (импорт). */
+function withOcct<R>(fn: (O: Occt, T: TrashFn) => R): R {
+  const O = oc;
+  if (!O) throw new Error("OCCT-движок не загружен");
+  const trash: Array<{ delete?: () => void }> = [];
+  const T: TrashFn = obj => {
+    if (obj) trash.push(obj);
+    return obj;
+  };
+  try {
+    return fn(O, T);
+  } finally {
+    for (const obj of trash) {
+      try {
+        obj.delete?.();
+      } catch {
+        /* у уже удалённых — игнорируем */
+      }
+    }
+  }
+}
+
+/** Текст STEP/IGES → TopoDS_Shape. Короткие имена файлов (≤10, UAF std::string). */
+function occtImportShape(O: Occt, T: TrashFn, text: string, format: "step" | "iges"): any {
+  const label = format.toUpperCase();
+  if (typeof text !== "string" || text.length < 20) {
+    throw new Error("Файл пуст или слишком мал для импорта");
+  }
+  const file = format === "iges" ? "/i.iges" : "/i.step";
+  try {
+    O.FS.writeFile(file, text);
+  } catch {
+    throw new Error(`${label}: не удалось прочитать файл`);
+  }
+  try {
+    const rd =
+      format === "iges" ? T(new O.IGESControl_Reader_1()) : T(new O.STEPControl_Reader_1());
+    let st: any;
+    try {
+      // У STEP-ридера метод ReadFile (без суффикса), у IGES — ReadFile_1.
+      st = typeof rd.ReadFile_1 === "function" ? rd.ReadFile_1(file) : rd.ReadFile(file);
+    } catch {
+      throw new Error(`${label}: файл не распознан`);
+    }
+    const done = O.IFSelect_ReturnStatus.IFSelect_RetDone;
+    if (st !== done) {
+      throw new Error(`${label}: файл не распознан`);
+    }
+    rd.TransferRoots();
+    const shape = T(rd.OneShape());
+    // Пустое тело нельзя тесселлять (wasm-краш) — проверяем наличие граней.
+    const exp = T(
+      new O.TopExp_Explorer_2(shape, O.TopAbs_ShapeEnum.TopAbs_FACE, O.TopAbs_ShapeEnum.TopAbs_SHAPE)
+    );
+    let faces = 0;
+    while (exp.More()) {
+      faces++;
+      exp.Next();
+    }
+    if (faces === 0) {
+      throw new Error(`${label}: в файле нет тел (пустая геометрия)`);
+    }
+    return shape;
+  } finally {
+    try {
+      O.FS.unlink(file);
+    } catch {
+      /* файла может не быть — не важно */
+    }
+  }
+}
+
+/** Текст STEP/IGES → меш (тесселяция OCCT). */
+export function occtImportMeshText(text: string, format: "step" | "iges"): MeshData {
+  return withOcct((O, T) => occtTessellate(O, T, occtImportShape(O, T, text, format)));
+}
+
+/** Импортированное тело → текст STEP/IGES (roundtrip-экспорт). */
+export function occtExportImportedText(
+  text: string,
+  format: "step" | "iges",
+  out: "step" | "iges"
+): string {
+  return withOcct((O, T) => {
+    const shape = occtImportShape(O, T, text, format);
+    return out === "step" ? occtWriteStep(O, T, shape) : occtWriteIges(O, T, shape);
+  });
 }

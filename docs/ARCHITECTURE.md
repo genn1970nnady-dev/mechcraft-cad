@@ -27,7 +27,16 @@ opencascade.js, LGPL-2.1) уже подключён для скруглений 
 мешалка падает на wasm). `occtBuildStep` пишет то же тело в ISO-10303-21 (запись —
 `WS().WriteFile_1`, короткое имя файла в MEMFS), `occtBuildIges` — в IGES
 (`IGESControl_Writer_1` → `Write_2(path, false)`, валидация по секциям S/G/D/P/T);
-оба формата идут через общий конвейер `runExport` (та же валидация, что для сборки). UI не меняется: контракт тот же.
+оба формата идут через общий конвейер `runExport` (та же валидация, что для сборки).
+
+Импорт STEP/IGES — `importShapeText`: текст файла → MEMFS (короткое имя ≤10
+символов) → `STEPControl_Reader`/`IGESControl_Reader` → проверка граней →
+тесселяция; `exportImported` пишет импортированное тело обратно в STEP/IGES.
+Валидация выполняется до записи узла `import` в граф; UI кэширует разбор.
+Важный фикс: `Canonize=true` в `BRepPrimAPI_MakePrism_1` — без него стены
+призмы остаются `Geom_SurfaceOfLinearExtrusion`, IGES-писатель пишет их
+типом 122, который ридер OCCT не переводит в грани (roundtrip терял 4 из 6
+граней, объём 9600 вместо 28800). UI не меняется: контракт тот же.
 
 С версии 1.2 ядро также умеет `extrudeProfileWithCuts` — planar boolean (2.5D)
 второго эскиза по телу (polygon-clipping, MIT), и `revolveProfile` — тело вращения
