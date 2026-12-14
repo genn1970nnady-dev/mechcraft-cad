@@ -29,6 +29,7 @@ import {
   suppressFeature
 } from "../packages/feature-graph/dist/index.js";
 import { parseProject, serializeProject } from "../packages/project-format/dist/index.js";
+import { parseFormula, sampleFormula } from "../packages/formula/dist/index.js";
 
 let passed = 0;
 let failed = 0;
@@ -1131,6 +1132,82 @@ console.log("");
       back.doc.sketches[0].splines[0].points.length === 4,
     JSON.stringify(back.doc.sketches[0].splines)
   );
+}
+
+// Кривая по формуле: парсер выражений, сэмплирование, контур, эталон объёма
+{
+  const val = (src, t = 0) => {
+    const r = parseFormula(src);
+    return r.ok ? r.fn(t) : NaN;
+  };
+  check("формула: приоритет 2+3*4^2 = 50", val("2+3*4^2") === 50, String(val("2+3*4^2")));
+  check("формула: -2^2 = -4 (степень сильнее унарного минуса)", val("-2^2") === -4, String(val("-2^2")));
+  check("формула: 2^-2 = 0.25", val("2^-2") === 0.25, String(val("2^-2")));
+  check("формула: 2^3^2 = 512 (правоассоциативно)", val("2^3^2") === 512, String(val("2^3^2")));
+  check("формула: sin(pi/2) = 1", Math.abs(val("sin(pi/2)") - 1) < 1e-15, String(val("sin(pi/2)")));
+  check("формула: min(3,5)+mod(7,4) = 6", val("min(3,5)+mod(7,4)") === 6, String(val("min(3,5)+mod(7,4)")));
+  const e1 = parseFormula("30*cos(t");
+  const e2 = parseFormula("foo(1)");
+  const e3 = parseFormula("2 3");
+  const e4 = parseFormula("sin()");
+  const e5 = parseFormula("   ");
+  check(
+    "формула: ошибки разбираются с позициями",
+    !e1.ok && /\)/.test(e1.error) &&
+      !e2.ok && /неизвестная функция/.test(e2.error) &&
+      !e3.ok && /лишний текст/.test(e3.error) &&
+      !e4.ok && /1 арг/.test(e4.error) &&
+      !e5.ok && /пуста/.test(e5.error),
+    `${e1.error}|${e2.error}|${e3.error}|${e4.error}|${e5.error}`
+  );
+
+  const fx = parseFormula("30*cos(t)");
+  const fy = parseFormula("20*sin(t)");
+  const closed = sampleFormula(fx.fn, fy.fn, 0, 2 * Math.PI, 48, true);
+  const open = sampleFormula(fx.fn, fy.fn, 0, 2 * Math.PI, 48, false);
+  check(
+    "кривая: замкнутая — 48 точек, конец не дублирует начало",
+    closed.ok && closed.points.length === 48 &&
+      Math.abs(closed.points[0][0] - 30) < 1e-9 && Math.abs(closed.points[0][1]) < 1e-9 &&
+      Math.hypot(closed.points[0][0] - closed.points[47][0], closed.points[0][1] - closed.points[47][1]) > 1,
+    closed.ok ? `n=${closed.points.length}` : closed.error
+  );
+  check(
+    "кривая: открытая — 49 точек с точными концами t0 и t1",
+    open.ok && open.points.length === 49 &&
+      Math.abs(open.points[0][0] - 30) < 1e-9 && Math.abs(open.points[48][0] - 30) < 1e-9,
+    open.ok ? `n=${open.points.length}` : open.error
+  );
+  const badFx = parseFormula("1/t");
+  const sing = sampleFormula(badFx.fn, fy.fn, 0, 2 * Math.PI, 48, true);
+  check(
+    "кривая: особая точка (1/t при t=0) → отказ с t",
+    !sing.ok && /не является числом/.test(sing.error),
+    sing.ok ? "unexpected ok" : sing.error
+  );
+
+  // Эталон: эллипс 30×20, 48 точек, замкнутый сплайн → контур → экструзия 12.
+  const skF = createSketch();
+  skF.points.push(...closed.points.map(([x, y], i) => ({ id: `f${i}`, x, y, fixed: i === 0 || undefined })));
+  skF.splines?.push({ id: "fs", points: closed.points.map((_, i) => `f${i}`), closed: true });
+  const resF = extractProfileLoops(skF);
+  check(
+    "кривая: замкнутый сплайн → 1 контур без ошибок",
+    resF.loops.length === 1 && resF.loops[0].kind === "polygon" && resF.issues.length === 0,
+    `contours=${resF.loops.length} kind=${resF.loops[0]?.kind} issues=${resF.issues.join(";")}`
+  );
+  if (occtReady && resF.loops.length === 1 && resF.loops[0].kind === "polygon") {
+    const k = createLocalKernel();
+    const vol = k.measure(k.extrudeProfile(resF.loops, 12).mesh).volume;
+    // Catmull-Rom по 48 точкам эллипса: погрешность площади 0.001% от π·600·12.
+    check(
+      "кривая: эталон эллипс-плита 22619.19",
+      Math.abs(vol - 22619.19) < 0.5,
+      `vol=${vol.toFixed(4)}`
+    );
+  } else {
+    check("кривая: эталон эллипс-плита (OCCT)", false, "OCCT не инициализирован или контур не собран");
+  }
 }
 
 // Отверстия (CutSpec): сквозь/карман, смешанные глубины, валидация, STEP

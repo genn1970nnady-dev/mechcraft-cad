@@ -987,6 +987,39 @@ with sync_playwright() as p:
         st_end[:160],
     )
 
+    # ── Кривая по формуле ────────────────────────────────────────────
+    # Дефолт: X=30*cos(t), Y=20*sin(t), t=0..2*pi, 48 точек, замкнуть —
+    # эллипс-плита глубиной 12; эталон совпадает с geometry-check (22619.19).
+    page.click("#new")
+    page.wait_for_timeout(500)
+    page.click("#modeSketch")
+    page.wait_for_timeout(400)
+    page.click("#fcurveBuild")
+    page.wait_for_timeout(1200)
+    st_fc = page.text_content("#status") or ""
+    check(
+        "кривая по формуле: статус построения",
+        "Кривая по формуле" in st_fc and "замкнута" in st_fc,
+        st_fc[:160],
+    )
+    v_fc = volume_of(page.text_content("#readout") or "")
+    check(
+        "кривая по формуле: объём эллипс-плиты ≈22619",
+        v_fc is not None and 22618 < v_fc < 22620,
+        str(v_fc),
+    )
+    # Ошибка разбора формулы → понятный статус, кривая не строится.
+    page.fill("#fcurveX", "30*cos(t")
+    page.click("#fcurveBuild")
+    page.wait_for_timeout(400)
+    st_fcerr = page.text_content("#status") or ""
+    check(
+        "кривая по формуле: ошибка разбора в статусе",
+        "Формула" in st_fcerr,
+        st_fcerr[:160],
+    )
+    page.fill("#fcurveX", "30*cos(t)")
+
     # ── Сквозь-отверстие при вращении ───────────────────────────────
     # Профиль (20,0)–(60,30) вокруг оси X: 113097.3 (как в geometry-check);
     # сквозь-отверстие Ø6 в центре вычитает полный тор: −2π·15·polyA ≈ −2660.6.

@@ -11,6 +11,7 @@
   },
   "dependencies": {
     "@mechcraft/cad-kernel": "*",
+    "@mechcraft/formula": "*",
     "@mechcraft/project-format": "*",
     "@mechcraft/sketch-solver": "*",
     "three": "^0.174.0",

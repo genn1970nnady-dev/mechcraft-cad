@@ -13,6 +13,7 @@ import {
 } from "@mechcraft/cad-kernel";
 import { parseDxf, type DxfParseResult } from "./dxf-import";
 import { dxfArcAngles } from "./dxf-arc";
+import { parseFormula, sampleFormula } from "@mechcraft/formula";
 import {
   addFeature,
   createFeatureGraph,
@@ -100,6 +101,22 @@ app.innerHTML = `
           <input id="stepInput" type="file" accept=".step,.stp,application/step">
           <button id="importIges" title="Импорт тела IGES (OCCT)">Импорт IGES</button>
           <input id="igesInput" type="file" accept=".iges,.igs,model/iges">
+        </div>
+        <h2>Кривая по формуле</h2>
+        <div class="rowfield" title="Выражение от t: sin cos tan asin acos atan atan2 abs sqrt exp log ln log10 log2 sinh cosh tanh floor ceil round sign min max pow mod; константы pi, tau, e; ^ — степень">
+          X(t) <input id="fcurveX" type="text" value="30*cos(t)" aria-label="Формула X(t)">
+        </div>
+        <div class="rowfield">
+          Y(t) <input id="fcurveY" type="text" value="20*sin(t)" aria-label="Формула Y(t)">
+        </div>
+        <div class="rowfield">
+          t от <input id="fcurveT0" type="text" value="0" aria-label="Начало параметра t">
+          до <input id="fcurveT1" type="text" value="2*pi" aria-label="Конец параметра t">
+        </div>
+        <div class="rowfield">
+          точек <input id="fcurveN" type="number" min="4" max="2000" step="1" value="48" aria-label="Число точек кривой">
+          <label><input id="fcurveClosed" type="checkbox" checked> замкнуть</label>
+          <button id="fcurveBuild" title="Сэмплы X(t), Y(t) → сплайн эскиза; замкнутая кривая образует контур">Построить</button>
         </div>
         <h2>Ограничения и размеры</h2>
         <div class="btnrow">
@@ -2424,6 +2441,66 @@ document.querySelectorAll<HTMLButtonElement>("button[data-tool]").forEach(btn =>
       setTool(tool);
   });
 });
+
+/** Разбор формулы из поля ввода: ошибки парсера идут в статус. */
+function formulaFromInput(id: string): ((t: number) => number) | null {
+  const res = parseFormula(el<HTMLInputElement>(id).value);
+  if (!res.ok) {
+    setStatus(res.error, "error");
+    return null;
+  }
+  return res.fn;
+}
+
+/** «Кривая по формуле»: сэмплы X(t), Y(t) → замкнутый/разомкнутый сплайн эскиза. */
+function actionFormulaCurve(): void {
+  if (mode !== "sketch") {
+    setStatus("Кривая по формуле строится в эскизе — перейдите в режим «Эскиз».", "error");
+    return;
+  }
+  const fx = formulaFromInput("#fcurveX");
+  const fy = formulaFromInput("#fcurveY");
+  const ft0 = formulaFromInput("#fcurveT0");
+  const ft1 = formulaFromInput("#fcurveT1");
+  if (!fx || !fy || !ft0 || !ft1) return;
+  const t0 = ft0(0);
+  const t1 = ft1(0);
+  if (!Number.isFinite(t0) || !Number.isFinite(t1)) {
+    setStatus("Кривая по формуле: границы t должны быть конечными числами.", "error");
+    return;
+  }
+  const n = Math.round(Number(el<HTMLInputElement>("#fcurveN").value));
+  if (!Number.isFinite(n) || n < 4 || n > 2000) {
+    setStatus("Кривая по формуле: число точек от 4 до 2000.", "error");
+    return;
+  }
+  const closed = el<HTMLInputElement>("#fcurveClosed").checked;
+  const res = sampleFormula(fx, fy, t0, t1, n, closed);
+  if (!res.ok) {
+    setStatus(res.error, "error");
+    return;
+  }
+  const ids: string[] = [];
+  for (const [x, y] of res.points) {
+    const id = nextId("p");
+    sketch.points.push({ id, x, y, fixed: sketch.points.length === 0 || undefined });
+    ids.push(id);
+  }
+  sketch.splines = sketch.splines ?? [];
+  sketch.splines.push({ id: nextId("sp"), points: ids, closed });
+  rebuild();
+  const first = res.points[0];
+  const last = res.points[res.points.length - 1];
+  const gap = closed ? 0 : Math.hypot(first[0] - last[0], first[1] - last[1]);
+  setStatus(
+    closed
+      ? `Кривая по формуле: ${res.points.length} точек, замкнута — контур готов к выдавливанию.`
+      : `Кривая по формуле: ${res.points.length} точек, разомкнута (зазор концов ${gap.toFixed(2)} мм) — замкните контур линиями для выдавливания.`,
+    "ok"
+  );
+}
+
+el<HTMLButtonElement>("#fcurveBuild").addEventListener("click", actionFormulaCurve);
 
 el<HTMLButtonElement>("#cDistance").addEventListener("click", actionDistance);
 el<HTMLButtonElement>("#cRadius").addEventListener("click", actionRadius);
