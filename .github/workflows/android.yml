@@ -62,7 +62,5 @@ jobs:
             adb install apk/app-debug.apk
             adb shell am start -n org.mechcraft.cad/.MainActivity
             sleep 20
-            PID=$(adb shell pidof org.mechcraft.cad | tr -d '\r')
-            test -n "$PID"
-            adb forward tcp:9224 localabstract:webview_devtools_remote_$PID
+            adb forward tcp:9224 localabstract:webview_devtools_remote_$(adb shell pidof org.mechcraft.cad | tr -d '\r')
             node scripts/smoke_android_cdp.mjs
