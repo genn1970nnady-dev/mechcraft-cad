@@ -17,6 +17,8 @@ import {
   addFeature,
   createFeatureGraph,
   evaluateFeatureGraph,
+  insertFeature,
+  moveFeature,
   removeFeature,
   suppressFeature,
   updateParameters,
@@ -557,11 +559,6 @@ function constraintLabel(c: SketchConstraint): string {
 }
 
 function renderTree(): void {
-  const cutNodeRef = graph.nodes.find(n => n.kind === "cut");
-  const cutSuppressed = cutNodeRef?.suppressed === true;
-  const extrudeSuppressed = graph.nodes.some(
-    n => (n.kind === "extrude" || n.kind === "body") && n.suppressed
-  );
   const opNow = currentOp();
   const rvNow = revolveParam();
   const baseLines = sketchBase.lines.length;
@@ -575,50 +572,64 @@ function renderTree(): void {
   const sketchSummary = (lines: number, circles: number, arcs: number, splines: number): string =>
     `${lines} лин · ${circles} окр${arcs ? ` · ${arcs} дуг` : ""}${splines ? ` · ${splines} ${pluralRu(splines, "сплайн", "сплайна", "сплайнов")}` : ""}`;
   const hasSolid = currentMeshData !== null;
-  const cutItem = sketchCut
-    ? `
+  const moveButtons = (id: string): string => `
+      <button class="treemove" data-move="${id}:-1" title="Поднять шаг выше по истории">↑</button>
+      <button class="treemove" data-move="${id}:1" title="Опустить шаг ниже по истории">↓</button>`;
+  // Шаги рендерятся в порядке истории (порядок массива графа задаёт порядок
+  // оценки независимых шагов); ↑/↓ переставляют шаг, moveFeature не даст
+  // нарушить связи зависимостей.
+  const stepRows = graph.nodes
+    .filter(n => n.kind !== "sketch")
+    .map(n => {
+      if (n.kind === "extrude" || n.kind === "body") {
+        return `
+    <div class="treeitem ${mode === "model" ? "active" : ""}${n.suppressed ? " muted" : ""}" data-node="model">
+      <span>${opNow === "revolve" ? `🧱 Вращение ${rvNow.angleDeg}°` : "🧱 Выдавливание"}</span>
+      <span class="muted">${opNow === "revolve" ? `ось ${rvNow.axis}` : hasSolid ? `${extrudeDepth()} мм` : "—"}</span>
+      <button class="treemute" data-suppress="extrude" title="Подавить/включить выдавливание">${n.suppressed ? "○" : "●"}</button>
+    </div>`;
+      }
+      if (n.kind === "cut") {
+        if (!sketchCut) return "";
+        return `
     <div class="treeitem ${mode === "sketch" && editingCut ? "active" : ""}" data-node="sketch-cut">
       <span>✏️ Эскиз 2 · вырез</span>
       <span class="muted">${sketchSummary(cutLines, cutCircles, cutArcs, cutSplines)}</span>
     </div>
-    <div class="treeitem${cutSuppressed ? " muted" : ""}" data-node="cut">
-      <span>✂️ Вырез${(() => {
-        const cd = Number(cutNodeRef?.parameters.cutDepth ?? 0);
+    <div class="treeitem${n.suppressed ? " muted" : ""}" data-node="cut">
+      <span>✂️ ${n.label}${(() => {
+        const cd = Number(n.parameters.cutDepth ?? 0);
         return cd > 0 ? ` (карманный ${cd} мм)` : " (сквозь)";
       })()}</span>
-      <button class="treemute" data-suppress="cut" title="Подавить/включить вырез">${cutSuppressed ? "○" : "●"}</button>
+      ${moveButtons(n.id)}
+      <button class="treemute" data-suppress="cut" title="Подавить/включить вырез">${n.suppressed ? "○" : "●"}</button>
       <button class="treeremove" data-remove="cut" title="Удалить вырез">✕</button>
-    </div>`
-    : "";
-  const holeRefs = graph.nodes.filter(n => n.kind === "hole");
-  const holeItems = holeRefs
-    .map((n, i) => {
-      const hp = holeParamsOf(n);
-      return `<div class="treeitem${n.suppressed ? " muted" : ""}" data-node="hole">
-      <span>⚙️ Отверстие${holeRefs.length > 1 ? ` ${i + 1}` : ""} <span class="muted">Ø${hp.d}${hp.depth > 0 ? ` ×${hp.depth}` : " сквозь"}</span></span>
+    </div>`;
+      }
+      if (n.kind === "hole") {
+        const hp = holeParamsOf(n);
+        return `<div class="treeitem${n.suppressed ? " muted" : ""}" data-node="hole">
+      <span>⚙️ ${n.label} <span class="muted">Ø${hp.d}${hp.depth > 0 ? ` ×${hp.depth}` : " сквозь"}</span></span>
+      ${moveButtons(n.id)}
       <button class="treemute" data-suppress="hole:${n.id}" title="Подавить/включить отверстие">${n.suppressed ? "○" : "●"}</button>
       <button class="treeremove" data-remove="hole:${n.id}" title="Удалить отверстие">✕</button>
     </div>`;
+      }
+      if (n.kind === "import") {
+        return `<div class="treeitem${n.suppressed ? " muted" : ""}" data-node="import">
+      <span>📥 Импорт ${String(n.parameters.format) === "iges" ? "IGES" : "STEP"}</span>
+      <button class="treemute" data-suppress="import" title="Подавить/включить импорт">${n.suppressed ? "○" : "●"}</button>
+      <button class="treeremove" data-remove="import" title="Удалить импорт">✕</button>
+    </div>`;
+      }
+      return "";
     })
     .join("");
-  const importNodeRef = graph.nodes.find(n => n.kind === "import");
-  const importItem = importNodeRef
-    ? `<div class="treeitem${importNodeRef.suppressed ? " muted" : ""}" data-node="import">
-      <span>📥 Импорт ${String(importNodeRef.parameters.format) === "iges" ? "IGES" : "STEP"}</span>
-      <button class="treemute" data-suppress="import" title="Подавить/включить импорт">${importNodeRef.suppressed ? "○" : "●"}</button>
-      <button class="treeremove" data-remove="import" title="Удалить импорт">✕</button>
-    </div>`
-    : "";
   treeEl.innerHTML = `
     <div class="treeitem ${mode === "sketch" && !editingCut ? "active" : ""}" data-node="sketch">
       <span>✏️ Эскиз 1</span>
       <span class="muted">${sketchSummary(baseLines, baseCircles, baseArcs, baseSplines)}</span>
-    </div>
-    <div class="treeitem ${mode === "model" ? "active" : ""}${extrudeSuppressed ? " muted" : ""}" data-node="model">
-      <span>${opNow === "revolve" ? `🧱 Вращение ${rvNow.angleDeg}°` : "🧱 Выдавливание"}</span>
-      <span class="muted">${opNow === "revolve" ? `ось ${rvNow.axis}` : hasSolid ? `${extrudeDepth()} мм` : "—"}</span>
-      <button class="treemute" data-suppress="extrude" title="Подавить/включить выдавливание">${extrudeSuppressed ? "○" : "●"}</button>
-    </div>${cutItem}${holeItems}${importItem}`;
+    </div>${stepRows}`;
   treeEl.querySelectorAll<HTMLElement>(".treeitem").forEach(item => {
     item.addEventListener("click", () => {
       const node = item.dataset.node;
@@ -697,6 +708,25 @@ function renderTree(): void {
       } else if (kind === "import" && !willSuppress) {
         shapeImportCache = null;
       }
+    });
+  });
+  treeEl.querySelectorAll<HTMLButtonElement>(".treemove").forEach(btn => {
+    btn.addEventListener("click", e => {
+      e.stopPropagation();
+      const moveRaw = btn.dataset.move ?? "";
+      const sep = moveRaw.lastIndexOf(":");
+      const id = sep >= 0 ? moveRaw.slice(0, sep) : moveRaw;
+      const offset = moveRaw.slice(sep + 1) === "1" ? 1 : -1;
+      const res = moveFeature(graph, id, offset === 1 ? 1 : -1);
+      if (!res.moved) {
+        setStatus(res.reason ?? "Шаг нельзя переставить.", "error");
+        return;
+      }
+      graph = res.graph;
+      renderAll();
+      rebuild();
+      const label = graph.nodes.find(n => n.id === id)?.label ?? id;
+      setStatus(`Шаг «${label}» переставлен — порядок истории обновлён (оценка независимых шагов идёт в этом порядке).`, "ok");
     });
   });
 }
@@ -2360,14 +2390,22 @@ el<HTMLButtonElement>("#addHole").addEventListener("click", () => {
   let idx = 1;
   while (graph.nodes.some(n => n.id === `hole-${idx}`)) idx++;
   const p = defaultHoleParams(idx - 1);
-  graph = addFeature(graph, {
-    id: `hole-${idx}`,
-    kind: "hole",
-    label: `Отверстие ${idx}`,
-    parameters: { x: p.x, y: p.y, d: p.d, depth: 0 },
-    dependsOn: [extrudeId],
-    suppressed: false
-  });
+  // Вставка в историю после последнего шага группы отверстий (или после
+  // выреза/выдавливания, если отверстий ещё нет); ↑/↓ в дереве меняют позицию.
+  const lastHole = [...graph.nodes].reverse().find(n => n.kind === "hole");
+  const anchor = lastHole?.id ?? graph.nodes.find(n => n.kind === "cut")?.id ?? extrudeId;
+  graph = insertFeature(
+    graph,
+    {
+      id: `hole-${idx}`,
+      kind: "hole",
+      label: `Отверстие ${idx}`,
+      parameters: { x: p.x, y: p.y, d: p.d, depth: 0 },
+      dependsOn: [extrudeId],
+      suppressed: false
+    },
+    anchor
+  );
   renderAll();
   rebuild();
   setStatus(

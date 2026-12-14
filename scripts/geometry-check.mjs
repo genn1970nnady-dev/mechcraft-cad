@@ -22,6 +22,8 @@ import { createLocalKernel, initOcct, occtReady } from "../packages/cad-kernel/d
 import {
   createFeatureGraph,
   addFeature,
+  insertFeature,
+  moveFeature,
   removeFeature,
   evaluateFeatureGraph,
   suppressFeature
@@ -206,6 +208,75 @@ check("цикл обнаружен", evCyc.issues.some(i => i.code === "cycle"))
 const bad = addFeature(g, { id: "bad", kind: "f", label: "Bad", parameters: { depth: NaN }, dependsOn: [], suppressed: false });
 const evBad = evaluateFeatureGraph(bad);
 check("NaN-параметр обнаружен", evBad.issues.some(i => i.code === "invalid-parameter"));
+
+// Вставка и переупорядочивание шагов истории
+{
+  let gh = createFeatureGraph();
+  gh = addFeature(gh, { id: "sketch-1", kind: "sketch", label: "Эскиз", parameters: {}, dependsOn: [], suppressed: false });
+  gh = addFeature(gh, { id: "extrude-1", kind: "extrude", label: "Выдавливание", parameters: { depth: 12 }, dependsOn: ["sketch-1"], suppressed: false });
+  gh = addFeature(gh, { id: "cut-1", kind: "cut", label: "Вырез", parameters: {}, dependsOn: ["extrude-1"], suppressed: false });
+  gh = addFeature(gh, { id: "hole-1", kind: "hole", label: "Отверстие 1", parameters: { d: 6 }, dependsOn: ["extrude-1"], suppressed: false });
+  gh = addFeature(gh, { id: "hole-2", kind: "hole", label: "Отверстие 2", parameters: { d: 8 }, dependsOn: ["extrude-1"], suppressed: false });
+
+  // Вставка после заданного шага (после выреза) и без якоря (в конец).
+  gh = insertFeature(gh, { id: "hole-3", kind: "hole", label: "Отверстие 3", parameters: { d: 4 }, dependsOn: ["extrude-1"], suppressed: false }, "cut-1");
+  check(
+    "вставка: шаг появился сразу после якоря",
+    gh.nodes.map(n => n.id).join(",") === "sketch-1,extrude-1,cut-1,hole-3,hole-1,hole-2",
+    gh.nodes.map(n => n.id).join(",")
+  );
+  gh = insertFeature(gh, { id: "imp-1", kind: "import", label: "Импорт", parameters: { format: "step" }, dependsOn: [], suppressed: false }, "нет-такого");
+  check(
+    "вставка: несуществующий якорь → в конец",
+    gh.nodes[gh.nodes.length - 1].id === "imp-1",
+    gh.nodes.map(n => n.id).join(",")
+  );
+
+  // Независимые шаги (отверстие ↔ вырез) переставляются, порядок оценки меняется.
+  const up = moveFeature(gh, "hole-2", -1);
+  check(
+    "перестановка: hole-2 выше hole-1",
+    up.moved && up.graph.nodes.map(n => n.id).join(",") === "sketch-1,extrude-1,cut-1,hole-3,hole-2,hole-1,imp-1",
+    up.graph.nodes.map(n => n.id).join(",")
+  );
+  const evUp = evaluateFeatureGraph(up.graph);
+  check(
+    "перестановка: порядок оценки следует истории",
+    evUp.valid &&
+      evUp.order.indexOf("hole-3") < evUp.order.indexOf("hole-2") &&
+      evUp.order.indexOf("hole-2") < evUp.order.indexOf("hole-1"),
+    evUp.order.join(",")
+  );
+
+  // Связанные зависимостью шаги переставить нельзя (прямо и транзитивно).
+  const overExtrude = moveFeature(up.graph, "hole-2", -1); // сосед — hole-3: независимы
+  check("перестановка: независимые отверстия меняются свободно", overExtrude.moved, overExtrude.reason ?? "");
+  // hole-1 поднимается наверх, пока не упрётся в extrude-1 (зависимость).
+  const blockedAtExtrude = (() => {
+    let cur = overExtrude.graph;
+    for (let i = 0; i < 6; i++) {
+      const r = moveFeature(cur, "hole-1", -1);
+      if (!r.moved) return r;
+      cur = r.graph;
+    }
+    return { moved: true, reason: "" };
+  })();
+  check(
+    "перестановка: сквозь зависимость нельзя (hole-1 ↔ extrude-1)",
+    !blockedAtExtrude.moved && /зависимостью/.test(blockedAtExtrude.reason ?? ""),
+    blockedAtExtrude.reason ?? ""
+  );
+  const downExtrude = moveFeature(overExtrude.graph, "extrude-1", 1);
+  check(
+    "перестановка: extrude вниз тоже запрещён (hole зависит от него)",
+    !downExtrude.moved && /зависимостью/.test(downExtrude.reason ?? ""),
+    downExtrude.reason ?? ""
+  );
+  const bounds = moveFeature(up.graph, "sketch-1", -1);
+  check("перестановка: граница начала → отказ с причиной", !bounds.moved && /начале/.test(bounds.reason ?? ""), bounds.reason ?? "");
+  const missing = moveFeature(up.graph, "hole-9", -1);
+  check("перестановка: неизвестный шаг → отказ", !missing.moved && /не найдена/.test(missing.reason ?? ""), missing.reason ?? "");
+}
 
 // ---------------------------------------------------------------------------
 console.log("9. Формат проекта: v2 roundtrip и миграция v1");

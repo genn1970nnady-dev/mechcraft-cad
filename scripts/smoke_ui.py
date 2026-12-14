@@ -911,8 +911,8 @@ with sync_playwright() as p:
     tree_one = page.text_content("#tree") or ""
     v_one = volume_of(page.text_content("#readout") or "")
     check(
-        "после удаления первого: остаётся одно «Отверстие Ø6»",
-        "Отверстие Ø6" in tree_one and "Отверстие 1" not in tree_one,
+        "после удаления первого: подпись узла стабильна («Отверстие 2»)",
+        "Отверстие 2" in tree_one and "Отверстие 1" not in tree_one,
         tree_one[:240],
     )
     check(
@@ -937,6 +937,54 @@ with sync_playwright() as p:
         "оба удалены: тело 14400",
         v_clean is not None and abs(v_clean - 14400) < 1,
         str(v_clean),
+    )
+
+    # ── Переупорядочивание шагов истории (↑/↓ в дереве) ─────────────
+    # Два отверстия → «Отверстие 2» поднимается выше «Отверстия 1»; объём
+    # не меняется (вычитания перестановочны), порядок истории меняется.
+    page.click("#addHole")
+    page.wait_for_timeout(1200)
+    page.click("#addHole")
+    page.wait_for_timeout(1200)
+    tree_ord0 = page.text_content("#tree") or ""
+    check(
+        "история: исходный порядок 1 → 2",
+        tree_ord0.index("Отверстие 1") < tree_ord0.index("Отверстие 2"),
+        tree_ord0[:240],
+    )
+    v_ord_before = volume_of(page.text_content("#readout") or "")
+    page.click('button[data-move="hole-2:-1"]')
+    page.wait_for_timeout(1200)
+    st_move = page.text_content("#status") or ""
+    tree_ord1 = page.text_content("#tree") or ""
+    check(
+        "история: ↑ переставил шаг (2 выше 1)",
+        "переставлен" in st_move and tree_ord1.index("Отверстие 2") < tree_ord1.index("Отверстие 1"),
+        f"{st_move[:120]} | {tree_ord1[:160]}",
+    )
+    v_ord_after = volume_of(page.text_content("#readout") or "")
+    check(
+        "история: объём после перестановки не изменился",
+        v_ord_before is not None and v_ord_after is not None and abs(v_ord_before - v_ord_after) < 0.5,
+        f"{v_ord_before} vs {v_ord_after}",
+    )
+    # Через зависимость переставлять нельзя: hole-2 ↑ упирается в выдавливание.
+    page.click('button[data-move="hole-2:-1"]')
+    page.wait_for_timeout(800)
+    st_block = page.text_content("#status") or ""
+    check(
+        "история: сквозь зависимость нельзя",
+        "зависимостью" in st_block or "нельзя" in st_block.lower(),
+        st_block[:160],
+    )
+    # Граница истории: последний шаг вниз → отказ с причиной.
+    page.click('button[data-move="hole-1:1"]')
+    page.wait_for_timeout(800)
+    st_end = page.text_content("#status") or ""
+    check(
+        "история: шаг уже в конце → отказ",
+        "конце" in st_end,
+        st_end[:160],
     )
 
     # ── Сквозь-отверстие при вращении ───────────────────────────────
