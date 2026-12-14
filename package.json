@@ -16,8 +16,8 @@
     "postinstall": "node scripts/patch-occt.mjs",
     "test": "npm run policy && npm run build -w @mechcraft/sketch-solver && npm run build -w @mechcraft/cad-kernel && npm run build -w @mechcraft/feature-graph && npm run build -w @mechcraft/project-format && node scripts/geometry-check.mjs && node scripts/dxf-check.mjs",
     "desktop": "npm run build && electron .",
-    "desktop:linux": "npm run build && electron-builder --linux AppImage deb",
-    "desktop:win": "npm run build && electron-builder --win nsis"
+    "desktop:linux": "npm run build && electron-builder --linux AppImage deb --publish never",
+    "desktop:win": "npm run build && electron-builder --win nsis --publish never"
   },
   "engines": {
     "node": ">=22.12.0",
