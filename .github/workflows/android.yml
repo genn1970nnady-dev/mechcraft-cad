@@ -61,5 +61,7 @@ jobs:
             adb shell pidof org.mechcraft.cad
             adb shell uiautomator dump /sdcard/ui.xml
             adb pull /sdcard/ui.xml ui.xml
+            cat ui.xml
+            adb logcat -d -s chromium:W AndroidRuntime:E | tail -100
             grep -q 'MechCraft' ui.xml
             if grep -q 'Web page not available' ui.xml; then exit 1; fi
