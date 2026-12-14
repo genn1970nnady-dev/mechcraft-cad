@@ -97,6 +97,86 @@ export function updateParameters(
   };
 }
 
+export interface MoveResult {
+  graph: FeatureGraph;
+  moved: boolean;
+  reason?: string;
+}
+
+/** Достижим ли to из from по рёбрам dependsOn (транзитивное замыкание). */
+function isReachable(graph: FeatureGraph, from: string, to: string): boolean {
+  if (from === to) return true;
+  const seen = new Set<string>([from]);
+  const stack = [from];
+  while (stack.length > 0) {
+    const cur = stack.pop() as string;
+    const node = graph.nodes.find(n => n.id === cur);
+    for (const dep of node?.dependsOn ?? []) {
+      if (dep === to) return true;
+      if (!seen.has(dep)) {
+        seen.add(dep);
+        stack.push(dep);
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Переставляет узел на одну позицию вверх/вниз в порядке истории (offset
+ * −1/+1). Перестановка запрещена, если узлы связаны зависимостью прямо
+ * или транзитивно — иначе нарушился бы порядок построения. Порядок узлов
+ * в массиве — порядок оценки независимых шагов (tie-break топосортировки).
+ */
+export function moveFeature(
+  graph: FeatureGraph,
+  id: string,
+  offset: 1 | -1
+): MoveResult {
+  const idx = graph.nodes.findIndex(n => n.id === id);
+  if (idx < 0) {
+    return { graph, moved: false, reason: `Операция ${id} не найдена` };
+  }
+  const target = idx + offset;
+  if (target < 0) {
+    return { graph, moved: false, reason: "Шаг уже в начале истории" };
+  }
+  if (target >= graph.nodes.length) {
+    return { graph, moved: false, reason: "Шаг уже в конце истории" };
+  }
+  const neighbor = graph.nodes[target];
+  if (isReachable(graph, id, neighbor.id) || isReachable(graph, neighbor.id, id)) {
+    return {
+      graph,
+      moved: false,
+      reason: `Шаги «${neighbor.label}» и «${graph.nodes[idx].label}» связаны зависимостью — порядок менять нельзя`
+    };
+  }
+  const nodes = [...graph.nodes];
+  const moving = { ...nodes[idx], dependsOn: [...nodes[idx].dependsOn] };
+  nodes[idx] = { ...nodes[target], dependsOn: [...nodes[target].dependsOn] };
+  nodes[target] = moving;
+  return { graph: { nodes }, moved: true };
+}
+
+/**
+ * Вставляет узел после afterId (или в конец истории, если afterId не задан
+ * либо не найден). Новый узел добавляется без проверки зависимостей —
+ * их корректность (отсутствие циклов) контролирует evaluateFeatureGraph.
+ */
+export function insertFeature(
+  graph: FeatureGraph,
+  node: FeatureNode,
+  afterId?: string
+): FeatureGraph {
+  const copy = { ...node, dependsOn: [...node.dependsOn] };
+  const idx = afterId ? graph.nodes.findIndex(n => n.id === afterId) : -1;
+  if (idx < 0) return { nodes: [...graph.nodes, copy] };
+  const nodes = [...graph.nodes];
+  nodes.splice(idx + 1, 0, copy);
+  return { nodes };
+}
+
 export function evaluateFeatureGraph(graph: FeatureGraph): EvaluateResult {
   const issues: GraphIssue[] = [];
   const ids = new Set<string>();

@@ -15,17 +15,21 @@ import {
   findCircle,
   setConstraintValue,
   circumCircle,
-  arcPolyline
+  arcPolyline,
+  splinePolyline
 } from "../packages/sketch-solver/dist/index.js";
 import { createLocalKernel, initOcct, occtReady } from "../packages/cad-kernel/dist/index.js";
 import {
   createFeatureGraph,
   addFeature,
+  insertFeature,
+  moveFeature,
   removeFeature,
   evaluateFeatureGraph,
   suppressFeature
 } from "../packages/feature-graph/dist/index.js";
 import { parseProject, serializeProject } from "../packages/project-format/dist/index.js";
+import { parseFormula, sampleFormula } from "../packages/formula/dist/index.js";
 
 let passed = 0;
 let failed = 0;
@@ -205,6 +209,75 @@ check("цикл обнаружен", evCyc.issues.some(i => i.code === "cycle"))
 const bad = addFeature(g, { id: "bad", kind: "f", label: "Bad", parameters: { depth: NaN }, dependsOn: [], suppressed: false });
 const evBad = evaluateFeatureGraph(bad);
 check("NaN-параметр обнаружен", evBad.issues.some(i => i.code === "invalid-parameter"));
+
+// Вставка и переупорядочивание шагов истории
+{
+  let gh = createFeatureGraph();
+  gh = addFeature(gh, { id: "sketch-1", kind: "sketch", label: "Эскиз", parameters: {}, dependsOn: [], suppressed: false });
+  gh = addFeature(gh, { id: "extrude-1", kind: "extrude", label: "Выдавливание", parameters: { depth: 12 }, dependsOn: ["sketch-1"], suppressed: false });
+  gh = addFeature(gh, { id: "cut-1", kind: "cut", label: "Вырез", parameters: {}, dependsOn: ["extrude-1"], suppressed: false });
+  gh = addFeature(gh, { id: "hole-1", kind: "hole", label: "Отверстие 1", parameters: { d: 6 }, dependsOn: ["extrude-1"], suppressed: false });
+  gh = addFeature(gh, { id: "hole-2", kind: "hole", label: "Отверстие 2", parameters: { d: 8 }, dependsOn: ["extrude-1"], suppressed: false });
+
+  // Вставка после заданного шага (после выреза) и без якоря (в конец).
+  gh = insertFeature(gh, { id: "hole-3", kind: "hole", label: "Отверстие 3", parameters: { d: 4 }, dependsOn: ["extrude-1"], suppressed: false }, "cut-1");
+  check(
+    "вставка: шаг появился сразу после якоря",
+    gh.nodes.map(n => n.id).join(",") === "sketch-1,extrude-1,cut-1,hole-3,hole-1,hole-2",
+    gh.nodes.map(n => n.id).join(",")
+  );
+  gh = insertFeature(gh, { id: "imp-1", kind: "import", label: "Импорт", parameters: { format: "step" }, dependsOn: [], suppressed: false }, "нет-такого");
+  check(
+    "вставка: несуществующий якорь → в конец",
+    gh.nodes[gh.nodes.length - 1].id === "imp-1",
+    gh.nodes.map(n => n.id).join(",")
+  );
+
+  // Независимые шаги (отверстие ↔ вырез) переставляются, порядок оценки меняется.
+  const up = moveFeature(gh, "hole-2", -1);
+  check(
+    "перестановка: hole-2 выше hole-1",
+    up.moved && up.graph.nodes.map(n => n.id).join(",") === "sketch-1,extrude-1,cut-1,hole-3,hole-2,hole-1,imp-1",
+    up.graph.nodes.map(n => n.id).join(",")
+  );
+  const evUp = evaluateFeatureGraph(up.graph);
+  check(
+    "перестановка: порядок оценки следует истории",
+    evUp.valid &&
+      evUp.order.indexOf("hole-3") < evUp.order.indexOf("hole-2") &&
+      evUp.order.indexOf("hole-2") < evUp.order.indexOf("hole-1"),
+    evUp.order.join(",")
+  );
+
+  // Связанные зависимостью шаги переставить нельзя (прямо и транзитивно).
+  const overExtrude = moveFeature(up.graph, "hole-2", -1); // сосед — hole-3: независимы
+  check("перестановка: независимые отверстия меняются свободно", overExtrude.moved, overExtrude.reason ?? "");
+  // hole-1 поднимается наверх, пока не упрётся в extrude-1 (зависимость).
+  const blockedAtExtrude = (() => {
+    let cur = overExtrude.graph;
+    for (let i = 0; i < 6; i++) {
+      const r = moveFeature(cur, "hole-1", -1);
+      if (!r.moved) return r;
+      cur = r.graph;
+    }
+    return { moved: true, reason: "" };
+  })();
+  check(
+    "перестановка: сквозь зависимость нельзя (hole-1 ↔ extrude-1)",
+    !blockedAtExtrude.moved && /зависимостью/.test(blockedAtExtrude.reason ?? ""),
+    blockedAtExtrude.reason ?? ""
+  );
+  const downExtrude = moveFeature(overExtrude.graph, "extrude-1", 1);
+  check(
+    "перестановка: extrude вниз тоже запрещён (hole зависит от него)",
+    !downExtrude.moved && /зависимостью/.test(downExtrude.reason ?? ""),
+    downExtrude.reason ?? ""
+  );
+  const bounds = moveFeature(up.graph, "sketch-1", -1);
+  check("перестановка: граница начала → отказ с причиной", !bounds.moved && /начале/.test(bounds.reason ?? ""), bounds.reason ?? "");
+  const missing = moveFeature(up.graph, "hole-9", -1);
+  check("перестановка: неизвестный шаг → отказ", !missing.moved && /не найдена/.test(missing.reason ?? ""), missing.reason ?? "");
+}
 
 // ---------------------------------------------------------------------------
 console.log("9. Формат проекта: v2 roundtrip и миграция v1");
@@ -917,6 +990,224 @@ console.log("");
     back.doc.sketches[0].arcs?.length === 1 && back.doc.sketches[0].arcs[0].id === "ar9",
     JSON.stringify(back.doc.sketches[0].arcs)
   );
+}
+
+// Сплайны эскиза: интерполяция, контур, объём, ограничения, миграция формата
+{
+  // Полилиния: точные концы, интерполяция всех опорных точек, объём узлов.
+  const spts = [[0, 0], [20, 30], [40, 0]];
+  const sp = splinePolyline(spts);
+  check(
+    "splinePolyline: точные концы и интерполяция",
+    sp && sp[0][0] === 0 && sp[0][1] === 0 &&
+      sp[sp.length - 1][0] === 40 && sp[sp.length - 1][1] === 0 &&
+      spts.every(p => sp.some(q => Math.hypot(q[0] - p[0], q[1] - p[1]) < 1e-9)) &&
+      sp.length >= 2 * 12,
+    sp ? `nodes=${sp.length}` : "null"
+  );
+  check("splinePolyline: меньше 3 точек → null", splinePolyline([[0, 0], [10, 0]]) === null);
+  const closedPoly = splinePolyline([[0, 0], [30, 0], [30, 20], [0, 20]], true);
+  check(
+    "splinePolyline: замкнутый возвращается в старт",
+    closedPoly &&
+      Math.hypot(closedPoly[closedPoly.length - 1][0], closedPoly[closedPoly.length - 1][1]) < 1e-9 &&
+      closedPoly.length >= 4 * 12,
+    closedPoly ? `nodes=${closedPoly.length}` : "null"
+  );
+
+  // Замкнутый сплайн сам образует контур → тело; объём = площадь полигона × глубина.
+  const sk = createSketch();
+  sk.points.push(
+    { id: "s0", x: 0, y: 0, fixed: true },
+    { id: "s1", x: 30, y: 0, fixed: true },
+    { id: "s2", x: 30, y: 20, fixed: true },
+    { id: "s3", x: 0, y: 20, fixed: true }
+  );
+  sk.splines?.push({ id: "sp1", points: ["s0", "s1", "s2", "s3"], closed: true });
+  const solved = solveSketch(sk);
+  check("сплайн: решатель", solved.ok === true, `ok=${solved.ok} dof=${solved.dof}`);
+  const res = extractProfileLoops(sk);
+  check(
+    "сплайн: замкнутый → 1 полигон",
+    res.loops.length === 1 && res.loops[0].kind === "polygon" && res.issues.length === 0,
+    `contours=${res.loops.length} kind=${res.loops[0]?.kind} issues=${res.issues.join(";")}`
+  );
+  if (occtReady && res.loops.length === 1 && res.loops[0].kind === "polygon") {
+    const k = createLocalKernel();
+    await initOcct();
+    const vol = k.measure(k.extrudeProfile(res.loops, 10).mesh).volume;
+    const poly = res.loops[0].points;
+    const area = 0.5 * poly.reduce((s, p, i) => {
+      const q = poly[(i + 1) % poly.length];
+      return s + (p[0] * q[1] - q[0] * p[1]);
+    }, 0);
+    check(
+      "сплайн: экструзия = площадь×глубина",
+      Math.abs(vol - Math.abs(area) * 10) < Math.abs(area) * 1e-6 + 1e-6,
+      `vol=${vol.toFixed(4)} expected=${(Math.abs(area) * 10).toFixed(4)}`
+    );
+  } else {
+    check("сплайн: экструзия (OCCT)", false, "OCCT не инициализирован или контур не собран");
+  }
+
+  // Сплайн + замыкающая линия: общий walk контуров, как у дуги.
+  const sk2 = createSketch();
+  sk2.points.push(
+    { id: "u0", x: 0, y: 0, fixed: true },
+    { id: "u1", x: 60, y: 0, fixed: true },
+    { id: "u2", x: 30, y: 25, fixed: true }
+  );
+  sk2.splines?.push({ id: "sp2", points: ["u0", "u2", "u1"] });
+  sk2.lines.push({ id: "l9", a: "u1", b: "u0" });
+  const res2 = extractProfileLoops(sk2);
+  check(
+    "сплайн: 1 полигон (сплайн+линия)",
+    res2.loops.length === 1 && res2.loops[0].kind === "polygon" && res2.loops[0].points.length >= 3,
+    `contours=${res2.loops.length} kind=${res2.loops[0]?.kind} issues=${res2.issues.join(";")}`
+  );
+
+  // Расстояние между точками сплайна решается как у любых точек.
+  const sk3 = createSketch();
+  sk3.points.push(
+    { id: "v0", x: 0, y: 0 },
+    { id: "v1", x: 36, y: 0 },
+    { id: "v2", x: 18, y: 9 }
+  );
+  sk3.splines?.push({ id: "sp3", points: ["v0", "v2", "v1"] });
+  const errD = addConstraint(sk3, { id: "kD", type: "distance", targets: ["v0", "v1"], value: 40 });
+  check("сплайн: distance-ограничение принимается", errD === null, errD ?? "null");
+  const solvedD = solveSketch(sk3);
+  const w0 = findPoint(sk3, "v0");
+  const w1 = findPoint(sk3, "v1");
+  const dist = w0 && w1 ? Math.hypot(w1.x - w0.x, w1.y - w0.y) : NaN;
+  check(
+    "сплайн: решено, расстояние = 40",
+    solvedD.ok && Math.abs(dist - 40) < 1e-6,
+    `ok=${solvedD.ok} dist=${dist.toFixed(4)} res=${solvedD.residual.toExponential(1)}`
+  );
+
+  // Вырожденный сплайн (совпавшие точки) → ошибка извлечения, не молчаливый пропуск.
+  const bad = createSketch();
+  bad.points.push(
+    { id: "x0", x: 0, y: 0, fixed: true },
+    { id: "x1", x: 0, y: 0, fixed: true },
+    { id: "x2", x: 0, y: 0, fixed: true }
+  );
+  bad.splines?.push({ id: "sp4", points: ["x0", "x1", "x2"] });
+  const badRes = extractProfileLoops(bad);
+  check(
+    "сплайн: вырождение → ошибка извлечения",
+    badRes.loops.length === 0 && badRes.issues.some(i => /вырожден/i.test(i)),
+    `contours=${badRes.loops.length} issues=${badRes.issues.join(";")}`
+  );
+
+  // project-format: splines переживают save/open (включая closed).
+  const doc = parseProject(JSON.stringify({
+    schema: "mechcraft.project",
+    schemaVersion: 2,
+    units: "mm",
+    document: { name: "сплайны", createdWith: "t" },
+    material: "PLA",
+    sketches: [{
+      id: "sketch-1",
+      name: "Эскиз 1",
+      points: [
+        { id: "p1", x: 0, y: 0 }, { id: "p2", x: 30, y: 0 },
+        { id: "p3", x: 30, y: 20 }, { id: "p4", x: 0, y: 20 }
+      ],
+      lines: [],
+      circles: [],
+      arcs: [],
+      splines: [{ id: "sp9", points: ["p1", "p2", "p3", "p4"], closed: true }],
+      constraints: []
+    }],
+    features: []
+  }));
+  const back = parseProject(serializeProject(doc.doc));
+  check(
+    "project-format: splines переживают save/open",
+    back.doc.sketches[0].splines?.length === 1 &&
+      back.doc.sketches[0].splines[0].id === "sp9" &&
+      back.doc.sketches[0].splines[0].closed === true &&
+      back.doc.sketches[0].splines[0].points.length === 4,
+    JSON.stringify(back.doc.sketches[0].splines)
+  );
+}
+
+// Кривая по формуле: парсер выражений, сэмплирование, контур, эталон объёма
+{
+  const val = (src, t = 0) => {
+    const r = parseFormula(src);
+    return r.ok ? r.fn(t) : NaN;
+  };
+  check("формула: приоритет 2+3*4^2 = 50", val("2+3*4^2") === 50, String(val("2+3*4^2")));
+  check("формула: -2^2 = -4 (степень сильнее унарного минуса)", val("-2^2") === -4, String(val("-2^2")));
+  check("формула: 2^-2 = 0.25", val("2^-2") === 0.25, String(val("2^-2")));
+  check("формула: 2^3^2 = 512 (правоассоциативно)", val("2^3^2") === 512, String(val("2^3^2")));
+  check("формула: sin(pi/2) = 1", Math.abs(val("sin(pi/2)") - 1) < 1e-15, String(val("sin(pi/2)")));
+  check("формула: min(3,5)+mod(7,4) = 6", val("min(3,5)+mod(7,4)") === 6, String(val("min(3,5)+mod(7,4)")));
+  const e1 = parseFormula("30*cos(t");
+  const e2 = parseFormula("foo(1)");
+  const e3 = parseFormula("2 3");
+  const e4 = parseFormula("sin()");
+  const e5 = parseFormula("   ");
+  check(
+    "формула: ошибки разбираются с позициями",
+    !e1.ok && /\)/.test(e1.error) &&
+      !e2.ok && /неизвестная функция/.test(e2.error) &&
+      !e3.ok && /лишний текст/.test(e3.error) &&
+      !e4.ok && /1 арг/.test(e4.error) &&
+      !e5.ok && /пуста/.test(e5.error),
+    `${e1.error}|${e2.error}|${e3.error}|${e4.error}|${e5.error}`
+  );
+
+  const fx = parseFormula("30*cos(t)");
+  const fy = parseFormula("20*sin(t)");
+  const closed = sampleFormula(fx.fn, fy.fn, 0, 2 * Math.PI, 48, true);
+  const open = sampleFormula(fx.fn, fy.fn, 0, 2 * Math.PI, 48, false);
+  check(
+    "кривая: замкнутая — 48 точек, конец не дублирует начало",
+    closed.ok && closed.points.length === 48 &&
+      Math.abs(closed.points[0][0] - 30) < 1e-9 && Math.abs(closed.points[0][1]) < 1e-9 &&
+      Math.hypot(closed.points[0][0] - closed.points[47][0], closed.points[0][1] - closed.points[47][1]) > 1,
+    closed.ok ? `n=${closed.points.length}` : closed.error
+  );
+  check(
+    "кривая: открытая — 49 точек с точными концами t0 и t1",
+    open.ok && open.points.length === 49 &&
+      Math.abs(open.points[0][0] - 30) < 1e-9 && Math.abs(open.points[48][0] - 30) < 1e-9,
+    open.ok ? `n=${open.points.length}` : open.error
+  );
+  const badFx = parseFormula("1/t");
+  const sing = sampleFormula(badFx.fn, fy.fn, 0, 2 * Math.PI, 48, true);
+  check(
+    "кривая: особая точка (1/t при t=0) → отказ с t",
+    !sing.ok && /не является числом/.test(sing.error),
+    sing.ok ? "unexpected ok" : sing.error
+  );
+
+  // Эталон: эллипс 30×20, 48 точек, замкнутый сплайн → контур → экструзия 12.
+  const skF = createSketch();
+  skF.points.push(...closed.points.map(([x, y], i) => ({ id: `f${i}`, x, y, fixed: i === 0 || undefined })));
+  skF.splines?.push({ id: "fs", points: closed.points.map((_, i) => `f${i}`), closed: true });
+  const resF = extractProfileLoops(skF);
+  check(
+    "кривая: замкнутый сплайн → 1 контур без ошибок",
+    resF.loops.length === 1 && resF.loops[0].kind === "polygon" && resF.issues.length === 0,
+    `contours=${resF.loops.length} kind=${resF.loops[0]?.kind} issues=${resF.issues.join(";")}`
+  );
+  if (occtReady && resF.loops.length === 1 && resF.loops[0].kind === "polygon") {
+    const k = createLocalKernel();
+    const vol = k.measure(k.extrudeProfile(resF.loops, 12).mesh).volume;
+    // Catmull-Rom по 48 точкам эллипса: погрешность площади 0.001% от π·600·12.
+    check(
+      "кривая: эталон эллипс-плита 22619.19",
+      Math.abs(vol - 22619.19) < 0.5,
+      `vol=${vol.toFixed(4)}`
+    );
+  } else {
+    check("кривая: эталон эллипс-плита (OCCT)", false, "OCCT не инициализирован или контур не собран");
+  }
 }
 
 // Отверстия (CutSpec): сквозь/карман, смешанные глубины, валидация, STEP

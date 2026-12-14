@@ -44,6 +44,17 @@ export interface SketchArc {
   b: PointId;
 }
 
+/**
+ * Сплайн через опорные точки (Catmull–Rom, C1, проходит через каждую точку).
+ * Все точки — обычные точки решателя (с ними работают coincident/distance);
+ * замкнутый сплайн сам образует контур (первая точка замыкает последнюю).
+ */
+export interface SketchSpline {
+  id: EntityId;
+  points: PointId[];
+  closed?: boolean;
+}
+
 export type ConstraintType =
   | "coincident"
   | "horizontal"
@@ -66,6 +77,7 @@ export interface Sketch {
   lines: SketchLine[];
   circles: SketchCircle[];
   arcs: SketchArc[];
+  splines?: SketchSpline[];
   constraints: SketchConstraint[];
 }
 
@@ -98,7 +110,7 @@ const DEFAULT_TOL = 1e-9;
 export const CONFLICT_TOL = 1e-6;
 
 export function createSketch(): Sketch {
-  return { points: [], lines: [], circles: [], arcs: [], constraints: [] };
+  return { points: [], lines: [], circles: [], arcs: [], splines: [], constraints: [] };
 }
 
 export function cloneSketch(sketch: Sketch): Sketch {
@@ -107,6 +119,7 @@ export function cloneSketch(sketch: Sketch): Sketch {
     lines: sketch.lines.map(l => ({ ...l })),
     circles: sketch.circles.map(c => ({ ...c })),
     arcs: (sketch.arcs ?? []).map(a => ({ ...a })),
+    splines: (sketch.splines ?? []).map(s => ({ ...s, points: [...s.points] })),
     constraints: sketch.constraints.map(c => ({ ...c, targets: [...c.targets] }))
   };
 }
@@ -125,6 +138,10 @@ export function findCircle(sketch: Sketch, id: EntityId): SketchCircle | undefin
 
 export function findArc(sketch: Sketch, id: EntityId): SketchArc | undefined {
   return (sketch.arcs ?? []).find(a => a.id === id);
+}
+
+export function findSpline(sketch: Sketch, id: EntityId): SketchSpline | undefined {
+  return (sketch.splines ?? []).find(s => s.id === id);
 }
 
 /** Описанная окружность через три точки; null — коллинеарные/вырожденные. */
@@ -177,6 +194,62 @@ export function arcPolyline(
   pts[0] = [a[0], a[1]];
   pts[K] = [b[0], b[1]];
   return pts;
+}
+
+/**
+ * Полилиния сплайна через опорные точки (равномерный Catmull–Rom, C1;
+ * проходит точно через каждую точку — узлы совпадают с точками линий,
+ * поэтому сборка контура общая с линиями/дугами). Крайние сегменты
+ * используют дублирование концов; closed=true замыкает кривую (последняя
+ * точка соединяется с первой). Возвращает null, если различных точек
+ * меньше трёх. Первый/последний узел — точные координаты концов.
+ */
+export function splinePolyline(
+  pts: Array<[number, number]>,
+  closed = false,
+  subdivisions = 24
+): Array<[number, number]> | null {
+  const MIN_DIST = 1e-9;
+  const distinct: Array<[number, number]> = [];
+  for (const p of pts) {
+    const last = distinct[distinct.length - 1];
+    if (!last || Math.hypot(p[0] - last[0], p[1] - last[1]) > MIN_DIST) distinct.push(p);
+  }
+  // Для замкнутого: дубликат «конец == начало» не считается различными.
+  if (closed && distinct.length > 1) {
+    const first = distinct[0];
+    const last = distinct[distinct.length - 1];
+    if (Math.hypot(first[0] - last[0], first[1] - last[1]) <= MIN_DIST) distinct.pop();
+  }
+  const n = distinct.length;
+  if (n < 3) return null;
+
+  const at = (i: number): [number, number] =>
+    closed
+      ? distinct[((i % n) + n) % n]
+      : distinct[Math.max(0, Math.min(n - 1, i))];
+
+  const out: Array<[number, number]> = [];
+  const segments = closed ? n : n - 1;
+  for (let i = 0; i < segments; i++) {
+    const p0 = at(i - 1);
+    const p1 = at(i);
+    const p2 = at(i + 1);
+    const p3 = at(i + 2);
+    for (let k = 0; k < subdivisions; k++) {
+      const t = k / subdivisions;
+      const t2 = t * t;
+      const t3 = t2 * t;
+      // Равномерный Catmull–Rom: интерполирует p1→p2, касательная из соседей.
+      out.push([
+        0.5 * (2 * p1[0] + (-p0[0] + p2[0]) * t + (2 * p0[0] - 5 * p1[0] + 4 * p2[0] - p3[0]) * t2 + (-p0[0] + 3 * p1[0] - 3 * p2[0] + p3[0]) * t3),
+        0.5 * (2 * p1[1] + (-p0[1] + p2[1]) * t + (2 * p0[1] - 5 * p1[1] + 4 * p2[1] - p3[1]) * t2 + (-p0[1] + 3 * p1[1] - 3 * p2[1] + p3[1]) * t3)
+      ]);
+    }
+  }
+  // Точный последний узел: конец кривой (или замыкание к первой точке).
+  out.push(closed ? [distinct[0][0], distinct[0][1]] : [distinct[n - 1][0], distinct[n - 1][1]]);
+  return out;
 }
 
 export function findConstraint(sketch: Sketch, id: EntityId): SketchConstraint | undefined {
@@ -759,6 +832,35 @@ export function extractProfileLoops(sketch: Sketch): LoopExtractionResult {
     const poly = arcPolyline([pa.x, pa.y], [pm.x, pm.y], [pb.x, pb.y]);
     if (!poly) {
       issues.push("Дуга вырождена (точки на одной прямой)");
+      continue;
+    }
+    for (let i = 0; i + 1 < poly.length; i++) {
+      const [x1, y1] = poly[i];
+      const [x2, y2] = poly[i + 1];
+      if (Math.hypot(x2 - x1, y2 - y1) < ENDPOINT_EPS) continue;
+      segments.push({ a: [x1, y1], b: [x2, y2], used: false });
+    }
+  }
+  // Сплайны — той же полилинейной аппроксимацией (Catmull–Rom через точки);
+  // концы узлов — координаты самих точек, стык с линиями без дрейфа.
+  for (const spline of sketch.splines ?? []) {
+    const coords: Array<[number, number]> = [];
+    let missing = false;
+    for (const pid of spline.points) {
+      const p = findPoint(sketch, pid);
+      if (!p) {
+        missing = true;
+        break;
+      }
+      coords.push([p.x, p.y]);
+    }
+    if (missing) {
+      issues.push("Сплайн ссылается на несуществующую точку");
+      continue;
+    }
+    const poly = splinePolyline(coords, spline.closed === true);
+    if (!poly) {
+      issues.push("Сплайн вырожден (меньше 3 различных точек)");
       continue;
     }
     for (let i = 0; i + 1 < poly.length; i++) {

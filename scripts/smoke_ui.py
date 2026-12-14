@@ -700,6 +700,91 @@ with sync_playwright() as p:
     tree_imp = page.text_content("#tree") or ""
     check("импорт DXF: дуга в дереве", "1 дуг" in tree_imp, tree_imp[:200])
 
+    # ── Сплайны эскиза ─────────────────────────────────────────────
+    # Рисование сплайна: инструмент «Сплайн», клики добавляют точки, Enter
+    # завершает. 4 точки «холма» над базой + линия-хорда замыкают контур.
+    page.click("#new")
+    page.wait_for_timeout(500)
+    page.click("#modeSketch")
+    page.wait_for_timeout(400)
+    page.click('button[data-tool="spline"]')
+    page.mouse.click(cx - 60, cy)
+    page.wait_for_timeout(200)
+    page.mouse.click(cx - 30, cy - 40)
+    page.wait_for_timeout(200)
+    page.mouse.click(cx + 30, cy - 40)
+    page.wait_for_timeout(200)
+    page.mouse.click(cx + 60, cy)
+    page.wait_for_timeout(200)
+    page.keyboard.press("Enter")
+    page.wait_for_timeout(700)
+    st_spline = page.text_content("#status") or ""
+    check(
+        "сплайн: построен (4 клика + Enter)",
+        "Сплайн построен" in st_spline or "Незамкнутый" in st_spline,
+        st_spline[:160],
+    )
+    tree_s = page.text_content("#tree") or ""
+    check("сплайн: счётчик в дереве", "сплайн" in tree_s.lower(), tree_s[:200])
+
+    # Хорда замыкает контур → тело объёмом > 0.
+    page.click('button[data-tool="line"]')
+    page.mouse.click(cx + 60, cy)
+    page.wait_for_timeout(200)
+    page.mouse.click(cx - 60, cy)
+    page.wait_for_timeout(300)
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(900)
+    v_spline = volume_of(page.text_content("#readout") or "")
+    check("сплайн+хорда: тело объёмом > 0", v_spline is not None and v_spline > 0, str(v_spline))
+
+    # Экспорт DXF содержит настоящую сущность SPLINE с fit-точками.
+    with page.expect_download() as dl_spline:
+        page.click("#exportDxf")
+    spline_dxf_path = dl_spline.value.path()
+    with open(spline_dxf_path, encoding="utf-8", errors="replace", newline="") as f:
+        spline_dxf = f.read()
+    check(
+        "DXF: сущность SPLINE экспортирована",
+        "\r\nSPLINE\r\n" in spline_dxf and "\r\n11\r\n" in spline_dxf,
+        spline_dxf[spline_dxf.find("SPLINE") - 10:spline_dxf.find("SPLINE") + 60] if "SPLINE" in spline_dxf else spline_dxf[-80:],
+    )
+
+    # Импорт DXF с замкнутым SPLINE → нативный сплайн сам образует контур.
+    page.click("#new")
+    page.wait_for_timeout(500)
+    page.click("#modeSketch")
+    page.wait_for_timeout(400)
+    spline_imp_path = os.path.join(tempfile.gettempdir(), "mc-import-spline.dxf")
+    spline_imp_body = "\r\n".join(
+        [
+            "0", "SECTION", "2", "ENTITIES",
+            "0", "SPLINE", "8", "0", "70", "9", "71", "3", "72", "0", "73", "0", "74", "4",
+            "11", "0", "21", "0", "31", "0",
+            "11", "40", "21", "0", "31", "0",
+            "11", "40", "21", "30", "31", "0",
+            "11", "0", "21", "30", "31", "0",
+            "0", "ENDSEC", "0", "EOF",
+            "",
+        ]
+    )
+    with open(spline_imp_path, "w", encoding="ascii", newline="") as fh:
+        fh.write(spline_imp_body)
+    page.set_input_files("#dxfInput", spline_imp_path)
+    page.wait_for_timeout(1500)
+    st_spline_imp = page.text_content("#status") or ""
+    check(
+        "импорт DXF: сплайн в счётчике",
+        "Импорт DXF:" in st_spline_imp and "1 сплайн" in st_spline_imp,
+        st_spline_imp[:160],
+    )
+    v_spline_imp = volume_of(page.text_content("#readout") or "")
+    check(
+        "импорт DXF: замкнутый сплайн → тело > 0",
+        v_spline_imp is not None and v_spline_imp > 0,
+        str(v_spline_imp),
+    )
+
     # ── Отверстие (Hole) ───────────────────────────────────────────
     # Плита 40×30×12 из DXF (известный объём 14400) + параметрическое отверстие.
     page.click("#new")
@@ -826,8 +911,8 @@ with sync_playwright() as p:
     tree_one = page.text_content("#tree") or ""
     v_one = volume_of(page.text_content("#readout") or "")
     check(
-        "после удаления первого: остаётся одно «Отверстие Ø6»",
-        "Отверстие Ø6" in tree_one and "Отверстие 1" not in tree_one,
+        "после удаления первого: подпись узла стабильна («Отверстие 2»)",
+        "Отверстие 2" in tree_one and "Отверстие 1" not in tree_one,
         tree_one[:240],
     )
     check(
@@ -853,6 +938,87 @@ with sync_playwright() as p:
         v_clean is not None and abs(v_clean - 14400) < 1,
         str(v_clean),
     )
+
+    # ── Переупорядочивание шагов истории (↑/↓ в дереве) ─────────────
+    # Два отверстия → «Отверстие 2» поднимается выше «Отверстия 1»; объём
+    # не меняется (вычитания перестановочны), порядок истории меняется.
+    page.click("#addHole")
+    page.wait_for_timeout(1200)
+    page.click("#addHole")
+    page.wait_for_timeout(1200)
+    tree_ord0 = page.text_content("#tree") or ""
+    check(
+        "история: исходный порядок 1 → 2",
+        tree_ord0.index("Отверстие 1") < tree_ord0.index("Отверстие 2"),
+        tree_ord0[:240],
+    )
+    v_ord_before = volume_of(page.text_content("#readout") or "")
+    page.click('button[data-move="hole-2:-1"]')
+    page.wait_for_timeout(1200)
+    st_move = page.text_content("#status") or ""
+    tree_ord1 = page.text_content("#tree") or ""
+    check(
+        "история: ↑ переставил шаг (2 выше 1)",
+        "переставлен" in st_move and tree_ord1.index("Отверстие 2") < tree_ord1.index("Отверстие 1"),
+        f"{st_move[:120]} | {tree_ord1[:160]}",
+    )
+    v_ord_after = volume_of(page.text_content("#readout") or "")
+    check(
+        "история: объём после перестановки не изменился",
+        v_ord_before is not None and v_ord_after is not None and abs(v_ord_before - v_ord_after) < 0.5,
+        f"{v_ord_before} vs {v_ord_after}",
+    )
+    # Через зависимость переставлять нельзя: hole-2 ↑ упирается в выдавливание.
+    page.click('button[data-move="hole-2:-1"]')
+    page.wait_for_timeout(800)
+    st_block = page.text_content("#status") or ""
+    check(
+        "история: сквозь зависимость нельзя",
+        "зависимостью" in st_block or "нельзя" in st_block.lower(),
+        st_block[:160],
+    )
+    # Граница истории: последний шаг вниз → отказ с причиной.
+    page.click('button[data-move="hole-1:1"]')
+    page.wait_for_timeout(800)
+    st_end = page.text_content("#status") or ""
+    check(
+        "история: шаг уже в конце → отказ",
+        "конце" in st_end,
+        st_end[:160],
+    )
+
+    # ── Кривая по формуле ────────────────────────────────────────────
+    # Дефолт: X=30*cos(t), Y=20*sin(t), t=0..2*pi, 48 точек, замкнуть —
+    # эллипс-плита глубиной 12; эталон совпадает с geometry-check (22619.19).
+    page.click("#new")
+    page.wait_for_timeout(500)
+    page.click("#modeSketch")
+    page.wait_for_timeout(400)
+    page.click("#fcurveBuild")
+    page.wait_for_timeout(1200)
+    st_fc = page.text_content("#status") or ""
+    check(
+        "кривая по формуле: статус построения",
+        "Кривая по формуле" in st_fc and "замкнута" in st_fc,
+        st_fc[:160],
+    )
+    v_fc = volume_of(page.text_content("#readout") or "")
+    check(
+        "кривая по формуле: объём эллипс-плиты ≈22619",
+        v_fc is not None and 22618 < v_fc < 22620,
+        str(v_fc),
+    )
+    # Ошибка разбора формулы → понятный статус, кривая не строится.
+    page.fill("#fcurveX", "30*cos(t")
+    page.click("#fcurveBuild")
+    page.wait_for_timeout(400)
+    st_fcerr = page.text_content("#status") or ""
+    check(
+        "кривая по формуле: ошибка разбора в статусе",
+        "Формула" in st_fcerr,
+        st_fcerr[:160],
+    )
+    page.fill("#fcurveX", "30*cos(t)")
 
     # ── Сквозь-отверстие при вращении ───────────────────────────────
     # Профиль (20,0)–(60,30) вокруг оси X: 113097.3 (как в geometry-check);
