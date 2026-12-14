@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 // Только для debug APK и CI: чтение DOM через DevTools, без изменения приложения.
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 let target;
@@ -53,6 +54,52 @@ const panelsResult = await evaluate(`(() => {
   if (getComputedStyle(document.querySelector('.panel.left')).display !== 'none') return 'panel did not close';
   return 'ok';
 })()`);
-ws.close();
 if (panelsResult.result.result.value !== 'ok') throw new Error('Мобильные панели: ' + panelsResult.result.result.value);
-console.log('Android emulator: локальная страница, OCCT и мобильные панели — ok');
+
+// Настоящий Android Storage Access Framework: создать файл и открыть его обратно.
+const adb = (...args) => execFileSync('adb', args, {encoding: 'utf8', timeout: 30000}).trim();
+function screen() {
+  adb('shell', 'uiautomator', 'dump', '/sdcard/mc-ui.xml');
+  return adb('shell', 'cat', '/sdcard/mc-ui.xml');
+}
+function findButton(xml, test) {
+  for (const node of xml.match(/<node\b[^>]*>/g) ?? []) {
+    if (!test(node)) continue;
+    const bounds = node.match(/bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/);
+    if (bounds) return [Math.floor((+bounds[1] + +bounds[3]) / 2), Math.floor((+bounds[2] + +bounds[4]) / 2)];
+  }
+  return null;
+}
+async function clickNative(test, description) {
+  let xml = '';
+  for (let i = 0; i < 15; i++) {
+    await pause(1500);
+    xml = screen();
+    const point = findButton(xml, test);
+    if (point) { adb('shell', 'input', 'tap', String(point[0]), String(point[1])); return; }
+  }
+  throw new Error('Android диалог: не найдено ' + description + ': ' + xml.slice(0, 12000));
+}
+await evaluate("document.querySelector('#save').click()");
+await clickNative(node => /(?:text="(?:Save|SAVE|Сохранить)"|resource-id="[^"]*(?:button1|action_menu_save)")/.test(node) && /enabled="true"/.test(node), 'кнопка сохранения');
+await pause(3000);
+const filename = '/sdcard/Download/mechcraft-project.mcad.json';
+let project;
+try { project = JSON.parse(adb('shell', 'cat', filename)); }
+catch (e) { throw new Error('Сохранённый проект не найден/не прочитан: ' + e.message); }
+if (!project || typeof project !== 'object') throw new Error('Сохранённый проект пуст');
+await evaluate("document.querySelector('#new').click()");
+await evaluate("document.querySelector('#open').click()");
+await clickNative(node => node.includes('mechcraft-project.mcad.json') && /bounds=/.test(node), 'сохранённый проект');
+let opened;
+for (let i = 0; i < 30; i++) {
+  const result = await evaluate("JSON.stringify({status:document.querySelector('#status')?.textContent,readout:document.querySelector('#readout')?.textContent})");
+  try { opened = JSON.parse(result.result.result.value); } catch { opened = null; }
+  if (opened?.status?.includes('Проект открыт')) break;
+  await pause(1000);
+}
+ws.close();
+if (!opened?.status?.includes('Проект открыт')) throw new Error('Проект не открыт: ' + JSON.stringify(opened));
+const restored = Number(opened.readout.match(/Объём:\s*([\d.]+)/)?.[1]);
+if (!(Math.abs(restored - volume) < 1)) throw new Error(`Объём после открытия: ${restored}, ожидался ${volume}`);
+console.log('Android emulator: модель, OCCT, панели и системные диалоги сохранения/открытия — ok');
