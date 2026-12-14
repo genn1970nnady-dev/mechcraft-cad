@@ -623,6 +623,83 @@ with sync_playwright() as p:
         f"{v_rm} vs {v_dxf}",
     )
 
+    # ── Дуги эскиза ────────────────────────────────────────────────
+    # Рисование дуги: инструмент «Дуга», 3 клика (начало → конец → изгиб).
+    page.click("#new")
+    page.wait_for_timeout(500)
+    page.click("#modeSketch")
+    page.wait_for_timeout(400)
+    page.click('button[data-tool="arc"]')
+    page.mouse.click(cx, cy)
+    page.wait_for_timeout(200)
+    page.mouse.click(cx + 70, cy)
+    page.wait_for_timeout(200)
+    page.mouse.click(cx + 35, cy - 50)
+    page.wait_for_timeout(700)
+    st_drawing = page.text_content("#status") or ""
+    # После построения rebuild сразу даёт предупреждение о незамкнутом
+    # контуре (дуга без хорды) — оба признака подтверждают создание дуги.
+    check(
+        "дуга: построена (3 клика)",
+        "Дуга построена" in st_drawing or "Незамкнутый" in st_drawing,
+        st_drawing[:160],
+    )
+    tree_d = page.text_content("#tree") or ""
+    check("дуга: счётчик в дереве", "дуг" in tree_d, tree_d[:200])
+
+    # Хорда замыкает контур (линия от конца дуги к началу), тело объёмом > 0.
+    page.click('button[data-tool="line"]')
+    page.mouse.click(cx + 70, cy)
+    page.wait_for_timeout(200)
+    page.mouse.click(cx, cy)
+    page.wait_for_timeout(300)
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(900)
+    v_arc = volume_of(page.text_content("#readout") or "")
+    check("дуга+хорда: тело объёмом > 0", v_arc is not None and v_arc > 0, str(v_arc))
+
+    # Экспорт DXF содержит настоящую сущность ARC (не полилинию).
+    with page.expect_download() as dl_arc:
+        page.click("#exportDxf")
+    arc_dxf_path = dl_arc.value.path()
+    with open(arc_dxf_path, encoding="utf-8", errors="replace", newline="") as f:
+        arc_dxf = f.read()
+    check("DXF: сущность ARC экспортирована", "\r\nARC\r\n" in arc_dxf, arc_dxf[arc_dxf.find("ARC") - 20:arc_dxf.find("ARC") + 40] if "ARC" in arc_dxf else arc_dxf[-80:])
+
+    # Импорт DXF c ARC → нативная дуга, объём полукруга r20 × 12 = 7539.8.
+    page.click("#new")
+    page.wait_for_timeout(500)
+    page.click("#modeSketch")
+    page.wait_for_timeout(400)
+    arc_imp_path = os.path.join(tempfile.gettempdir(), "mc-import-arc.dxf")
+    arc_imp_body = "\r\n".join(
+        [
+            "0", "SECTION", "2", "ENTITIES",
+            "0", "LINE", "8", "0", "10", "0", "20", "0", "11", "0", "21", "40",
+            "0", "ARC", "8", "0", "10", "0", "20", "20", "40", "20", "50", "270", "51", "90",
+            "0", "ENDSEC", "0", "EOF",
+            "",
+        ]
+    )
+    with open(arc_imp_path, "w", encoding="ascii", newline="") as fh:
+        fh.write(arc_imp_body)
+    page.set_input_files("#dxfInput", arc_imp_path)
+    page.wait_for_timeout(1500)
+    st_arc_imp = page.text_content("#status") or ""
+    check(
+        "импорт DXF: дуга в счётчике",
+        "Импорт DXF:" in st_arc_imp and "1 дуга" in st_arc_imp,
+        st_arc_imp[:160],
+    )
+    v_arc_imp = volume_of(page.text_content("#readout") or "")
+    check(
+        "импорт DXF: объём полукруга ≈7540",
+        v_arc_imp is not None and 7450 < v_arc_imp < 7630,
+        str(v_arc_imp),
+    )
+    tree_imp = page.text_content("#tree") or ""
+    check("импорт DXF: дуга в дереве", "1 дуг" in tree_imp, tree_imp[:200])
+
     # Политика «без облака»: приложение не ходит никуда, кроме локального сервера
     check(
         "офлайн-политика: внешних запросов нет",

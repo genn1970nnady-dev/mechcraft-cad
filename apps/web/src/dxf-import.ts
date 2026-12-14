@@ -1,10 +1,9 @@
 /**
  * Импорт DXF (ASCII, R12-совместимый) → сущности эскиза.
  *
- * Поддержаны: LINE, CIRCLE, ARC, LWPOLYLINE (включая bulge — сегменты дуги).
+ * Поддержаны: LINE, CIRCLE, ARC (нативная дуга эскиза), LWPOLYLINE
+ * (включая bulge — сегменты дуги).
  * Единицы трактуются как мм — симметрично экспорту (exportDxf).
- * Дуги представляются отрезками (шаг ≤5° и хорда ≈0.1 мм): в эскизе нет
- * примитива «дуга», а замкнутые контуры собираются по совпадению концов.
  */
 
 export interface DxfLine {
@@ -20,9 +19,19 @@ export interface DxfCircle {
   r: number;
 }
 
+/** Дуга ARC: центр, радиус, старт и развёртка в радианах (против часовой). */
+export interface DxfArc {
+  cx: number;
+  cy: number;
+  r: number;
+  start: number;
+  sweep: number;
+}
+
 export interface DxfParseResult {
   lines: DxfLine[];
   circles: DxfCircle[];
+  arcs: DxfArc[];
   /** Типы сущностей, которые не поддержаны (для статуса). */
   skipped: string[];
   /** Число прочитанных сущностей ENTITIES. */
@@ -130,9 +139,9 @@ function flushEntity(
       const start = (a0 * Math.PI) / 180;
       let sweep = ((a1 - a0) * Math.PI) / 180;
       if (sweep <= 1e-12) sweep += Math.PI * 2;
-      const before = result.lines.length;
-      arcToSegments(cx, cy, r, start, sweep, result.lines);
-      segmentBudget.left -= result.lines.length - before;
+      // Нативная дуга эскиза (не сегменты) — концы стыкуются с линиями
+      // по координатам при сборке контура.
+      result.arcs.push({ cx, cy, r, start, sweep });
     } else {
       result.skipped.push("ARC(данные)");
     }
@@ -167,7 +176,7 @@ function flushEntity(
 
 /** Разбирает ASCII-DXF и возвращает линии/окружности для эскиза. Бросает Error по-русски. */
 export function parseDxf(text: string): DxfParseResult {
-  const result: DxfParseResult = { lines: [], circles: [], skipped: [], entities: 0 };
+  const result: DxfParseResult = { lines: [], circles: [], arcs: [], skipped: [], entities: 0 };
   const rows = text.split(/\r\n|\r|\n/);
   if (rows.length < 4) throw new Error("Не удалось прочитать DXF: файл слишком короткий");
 

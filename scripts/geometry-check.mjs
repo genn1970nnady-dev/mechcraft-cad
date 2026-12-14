@@ -13,7 +13,9 @@ import {
   extractProfileLoops,
   findPoint,
   findCircle,
-  setConstraintValue
+  setConstraintValue,
+  circumCircle,
+  arcPolyline
 } from "../packages/sketch-solver/dist/index.js";
 import { createLocalKernel, initOcct, occtReady } from "../packages/cad-kernel/dist/index.js";
 import {
@@ -813,6 +815,108 @@ console.log("");
     catch (e) { return e.message; }
   })();
   check("импорт пустого файла → ошибка", !!empty && /слишком мал/.test(empty), empty ? empty.slice(0, 40) : "не бросил");
+}
+
+// Дуги эскиза: профиль, радиус, полилиния, миграция формата
+{
+  // Дуга + хорда: замкнутый контур с изгибом → тело.
+  const sketch = createSketch();
+  sketch.points.push(
+    { id: "a0", x: 0, y: 0, fixed: true },
+    { id: "a1", x: 60, y: 0, fixed: true },
+    { id: "am", x: 30, y: 40, fixed: true }
+  );
+  sketch.arcs.push({ id: "ar1", a: "a0", m: "am", b: "a1" });
+  sketch.lines.push({ id: "l1", a: "a1", b: "a0" }); // хорда замыкает контур
+  const solved = solveSketch(sketch);
+  check("дуга: решатель", solved.ok === true, `ok=${solved.ok} dof=${solved.dof}`);
+  const { loops, issues } = extractProfileLoops(sketch);
+  check(
+    "дуга: 1 полигон (дуга+хорда)",
+    loops.length === 1 && loops[0].kind === "polygon" && loops[0].points.length >= 8,
+    `contours=${loops.length} kind=${loops[0]?.kind} issues=${issues.join(";")}`
+  );
+  if (occtReady && loops.length === 1) {
+    const k = createLocalKernel();
+    await initOcct();
+    const vol = k.measure(k.extrudeProfile(loops, 10).mesh).volume;
+    // Сегмент круга (площадь ~1300 мм²) → объём ~13000; границы щадящие.
+    check("дуга: экструзия объёмом 10000–24000 мм³", vol > 10000 && vol < 24000, vol.toFixed(2));
+  } else {
+    check("дуга: экструзия (OCCT)", false, "OCCT не инициализирован");
+  }
+  // Радиусное ограничение на описанной окружности (точки свободны —
+  // решатель двигает их до r=25).
+  const sk2 = createSketch();
+  sk2.points.push(
+    { id: "b0", x: 0, y: 0 },
+    { id: "b1", x: 60, y: 0 },
+    { id: "bm", x: 30, y: 40 }
+  );
+  sk2.arcs.push({ id: "ar2", a: "b0", m: "bm", b: "b1" });
+  const addErr = addConstraint(sk2, { id: "kR", type: "radius", targets: ["ar2"], value: 25 });
+  check("дуга: radius-ограничение принимается", addErr === null, addErr ?? "null");
+  const withR = solveSketch(sk2);
+  const q0 = findPoint(sk2, "b0");
+  const qm = findPoint(sk2, "bm");
+  const q1 = findPoint(sk2, "b1");
+  const rr = q0 && qm && q1 ? circumCircle([q0.x, q0.y], [qm.x, qm.y], [q1.x, q1.y]) : null;
+  check(
+    "дуга: решено, радиус = 25",
+    withR.ok && rr && Math.abs(rr.r - 25) < 1e-6,
+    `ok=${withR.ok} r=${rr ? rr.r.toFixed(4) : "?"} res=${withR.residual.toExponential(1)}`
+  );
+  // Полилиния: точные концы и дегенерация.
+  const poly = arcPolyline([0, 0], [30, 40], [60, 0]);
+  check(
+    "arcPolyline: точные концы, шаг ≤10°",
+    poly && poly[0][0] === 0 && poly[0][1] === 0 &&
+      poly[poly.length - 1][0] === 60 && poly[poly.length - 1][1] === 0 &&
+      poly.length >= 8,
+    poly ? `nodes=${poly.length}` : "null"
+  );
+  check(
+    "arcPolyline: коллинеарные точки → null",
+    arcPolyline([0, 0], [30, 0], [60, 0]) === null
+  );
+  // Вырожденная дуга → ошибка извлечения, а не молчаливый пропуск.
+  const bad = createSketch();
+  bad.points.push(
+    { id: "c0", x: 0, y: 0, fixed: true },
+    { id: "c1", x: 60, y: 0, fixed: true },
+    { id: "cm", x: 30, y: 0, fixed: true }
+  );
+  bad.arcs.push({ id: "ar3", a: "c0", m: "cm", b: "c1" });
+  const badRes = extractProfileLoops(bad);
+  check(
+    "дуга: вырождение → ошибка извлечения",
+    badRes.loops.length === 0 && badRes.issues.some(i => /вырождена/i.test(i)),
+    `contours=${badRes.loops.length} issues=${badRes.issues.join(";")}`
+  );
+  // project-format: arcs переживают save/open.
+  const doc = parseProject(JSON.stringify({
+    schema: "mechcraft.project",
+    schemaVersion: 2,
+    units: "mm",
+    document: { name: "дуги", createdWith: "t" },
+    material: "PLA",
+    sketches: [{
+      id: "sketch-1",
+      name: "Эскиз 1",
+      points: [{ id: "p1", x: 0, y: 0 }, { id: "p2", x: 10, y: 0 }, { id: "p3", x: 5, y: 8 }],
+      lines: [],
+      circles: [],
+      arcs: [{ id: "ar9", a: "p1", m: "p3", b: "p2" }],
+      constraints: []
+    }],
+    features: []
+  }));
+  const back = parseProject(serializeProject(doc.doc));
+  check(
+    "project-format: arcs переживают save/open",
+    back.doc.sketches[0].arcs?.length === 1 && back.doc.sketches[0].arcs[0].id === "ar9",
+    JSON.stringify(back.doc.sketches[0].arcs)
+  );
 }
 
 console.log(`Итого: ${passed} ok, ${failed} fail`);

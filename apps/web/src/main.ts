@@ -15,6 +15,8 @@ import {
 import { parseProject, serializeProject, type ProjectDoc } from "@mechcraft/project-format";
 import {
   addConstraint,
+  arcPolyline,
+  circumCircle,
   createSketch,
   extractProfileLoops,
   findCircle,
@@ -75,6 +77,7 @@ app.innerHTML = `
         <div class="btnrow">
           <button data-tool="rect">Прямоугольник</button>
           <button data-tool="circle">Окружность</button>
+          <button data-tool="arc">Дуга</button>
           <button id="exportDxf" title="Экспорт активного эскиза в DXF (R12, мм)">DXF</button>
           <button id="importDxf" title="Импорт DXF (R12, мм) в активный эскиз">Импорт DXF</button>
           <input id="dxfInput" type="file" accept=".dxf,application/dxf,image/vnd.dxf">
@@ -226,13 +229,14 @@ const previewLine = new THREE.Line(
 );
 const previewRect = new THREE.Line(bufferGeometry(5), previewMaterial);
 const previewCircle = new THREE.LineLoop(bufferGeometry(64), previewMaterial);
+const previewArc = new THREE.Line(bufferGeometry(64), previewMaterial);
 previewLine.renderOrder = 20;
 previewRect.renderOrder = 20;
 previewCircle.renderOrder = 20;
 previewLine.visible = false;
 previewRect.visible = false;
 previewCircle.visible = false;
-sketchGroup.add(previewLine, previewRect, previewCircle);
+sketchGroup.add(previewLine, previewRect, previewCircle, previewArc);
 
 function bufferGeometry(count: number): THREE.BufferGeometry {
   const geo = new THREE.BufferGeometry();
@@ -252,7 +256,7 @@ let sketch: Sketch = sketchBase;
 let editingCut = false;
 let graph: FeatureGraph = createFeatureGraph();
 let mode: "model" | "sketch" = "model";
-let tool: "select" | "line" | "rect" | "circle" = "select";
+let tool: "select" | "line" | "rect" | "circle" | "arc" = "select";
 const selection = new Set<string>();
 let lastSolve: SolveResult | null = null;
 let solidMesh: THREE.Mesh | null = null;
@@ -285,6 +289,8 @@ let chainStartId: string | null = null;
 let lastChainId: string | null = null;
 let rectFirst: { id: string; x: number; y: number } | null = null;
 let circleCenterId: string | null = null;
+let arcStartId: string | null = null;
+let arcEndId: string | null = null;
 let dragState: { id: string; moved: boolean; startX: number; startY: number } | null = null;
 let downPos: { x: number; y: number } | null = null;
 let cursorWorld: THREE.Vector3 | null = null;
@@ -377,6 +383,8 @@ function entityLabel(id: string): string {
   if (li >= 0) return `Линия ${li + 1}`;
   const ci = sketch.circles.findIndex(c => c.id === id);
   if (ci >= 0) return `Окружность ${ci + 1}`;
+  const ai = (sketch.arcs ?? []).findIndex(a => a.id === id);
+  if (ai >= 0) return `Дуга ${ai + 1}`;
   return id;
 }
 
@@ -401,14 +409,16 @@ function renderTree(): void {
   const rvNow = revolveParam();
   const baseLines = sketchBase.lines.length;
   const baseCircles = sketchBase.circles.length;
+  const baseArcs = (sketchBase.arcs ?? []).length;
   const cutLines = sketchCut?.lines.length ?? 0;
   const cutCircles = sketchCut?.circles.length ?? 0;
+  const cutArcs = (sketchCut?.arcs ?? []).length;
   const hasSolid = currentMeshData !== null;
   const cutItem = sketchCut
     ? `
     <div class="treeitem ${mode === "sketch" && editingCut ? "active" : ""}" data-node="sketch-cut">
       <span>✏️ Эскиз 2 · вырез</span>
-      <span class="muted">${cutLines} лин · ${cutCircles} окр</span>
+      <span class="muted">${cutLines} лин · ${cutCircles} окр${cutArcs ? ` · ${cutArcs} дуг` : ""}</span>
     </div>
     <div class="treeitem${cutSuppressed ? " muted" : ""}" data-node="cut">
       <span>✂️ Вырез${(() => {
@@ -430,7 +440,7 @@ function renderTree(): void {
   treeEl.innerHTML = `
     <div class="treeitem ${mode === "sketch" && !editingCut ? "active" : ""}" data-node="sketch">
       <span>✏️ Эскиз 1</span>
-      <span class="muted">${baseLines} лин · ${baseCircles} окр</span>
+      <span class="muted">${baseLines} лин · ${baseCircles} окр${baseArcs ? ` · ${baseArcs} дуг` : ""}</span>
     </div>
     <div class="treeitem ${mode === "model" ? "active" : ""}${extrudeSuppressed ? " muted" : ""}" data-node="model">
       <span>${opNow === "revolve" ? `🧱 Вращение ${rvNow.angleDeg}°` : "🧱 Выдавливание"}</span>
@@ -650,7 +660,8 @@ function updateActionButtons(): void {
     el<HTMLButtonElement>(id).disabled = !inSketch || !active;
   };
   on("#cDistance", points.length === 2);
-  on("#cRadius", circles.length === 1);
+  const arcsSel = [...selection].filter(id => (sketch.arcs ?? []).some(a => a.id === id));
+  on("#cRadius", selection.size === 1 && circles.length + arcsSel.length === 1);
   on("#cHoriz", lines.length >= 1);
   on("#cVert", lines.length >= 1);
   on("#cCoinc", points.length === 2);
@@ -735,6 +746,18 @@ function updateOverlay(): void {
         b: [center.x + circle.r * Math.cos(a2), center.y + circle.r * Math.sin(a2)],
         color
       });
+    }
+  }
+  for (const arc of sketch.arcs ?? []) {
+    const pa = findPoint(sketch, arc.a);
+    const pm = findPoint(sketch, arc.m);
+    const pb = findPoint(sketch, arc.b);
+    if (!pa || !pm || !pb) continue;
+    const poly = arcPolyline([pa.x, pa.y], [pm.x, pm.y], [pb.x, pb.y]);
+    if (!poly) continue;
+    const color = colorOf(arc.id, [1.0, 0.72, 0.4]);
+    for (let i = 0; i + 1 < poly.length; i++) {
+      segs.push({ a: poly[i], b: poly[i + 1], color });
     }
   }
   const ePos = new Float32Array(segs.length * 6);
@@ -838,6 +861,19 @@ function pickEntity(sx: number, sy: number): string | null {
     const d = Math.hypot(sx - c.x, sy - c.y);
     if (Math.abs(d - rPx) < PICK_EDGE_PX) return circle.id;
   }
+  for (const arc of sketch.arcs ?? []) {
+    const pa = findPoint(sketch, arc.a);
+    const pm = findPoint(sketch, arc.m);
+    const pb = findPoint(sketch, arc.b);
+    if (!pa || !pm || !pb) continue;
+    const poly = arcPolyline([pa.x, pa.y], [pm.x, pm.y], [pb.x, pb.y]);
+    if (!poly) continue;
+    for (let i = 0; i + 1 < poly.length; i++) {
+      const a1 = projectToScreen(poly[i][0], poly[i][1]);
+      const b1 = projectToScreen(poly[i + 1][0], poly[i + 1][1]);
+      if (distToSegment(sx, sy, a1.x, a1.y, b1.x, b1.y) < PICK_EDGE_PX) return arc.id;
+    }
+  }
   return null;
 }
 
@@ -921,7 +957,7 @@ function syncVisibility(): void {
   document.body.dataset.cutref = ghost ? "on" : "off";
 }
 
-function setTool(next: "select" | "line" | "rect" | "circle"): void {
+function setTool(next: "select" | "line" | "rect" | "circle" | "arc"): void {
   cancelPending();
   tool = next;
   updateActionButtons();
@@ -932,9 +968,12 @@ function cancelPending(): void {
   lastChainId = null;
   rectFirst = null;
   circleCenterId = null;
+  arcStartId = null;
+  arcEndId = null;
   previewLine.visible = false;
   previewRect.visible = false;
   previewCircle.visible = false;
+  previewArc.visible = false;
 }
 
 // ---------------------------------------------------------------------------
@@ -1081,6 +1120,52 @@ function handleToolClick(sx: number, sy: number, world: THREE.Vector3, shiftKey:
     setStatus("Окружность построена. Наложите радиус, чтобы закрепить размер.", "ok");
     rebuild();
   }
+
+  if (tool === "arc") {
+    if (!arcStartId) {
+      arcStartId = ensurePoint(sx, sy, world);
+      setStatus("Дуга: укажите конец дуги.");
+      return;
+    }
+    if (!arcEndId) {
+      const endId = ensurePoint(sx, sy, world);
+      if (endId === arcStartId) {
+        setStatus("Конец дуги должен отличаться от начала.", "error");
+        return;
+      }
+      arcEndId = endId;
+      setStatus("Дуга: укажите точку на дуге (изгиб).");
+      return;
+    }
+    const pa = findPoint(sketch, arcStartId);
+    const pb = findPoint(sketch, arcEndId);
+    if (!pa || !pb) {
+      cancelPending();
+      return;
+    }
+    // Проверяем изгиб ДО создания точки — вырожденная дуга не оставляет мусор.
+    const probe = circumCircle([pa.x, pa.y], [pb.x, pb.y], [world.x, world.y]);
+    if (!probe || probe.r < 0.5) {
+      setStatus("Дуга вырождена или слишком мала — укажите точку на изгибе.", "error");
+      return;
+    }
+    const midId = ensurePoint(sx, sy, world);
+    const pm = findPoint(sketch, midId);
+    if (!pm || midId === arcStartId || midId === arcEndId) {
+      setStatus("Точка дуги должна отличаться от концов.", "error");
+      return;
+    }
+    if (!arcPolyline([pa.x, pa.y], [pm.x, pm.y], [pb.x, pb.y])) {
+      setStatus("Дуга вырождена (точки на одной прямой).", "error");
+      return;
+    }
+    sketch.arcs.push({ id: nextId("ar"), a: arcStartId, m: midId, b: arcEndId });
+    arcStartId = null;
+    arcEndId = null;
+    previewArc.visible = false;
+    setStatus("Дуга построена. Наложите радиус, чтобы закрепить размер.", "ok");
+    rebuild();
+  }
 }
 
 function finishChain(): void {
@@ -1136,10 +1221,11 @@ function snapDraggedPoint(id: string): boolean {
 // Действия ограничений
 // ---------------------------------------------------------------------------
 
-function selectedOf(kind: "point" | "line" | "circle"): string[] {
+function selectedOf(kind: "point" | "line" | "circle" | "arc"): string[] {
   return [...selection].filter(id => {
     if (kind === "point") return findPoint(sketch, id) !== undefined;
     if (kind === "line") return findLine(sketch, id) !== undefined;
+    if (kind === "arc") return (sketch.arcs ?? []).some(a => a.id === id);
     return findCircle(sketch, id) !== undefined;
   });
 }
@@ -1188,17 +1274,37 @@ function actionDistance(): void {
 
 function actionRadius(): void {
   const circles = selectedOf("circle");
-  if (circles.length !== 1) {
-    setStatus("Радиус: выделите одну окружность.", "error");
+  const arcs = selectedOf("arc");
+  let value = 0;
+  let target = "";
+  if (circles.length === 1 && arcs.length === 0) {
+    const c = findCircle(sketch, circles[0]);
+    if (!c || c.r <= 0) return;
+    value = Math.round(c.r * 1000) / 1000;
+    target = circles[0];
+  } else if (arcs.length === 1 && circles.length === 0) {
+    const arc = (sketch.arcs ?? []).find(a => a.id === arcs[0]);
+    if (!arc) return;
+    const pa = findPoint(sketch, arc.a);
+    const pm = findPoint(sketch, arc.m);
+    const pb = findPoint(sketch, arc.b);
+    if (!pa || !pm || !pb) return;
+    const circ = circumCircle([pa.x, pa.y], [pm.x, pm.y], [pb.x, pb.y]);
+    if (!circ) {
+      setStatus("Дуга вырождена — радиус не определён.", "error");
+      return;
+    }
+    value = Math.round(circ.r * 1000) / 1000;
+    target = arcs[0];
+  } else {
+    setStatus("Радиус: выделите одну окружность или дугу.", "error");
     return;
   }
-  const c = findCircle(sketch, circles[0]);
-  if (!c || c.r <= 0) return;
   const error = applyConstraint({
     id: nextId("k"),
     type: "radius",
-    targets: [circles[0]],
-    value: Math.round(c.r * 1000) / 1000
+    targets: [target],
+    value
   });
   if (error) {
     setStatus(error, "error");
@@ -1286,16 +1392,21 @@ function deleteSelection(): void {
     const usedByCircle = sketch.circles.some(
       c => c.center === pid && !selection.has(c.id)
     );
-    if (usedByLine || usedByCircle) {
+    const usedByArc = (sketch.arcs ?? []).some(
+      a => (a.a === pid || a.m === pid || a.b === pid) && !selection.has(a.id)
+    );
+    if (usedByLine || usedByCircle || usedByArc) {
       setStatus(`Нельзя удалить ${entityLabel(pid)}: к ней привязаны другие объекты.`, "error");
       return;
     }
   }
   sketch.lines = sketch.lines.filter(l => !selection.has(l.id));
   sketch.circles = sketch.circles.filter(c => !selection.has(c.id));
+  if (sketch.arcs) sketch.arcs = sketch.arcs.filter(a => !selection.has(a.id));
   sketch.points = sketch.points.filter(p => !selection.has(p.id));
   const alive = (id: string) =>
-    findPoint(sketch, id) || findLine(sketch, id) || findCircle(sketch, id);
+    findPoint(sketch, id) || findLine(sketch, id) || findCircle(sketch, id) ||
+    (sketch.arcs ?? []).some(a => a.id === id);
   sketch.constraints = sketch.constraints.filter(c => c.targets.every(alive));
   selection.clear();
   setStatus("Объекты удалены.", "ok");
@@ -1612,6 +1723,7 @@ function applyProject(doc: ProjectDoc, migratedFrom?: number): void {
         points: sketchDoc.points.map(p => ({ ...p })),
         lines: sketchDoc.lines.map(l => ({ ...l })),
         circles: sketchDoc.circles.map(c => ({ ...c })),
+        arcs: (sketchDoc.arcs ?? []).map(a => ({ ...a })),
         constraints: sketchDoc.constraints.map(c => ({ ...c, targets: [...c.targets] }))
       }
     : createSketch();
@@ -1621,6 +1733,7 @@ function applyProject(doc: ProjectDoc, migratedFrom?: number): void {
         points: cutDoc.points.map(p => ({ ...p })),
         lines: cutDoc.lines.map(l => ({ ...l })),
         circles: cutDoc.circles.map(c => ({ ...c })),
+        arcs: (cutDoc.arcs ?? []).map(a => ({ ...a })),
         constraints: cutDoc.constraints.map(c => ({ ...c, targets: [...c.targets] }))
       }
     : null;
@@ -1703,6 +1816,7 @@ function updatePreview(): void {
   previewLine.visible = false;
   previewRect.visible = false;
   previewCircle.visible = false;
+  previewArc.visible = false;
   if (mode !== "sketch" || !cursorWorld) return;
   const w = cursorWorld;
 
@@ -1736,6 +1850,17 @@ function updatePreview(): void {
       }
       setPositions(previewCircle, pts);
       previewCircle.visible = true;
+    }
+  }
+  if (tool === "arc" && arcStartId && arcEndId) {
+    const pa = findPoint(sketch, arcStartId);
+    const pb = findPoint(sketch, arcEndId);
+    if (pa && pb) {
+      const poly = arcPolyline([pa.x, pa.y], [w.x, w.y], [pb.x, pb.y]);
+      if (poly) {
+        setPositions(previewArc, poly.map(([x, y]) => [x, y, 0] as [number, number, number]));
+        previewArc.visible = true;
+      }
     }
   }
 }
@@ -1894,7 +2019,7 @@ el<HTMLButtonElement>("#modeSketch").addEventListener("click", () => setMode("sk
 document.querySelectorAll<HTMLButtonElement>("button[data-tool]").forEach(btn => {
   btn.addEventListener("click", () => {
     const tool = btn.dataset.tool;
-    if (tool === "select" || tool === "line" || tool === "rect" || tool === "circle")
+    if (tool === "select" || tool === "line" || tool === "rect" || tool === "circle" || tool === "arc")
       setTool(tool);
   });
 });
@@ -1983,7 +2108,8 @@ function exportDxf(): void {
   const pts = sketch?.points ?? [];
   const lines = sketch?.lines ?? [];
   const circles = sketch?.circles ?? [];
-  if (lines.length === 0 && circles.length === 0) {
+  const arcs = sketch?.arcs ?? [];
+  if (lines.length === 0 && circles.length === 0 && arcs.length === 0) {
     setStatus("Нечего экспортировать: активный эскиз пуст.", "error");
     return;
   }
@@ -2015,6 +2141,28 @@ function exportDxf(): void {
       "40", num(c.r)
     );
   }
+  for (const arc of arcs) {
+    const pa = pts.find(p => p.id === arc.a);
+    const pm = pts.find(p => p.id === arc.m);
+    const pb = pts.find(p => p.id === arc.b);
+    if (!pa || !pm || !pb) continue;
+    const circ = circumCircle([pa.x, pa.y], [pm.x, pm.y], [pb.x, pb.y]);
+    if (!circ || !(circ.r > 0)) continue;
+    // DXF ARC всегда CCW от 50 до 51: выбираем направление по середине.
+    const norm = (d: number) => Math.atan2(Math.sin(d), Math.cos(d));
+    const a0 = Math.atan2(pa.y - circ.cy, pa.x - circ.cx);
+    const a1 = Math.atan2(pb.y - circ.cy, pb.x - circ.cx);
+    const am = Math.atan2(pm.y - circ.cy, pm.x - circ.cx);
+    const ccw = norm(am - a0) <= norm(a1 - a0);
+    const startDeg = ((ccw ? a0 : a1) * 180) / Math.PI;
+    const endDeg = ((ccw ? a1 : a0) * 180) / Math.PI;
+    out.push(
+      "0", "ARC", "8", "SKETCH",
+      "10", num(circ.cx), "20", num(circ.cy),
+      "40", num(circ.r),
+      "50", num(startDeg), "51", num(endDeg)
+    );
+  }
   out.push("0", "ENDSEC", "0", "EOF");
   const blob = new Blob([out.join("\r\n") + "\r\n"], { type: "application/dxf" });
   const url = URL.createObjectURL(blob);
@@ -2024,7 +2172,7 @@ function exportDxf(): void {
   a.click();
   URL.revokeObjectURL(url);
   setStatus(
-    `DXF экспортирован: ${lines.length} линий, ${circles.length} окружностей.`,
+    `DXF экспортирован: ${lines.length} линий, ${circles.length} окружностей, ${arcs.length} дуг.`,
     "ok"
   );
 }
@@ -2065,7 +2213,21 @@ function applyDxfImport(res: DxfParseResult): void {
     sketch.circles.push({ id: nextId("c"), center: pid(c.cx, c.cy), r: c.r });
     addedCircles++;
   }
-  if (addedLines === 0 && addedCircles === 0) {
+  let addedArcs = 0;
+  for (const a of res.arcs) {
+    if (!(a.r > 0)) continue;
+    const pt = (ang: number) => ({ x: a.cx + a.r * Math.cos(ang), y: a.cy + a.r * Math.sin(ang) });
+    const ps = pt(a.start);
+    const pe = pt(a.start + a.sweep);
+    const pmid = pt(a.start + a.sweep / 2);
+    const idA = pid(ps.x, ps.y);
+    const idB = pid(pe.x, pe.y);
+    const idM = pid(pmid.x, pmid.y);
+    if (idA === idB || idA === idM || idB === idM) continue;
+    sketch.arcs.push({ id: nextId("ar"), a: idA, m: idM, b: idB });
+    addedArcs++;
+  }
+  if (addedLines === 0 && addedCircles === 0 && addedArcs === 0) {
     setStatus("DXF импортирован, но подходящих сущностей (LINE/CIRCLE/ARC/LWPOLYLINE) нет.", "error");
     return;
   }
@@ -2074,7 +2236,8 @@ function applyDxfImport(res: DxfParseResult): void {
   // Статус после rebuild — иначе его перетёр «Тело пересобрано».
   setStatus(
     `Импорт DXF: ${addedLines} ${pluralRu(addedLines, "линия", "линии", "линий")}, ` +
-      `${addedCircles} ${pluralRu(addedCircles, "окружность", "окружности", "окружностей")}` +
+      `${addedCircles} ${pluralRu(addedCircles, "окружность", "окружности", "окружностей")}, ` +
+      `${addedArcs} ${pluralRu(addedArcs, "дуга", "дуги", "дуг")}` +
       `${skipNote}.`,
     "ok"
   );

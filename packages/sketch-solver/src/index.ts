@@ -32,6 +32,18 @@ export interface SketchCircle {
   r: number;
 }
 
+/**
+ * Дуга через три точки: начало, точка на дуге, конец. Все три — обычные
+ * точки решателя (с ними работают coincident/distance); сами дуги переменных
+ * не имеют. Радиус = описанная окружность (circumCircle).
+ */
+export interface SketchArc {
+  id: EntityId;
+  a: PointId;
+  m: PointId;
+  b: PointId;
+}
+
 export type ConstraintType =
   | "coincident"
   | "horizontal"
@@ -53,6 +65,7 @@ export interface Sketch {
   points: SketchPoint[];
   lines: SketchLine[];
   circles: SketchCircle[];
+  arcs: SketchArc[];
   constraints: SketchConstraint[];
 }
 
@@ -85,7 +98,7 @@ const DEFAULT_TOL = 1e-9;
 export const CONFLICT_TOL = 1e-6;
 
 export function createSketch(): Sketch {
-  return { points: [], lines: [], circles: [], constraints: [] };
+  return { points: [], lines: [], circles: [], arcs: [], constraints: [] };
 }
 
 export function cloneSketch(sketch: Sketch): Sketch {
@@ -93,6 +106,7 @@ export function cloneSketch(sketch: Sketch): Sketch {
     points: sketch.points.map(p => ({ ...p })),
     lines: sketch.lines.map(l => ({ ...l })),
     circles: sketch.circles.map(c => ({ ...c })),
+    arcs: (sketch.arcs ?? []).map(a => ({ ...a })),
     constraints: sketch.constraints.map(c => ({ ...c, targets: [...c.targets] }))
   };
 }
@@ -109,6 +123,62 @@ export function findCircle(sketch: Sketch, id: EntityId): SketchCircle | undefin
   return sketch.circles.find(c => c.id === id);
 }
 
+export function findArc(sketch: Sketch, id: EntityId): SketchArc | undefined {
+  return (sketch.arcs ?? []).find(a => a.id === id);
+}
+
+/** Описанная окружность через три точки; null — коллинеарные/вырожденные. */
+export function circumCircle(
+  p0: [number, number],
+  p1: [number, number],
+  p2: [number, number]
+): { cx: number; cy: number; r: number } | null {
+  const [x0, y0] = p0;
+  const [x1, y1] = p1;
+  const [x2, y2] = p2;
+  const d = 2 * (x0 * (y1 - y2) + x1 * (y2 - y0) + x2 * (y0 - y1));
+  if (Math.abs(d) < 1e-12) return null;
+  const s0 = x0 * x0 + y0 * y0;
+  const s1 = x1 * x1 + y1 * y1;
+  const s2 = x2 * x2 + y2 * y2;
+  const cx = (s0 * (y1 - y2) + s1 * (y2 - y0) + s2 * (y0 - y1)) / d;
+  const cy = (s0 * (x2 - x1) + s1 * (x0 - x2) + s2 * (x1 - x0)) / d;
+  const r = Math.hypot(x0 - cx, y0 - cy);
+  if (!(r > 1e-12) || !Number.isFinite(r)) return null;
+  return { cx, cy, r };
+}
+
+/**
+ * Полилиния дуги a→b через m (с шагом ≤10°). Первый/последний узел —
+ * точные координаты концов (стык с линиями без дрейфа тригонометрии).
+ */
+export function arcPolyline(
+  a: [number, number],
+  m: [number, number],
+  b: [number, number]
+): Array<[number, number]> | null {
+  const c = circumCircle(a, m, b);
+  if (!c) return null;
+  const ang = (p: [number, number]): number => Math.atan2(p[1] - c.cy, p[0] - c.cx);
+  const a0 = ang(a);
+  const am = ang(m);
+  const a1 = ang(b);
+  const TAU = Math.PI * 2;
+  const norm = (t: number): number => ((t % TAU) + TAU) % TAU;
+  // Направление: идём из a0 в a1 так, чтобы m попадал внутрь дуги.
+  const ccw = norm(am - a0) <= norm(a1 - a0) + 1e-12;
+  const sweep = ccw ? norm(a1 - a0) : -norm(a0 - a1);
+  const K = Math.max(2, Math.ceil(Math.abs(sweep) / (Math.PI / 18)));
+  const pts: Array<[number, number]> = [];
+  for (let i = 0; i <= K; i++) {
+    const t = a0 + (sweep * i) / K;
+    pts.push([c.cx + c.r * Math.cos(t), c.cy + c.r * Math.sin(t)]);
+  }
+  pts[0] = [a[0], a[1]];
+  pts[K] = [b[0], b[1]];
+  return pts;
+}
+
 export function findConstraint(sketch: Sketch, id: EntityId): SketchConstraint | undefined {
   return sketch.constraints.find(c => c.id === id);
 }
@@ -122,7 +192,9 @@ export function validateConstraint(
   const pointIds = new Set(sketch.points.map(p => p.id));
   const lineIds = new Set(sketch.lines.map(l => l.id));
   const circleIds = new Set(sketch.circles.map(c => c.id));
-  const has = (id: string) => pointIds.has(id) || lineIds.has(id) || circleIds.has(id);
+  const arcIds = new Set((sketch.arcs ?? []).map(a => a.id));
+  const has = (id: string) =>
+    pointIds.has(id) || lineIds.has(id) || circleIds.has(id) || arcIds.has(id);
 
   for (const t of constraint.targets) {
     if (!has(t)) return `Объект ${t} не найден`;
@@ -152,8 +224,11 @@ export function validateConstraint(
         return "Расстояние должно быть положительным числом";
       break;
     case "radius":
-      if (constraint.targets.length !== 1 || !circleIds.has(constraint.targets[0]))
-        return "Радиус применяется к окружности";
+      if (
+        constraint.targets.length !== 1 ||
+        !(circleIds.has(constraint.targets[0]) || arcIds.has(constraint.targets[0]))
+      )
+        return "Радиус применяется к окружности или дуге";
       if (constraint.value === undefined || !Number.isFinite(constraint.value) || constraint.value <= 0)
         return "Радиус должен быть положительным числом";
       break;
@@ -352,8 +427,17 @@ function residuals(
         break;
       }
       case "radius": {
-        const st = circleState(system, sketch, c.targets[0]);
-        r[o++] = st.r - (c.value ?? 0);
+        const arc = findArc(sketch, c.targets[0]);
+        if (arc) {
+          const p0 = pointXY(system, sketch, arc.a);
+          const p1 = pointXY(system, sketch, arc.m);
+          const p2 = pointXY(system, sketch, arc.b);
+          const circ = circumCircle(p0, p1, p2);
+          r[o++] = (circ ? circ.r : 0) - (c.value ?? 0);
+        } else {
+          const st = circleState(system, sketch, c.targets[0]);
+          r[o++] = st.r - (c.value ?? 0);
+        }
         break;
       }
       case "tangent": {
@@ -559,7 +643,14 @@ export function solveSketch(sketch: Sketch, options: SolveOptions = {}): SolveRe
     let accepted = false;
     for (let attempt = 0; attempt < 12 && !accepted; attempt++) {
       const A = Float64Array.from(JtJ);
-      for (let d = 0; d < n; d++) A[d * n + d] += lambda * (JtJ[d * n + d] || 1);
+      // Дампинг: Marquardt (λ·diag) для «живых» направлений и абсолютный λ
+      // для вырожденных (диаг мельче 1e-6 от численного Якоби: у радиуса
+      // дуги gy ≈ 0) — иначе деление на ~1e-13 даёт взрыв шага и лок-ап
+      // на огромном λ.
+      for (let d = 0; d < n; d++) {
+        const dJ = JtJ[d * n + d];
+        A[d * n + d] += lambda * (dJ > 1e-6 ? dJ : 1);
+      }
       const delta = solveLinear(A, Jtr, n);
       if (!delta) {
         lambda *= 5;
@@ -573,7 +664,7 @@ export function solveSketch(sketch: Sketch, options: SolveOptions = {}): SolveRe
       if (candidateNorm < prevNorm) {
         r = candidate;
         currentNorm = candidateNorm;
-        lambda = Math.max(lambda / 3, 1e-12);
+        lambda = Math.max(lambda / 3, 1e-9);
         accepted = true;
         if (currentNorm < tolerance) converged = true;
       } else {
@@ -657,6 +748,25 @@ export function extractProfileLoops(sketch: Sketch): LoopExtractionResult {
     if (!pa || !pb) continue;
     if (Math.hypot(pa.x - pb.x, pa.y - pb.y) < ENDPOINT_EPS) continue; // вырожденная
     segments.push({ a: [pa.x, pa.y], b: [pb.x, pb.y], used: false });
+  }
+  // Дуги входят в контуры полилинейной аппроксиацией (шаг ≤10°): концы
+  // дуги — те же координаты, что у стыкующихся линий, поэтому walk общий.
+  for (const arc of sketch.arcs ?? []) {
+    const pa = findPoint(sketch, arc.a);
+    const pm = findPoint(sketch, arc.m);
+    const pb = findPoint(sketch, arc.b);
+    if (!pa || !pm || !pb) continue;
+    const poly = arcPolyline([pa.x, pa.y], [pm.x, pm.y], [pb.x, pb.y]);
+    if (!poly) {
+      issues.push("Дуга вырождена (точки на одной прямой)");
+      continue;
+    }
+    for (let i = 0; i + 1 < poly.length; i++) {
+      const [x1, y1] = poly[i];
+      const [x2, y2] = poly[i + 1];
+      if (Math.hypot(x2 - x1, y2 - y1) < ENDPOINT_EPS) continue;
+      segments.push({ a: [x1, y1], b: [x2, y2], used: false });
+    }
   }
 
   const near = (p: [number, number], q: [number, number]): boolean =>
