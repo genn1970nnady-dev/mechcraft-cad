@@ -38,8 +38,21 @@ for (let i = 0; i < 45; i++) {
   if (fillet?.status?.includes('скругление r2')) break;
   await pause(2000);
 }
-ws.close();
 if (!fillet?.status?.includes('скругление r2')) throw new Error('OCCT скругление не выполнилось: ' + JSON.stringify(fillet));
 const volume = Number(fillet.readout.match(/Объём:\s*([\d.]+)/)?.[1]);
 if (!(volume > 0 && volume < 27445)) throw new Error('Неверный объём после скругления: ' + volume);
-console.log('Android emulator: локальная страница, демо-модель и скругление OCCT — ok');
+const panelsResult = await evaluate(`(() => {
+  const nav = document.querySelector('#mobileProperties');
+  if (!nav || getComputedStyle(nav).display === 'none') return 'no navigation';
+  nav.click();
+  const right = document.querySelector('.panel.right');
+  if (getComputedStyle(right).display === 'none' || right.getBoundingClientRect().width < 100) return 'properties hidden';
+  document.querySelector('#mobileTools').click();
+  if (getComputedStyle(document.querySelector('.panel.left')).display === 'none' || getComputedStyle(right).display !== 'none') return 'tools hidden';
+  document.querySelector('#mobileView').click();
+  if (getComputedStyle(document.querySelector('.panel.left')).display !== 'none') return 'panel did not close';
+  return 'ok';
+})()`);
+ws.close();
+if (panelsResult.result.result.value !== 'ok') throw new Error('Мобильные панели: ' + panelsResult.result.result.value);
+console.log('Android emulator: локальная страница, OCCT и мобильные панели — ok');

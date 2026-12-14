@@ -119,6 +119,7 @@ app.innerHTML = `
         <div class="status" id="status"></div>
       </aside>
       <section class="viewport" id="viewport">
+        <div id="mobileStatus" class="mobile-status" role="status" aria-live="polite"></div>
         <div class="viewport-hint" id="hint"></div>
       </section>
       <aside class="panel right">
@@ -143,7 +144,22 @@ app.innerHTML = `
         <div class="small muted" id="kernelInfo" style="margin-top:8px"></div>
       </aside>
     </main>
+    <nav class="mobile-tabs" aria-label="Панели на небольшом экране">
+      <button id="mobileView" type="button" aria-pressed="true">Модель</button>
+      <button id="mobileTools" type="button" aria-pressed="false">Инструменты</button>
+      <button id="mobileProperties" type="button" aria-pressed="false">Параметры</button>
+    </nav>
   </div>`;
+
+const mobileWorkspace = el<HTMLElement>(".workspace");
+for (const [id, panel] of [["mobileView", "view"], ["mobileTools", "tools"], ["mobileProperties", "properties"]] as const) {
+  el<HTMLButtonElement>(`#${id}`).addEventListener("click", () => {
+    mobileWorkspace.dataset.mobilePanel = panel;
+    for (const other of ["mobileView", "mobileTools", "mobileProperties"]) {
+      el<HTMLButtonElement>(`#${other}`).setAttribute("aria-pressed", String(other === id));
+    }
+  });
+}
 
 const viewport = el<HTMLElement>("#viewport");
 const statusEl = el<HTMLElement>("#status");
@@ -328,6 +344,10 @@ const HINT_SKETCH =
 
 function setStatus(text: string, kind: "info" | "error" | "ok" = "info"): void {
   statusEl.textContent = text;
+  const mobileStatus = el<HTMLElement>("#mobileStatus");
+  mobileStatus.textContent = text;
+  mobileStatus.classList.toggle("error", kind === "error");
+  mobileStatus.classList.toggle("ok", kind === "ok");
   statusEl.classList.toggle("error", kind === "error");
   statusEl.classList.toggle("ok", kind === "ok");
 }

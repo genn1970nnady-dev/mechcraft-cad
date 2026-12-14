@@ -56,21 +56,28 @@ h2:first-child { margin-top: 0; }
 
 input[type=file] { display: none; }
 
+/* На узком экране панели доступны переключателями и не сжимают чертёж. */
+.mobile-tabs, .mobile-status { display: none; }
 @media (max-width: 850px) {
-  .workspace { grid-template-columns: 190px 1fr; }
-  .panel.right { display: none; }
-  .panel { padding: 10px; }
-  .topbar { padding: 0 9px; }
-  .brand { font-size: 13px; }
-  .toolbar button { padding: 7px 8px; font-size: 12px; }
-}
-@media (max-width: 560px) {
-  .workspace { grid-template-columns: 1fr; grid-template-rows: minmax(0, 1fr) auto; }
-  .viewport { grid-row: 1; min-height: 42vh; }
-  .panel.left { grid-row: 2; max-height: 42vh; border-right: 0; border-top: 1px solid #2a394b; }
-  .panel.right { display: none; }
-  .topbar { padding: 0 9px; }
+  .shell { grid-template-rows: auto minmax(0, 1fr) auto; }
+  .topbar { display: block; padding: 6px 8px; }
+  .brand { font-size: 13px; margin-bottom: 4px; }
   .tag { display: none; }
+  .toolbar { width: 100%; flex-wrap: nowrap; overflow-x: auto; padding-bottom: 3px; scrollbar-width: thin; }
+  .toolbar button { flex: 0 0 auto; padding: 7px 8px; font-size: 12px; white-space: nowrap; }
+  .workspace { position: relative; display: block; min-height: 0; }
+  .viewport { width: 100%; height: 100%; }
+  .panel.left, .panel.right { display: none; position: absolute; top: 0; bottom: 0; width: min(360px, 88vw); max-height: none; z-index: 3; padding: 12px; box-shadow: 0 0 20px #0009; }
+  .panel.left { left: 0; border-right: 1px solid #2a394b; }
+  .panel.right { right: 0; border-left: 1px solid #2a394b; }
+  .workspace[data-mobile-panel="tools"] .panel.left,
+  .workspace[data-mobile-panel="properties"] .panel.right { display: block; }
+  .mobile-status { display: block; position: absolute; top: 8px; left: 8px; right: 8px; z-index: 1; max-height: 4.5em; overflow: hidden; padding: 6px 8px; border-radius: 6px; background: #0b1420e8; color: #8ed1ff; font-size: 11px; pointer-events: none; }
+  .mobile-status.error { color: #ff9d9d; }
+  .mobile-status.ok { color: #9ce3bf; }
+  .mobile-tabs { display: flex; gap: 6px; padding: 6px 8px max(6px, env(safe-area-inset-bottom)); background: #111b28; border-top: 1px solid #2a394b; }
+  .mobile-tabs button { flex: 1; min-width: 0; padding: 9px 3px; font-size: 12px; }
+  .mobile-tabs button[aria-pressed="true"] { background: #176ba9; border-color: #61baff; }
 }
 
 /* Кнопка удаления узла выреза в дереве */
