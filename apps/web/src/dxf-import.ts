@@ -1,7 +1,7 @@
 /**
  * Импорт DXF (ASCII, R12-совместимый) → сущности эскиза.
  *
- * Поддержаны: LINE, CIRCLE, ARC (нативная дуга эскиза), LWPOLYLINE
+ * Поддержаны: LINE, CIRCLE, ARC (нативная дуга эскиза), LWPOLYLINE и 2D POLYLINE
  * (включая bulge — сегменты дуги).
  * Единицы трактуются как мм — симметрично экспорту (exportDxf).
  */
@@ -186,10 +186,44 @@ export function parseDxf(text: string): DxfParseResult {
   let awaitingSectionName = false;
   let current: RawEntity | null = null;
   const budget = { left: MAX_SEGMENTS };
+  let polyline: { flags: number; vertices: Array<[number, string]>; invalid: boolean } | null = null;
+  const warnPolyline = () => { if (!result.skipped.includes("POLYLINE(неподдерживаемая или незавершённая)")) result.skipped.push("POLYLINE(неподдерживаемая или незавершённая)"); };
+  const finishPolyline = (complete: boolean) => {
+    if (!polyline) return;
+    if (!complete || polyline.invalid) warnPolyline();
+    else {
+      const synthetic: RawEntity = { type: "LWPOLYLINE", codes: new Map([[70, [String(polyline.flags)]]]), pairs: polyline.vertices };
+      flushEntity(synthetic, result, budget);
+      result.entities--; // исходные POLYLINE/VERTEX/SEQEND уже посчитаны
+    }
+    polyline = null;
+  };
 
   const flush = () => {
     if (!inEntities) return;
-    flushEntity(current, result, budget);
+    if (current?.type === "POLYLINE") {
+      finishPolyline(false);
+      const flags = Number(current.codes.get(70)?.[0] ?? 0);
+      polyline = { flags, vertices: [], invalid: !Number.isInteger(flags) || (flags & (2 | 4 | 8 | 16 | 32 | 64)) !== 0 };
+      result.entities++;
+    } else if (current?.type === "VERTEX" && polyline) {
+      const flags = Number(current.codes.get(70)?.[0] ?? 0);
+      const x = current.codes.get(10)?.[0], y = current.codes.get(20)?.[0];
+      const z = Number(current.codes.get(30)?.[0] ?? 0);
+      if (!Number.isInteger(flags) || (flags & (1 | 2 | 8 | 16 | 32 | 64 | 128)) !== 0 || !Number.isFinite(z) || z !== 0 || x === undefined || y === undefined) polyline.invalid = true;
+      else {
+        polyline.vertices.push([10, x], [20, y]);
+        const bulge = current.codes.get(42)?.[0];
+        if (bulge !== undefined) polyline.vertices.push([42, bulge]);
+      }
+      result.entities++;
+    } else if (current?.type === "SEQEND" && polyline) {
+      result.entities++;
+      finishPolyline(true);
+    } else {
+      if (current && polyline) finishPolyline(false);
+      flushEntity(current, result, budget);
+    }
     current = null;
     if (budget.left < 0) {
       throw new Error(`DXF слишком сложный: более ${MAX_SEGMENTS} сегментов`);
@@ -208,6 +242,7 @@ export function parseDxf(text: string): DxfParseResult {
       }
       if (value === "ENDSEC") {
         flush();
+        finishPolyline(false);
         inEntities = false;
         continue;
       }
@@ -236,6 +271,7 @@ export function parseDxf(text: string): DxfParseResult {
     }
   }
   flush();
+  finishPolyline(false);
 
   if (result.entities === 0) {
     throw new Error("Не удалось прочитать DXF: секция ENTITIES пуста или файл не в формате DXF");

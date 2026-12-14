@@ -2462,7 +2462,7 @@ function applyDxfImport(res: DxfParseResult): void {
     addedArcs++;
   }
   if (addedLines === 0 && addedCircles === 0 && addedArcs === 0) {
-    setStatus("DXF импортирован, но подходящих сущностей (LINE/CIRCLE/ARC/LWPOLYLINE) нет.", "error");
+    setStatus("DXF импортирован, но подходящих сущностей (LINE/CIRCLE/ARC/LWPOLYLINE/POLYLINE) нет.", "error");
     return;
   }
   const skipNote = res.skipped.length > 0 ? `; пропущено: ${res.skipped.slice(0, 5).join(", ")}` : "";
