@@ -967,8 +967,10 @@ with sync_playwright() as p:
     mobile_page.wait_for_function("window.__saved && window.__saved.name === 'mechcraft-sketch.dxf'", timeout=30000)
     saved_dxf = mobile_page.evaluate("window.__saved")
     check("Android-мост: DXF передан", b"ENTITIES" in base64.b64decode(saved_dxf["data"]))
-    mobile_page.set_viewport_size({"width": 390, "height": 844})
+    mobile_page.set_viewport_size({"width": 320, "height": 640})
     mobile_page.wait_for_timeout(500)
+    tab_boxes = [mobile_page.locator(f"#{item}").bounding_box() for item in ("mobileView", "mobileTools", "mobileProperties")]
+    check("мобильный экран: все вкладки помещаются по ширине", all(box and box["x"] >= 0 and box["x"] + box["width"] <= 321 for box in tab_boxes), str(tab_boxes))
     check("мобильный экран: модель и статус видны", mobile_page.is_visible("#viewport") and mobile_page.is_visible("#mobileStatus") and not mobile_page.is_visible(".panel.right"))
     mobile_page.click("#mobileProperties")
     check("мобильный экран: доступны параметры", mobile_page.is_visible("#depth") and mobile_page.get_attribute("#mobileProperties", "aria-pressed") == "true")

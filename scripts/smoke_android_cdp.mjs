@@ -45,6 +45,7 @@ if (!(volume > 0 && volume < 27445)) throw new Error('Неверный объё�
 const panelsResult = await evaluate(`(() => {
   const nav = document.querySelector('#mobileProperties');
   if (!nav || getComputedStyle(nav).display === 'none') return 'no navigation';
+  for (const button of document.querySelectorAll('.mobile-tabs button')) { const r=button.getBoundingClientRect(); if (r.left < 0 || r.right > innerWidth + 1 || r.width < 40) return 'navigation clipped'; }
   nav.click();
   const right = document.querySelector('.panel.right');
   if (getComputedStyle(right).display === 'none' || right.getBoundingClientRect().width < 100) return 'properties hidden';
