@@ -91,6 +91,10 @@ if (!project || typeof project !== 'object') throw new Error('Сохранённ
 await evaluate("document.querySelector('#new').click()");
 await evaluate("document.querySelector('#open').click()");
 await clickNative(node => node.includes('mechcraft-project.mcad.json') && /bounds=/.test(node), 'сохранённый проект');
+await pause(1500);
+const pickerAfterSelection = screen();
+const openButton = findButton(pickerAfterSelection, node => /(?:text="(?:Open|OPEN|Открыть)"|resource-id="[^"]*(?:button1|action_menu_open)")/.test(node) && /enabled="true"/.test(node));
+if (pickerAfterSelection.includes('package="com.google.android.documentsui"') && openButton) adb('shell', 'input', 'tap', String(openButton[0]), String(openButton[1]));
 let opened;
 for (let i = 0; i < 30; i++) {
   const result = await evaluate("JSON.stringify({status:document.querySelector('#status')?.textContent,readout:document.querySelector('#readout')?.textContent})");
@@ -99,7 +103,7 @@ for (let i = 0; i < 30; i++) {
   await pause(1000);
 }
 ws.close();
-if (!opened?.status?.includes('Проект открыт')) throw new Error('Проект не открыт: ' + JSON.stringify(opened) + ' UI: ' + screen().slice(0, 6000) + ' logs: ' + adb('logcat', '-d', '-s', 'MechCraft:I', 'chromium:E').slice(-6000));
+if (!opened?.status?.includes('Проект открыт')) throw new Error('Проект не открыт: ' + JSON.stringify(opened) + ' UI: ' + screen().slice(0, 20000) + ' logs: ' + adb('logcat', '-d', '-s', 'MechCraft:I', 'chromium:E').slice(-6000));
 const restored = Number(opened.readout.match(/Объём:\s*([\d.]+)/)?.[1]);
 if (!(Math.abs(restored - volume) < 1)) throw new Error(`Объём после открытия: ${restored}, ожидался ${volume}`);
 console.log('Android emulator: модель, OCCT, панели и системные диалоги сохранения/открытия — ok');
