@@ -90,7 +90,7 @@ catch (e) { throw new Error('Сохранённый проект не найде
 if (!project || typeof project !== 'object') throw new Error('Сохранённый проект пуст');
 await evaluate("document.querySelector('#new').click()");
 await evaluate("document.querySelector('#open').click()");
-await clickNative(node => node.includes('mechcraft-project.mcad.json') && /bounds=/.test(node), 'сохранённый проект');
+await clickNative(node => node.includes('text="mechcraft-project.mcad.json"') && /bounds=/.test(node), 'сохранённый проект');
 await pause(1500);
 const pickerAfterSelection = screen();
 const openButton = findButton(pickerAfterSelection, node => /(?:text="(?:Open|OPEN|Открыть)"|resource-id="[^"]*(?:button1|action_menu_open)")/.test(node) && /enabled="true"/.test(node));
