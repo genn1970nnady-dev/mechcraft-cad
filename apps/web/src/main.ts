@@ -359,6 +359,8 @@ let splinePts: string[] = [];
 const SPLINE_MAX_POINTS = 30;
 let dragState: { id: string; moved: boolean; startX: number; startY: number } | null = null;
 let touchMulti = false;
+const activeSketchTouches = new Set<number>();
+let pinchInProgress = false;
 let downPos: { x: number; y: number } | null = null;
 let cursorWorld: THREE.Vector3 | null = null;
 
@@ -2255,7 +2257,19 @@ function setPositions(obj: THREE.Line | THREE.LineLoop, pts: Array<[number, numb
 }
 
 renderer.domElement.addEventListener("pointerdown", e => {
-  if (e.button !== 0 || mode !== "sketch") return;
+  if (mode !== "sketch") return;
+  if (e.pointerType === "touch") {
+    activeSketchTouches.add(e.pointerId);
+    if (activeSketchTouches.size > 1) {
+      pinchInProgress = true;
+      if (dragState?.moved) rebuild();
+      downPos = null;
+      dragState = null;
+      return;
+    }
+    if (pinchInProgress) return;
+  }
+  if (e.button !== 0) return;
   const pos = screenPos(e);
   downPos = { x: e.clientX, y: e.clientY };
   if (tool === "select") {
@@ -2267,6 +2281,7 @@ renderer.domElement.addEventListener("pointerdown", e => {
 });
 
 window.addEventListener("pointermove", e => {
+  if (e.pointerType === "touch" && pinchInProgress) return;
   const pos = screenPos(e);
   cursorWorld = unprojectToPlane(pos.x, pos.y);
 
@@ -2283,6 +2298,13 @@ window.addEventListener("pointermove", e => {
 });
 
 window.addEventListener("pointerup", e => {
+  if (e.pointerType === "touch") {
+    activeSketchTouches.delete(e.pointerId);
+    if (pinchInProgress) {
+      if (activeSketchTouches.size === 0) pinchInProgress = false;
+      return;
+    }
+  }
   if (e.button !== 0) return;
   // Клики вне канваса (панели, тулбар) не должны попадать в обработчик эскиза.
   if (downPos === null) return;
@@ -2321,6 +2343,15 @@ window.addEventListener("pointerup", e => {
   }
   downPos = null;
   handleToolClick(pos.x, pos.y, world, e.shiftKey || (e.pointerType === "touch" && touchMulti));
+});
+
+window.addEventListener("pointercancel", e => {
+  if (e.pointerType !== "touch") return;
+  activeSketchTouches.delete(e.pointerId);
+  if (dragState?.moved) rebuild();
+  dragState = null;
+  downPos = null;
+  if (activeSketchTouches.size === 0) pinchInProgress = false;
 });
 
 renderer.domElement.addEventListener("contextmenu", e => {

@@ -1184,6 +1184,17 @@ with sync_playwright() as p:
     check("touch: завершение сплайна кнопкой", "1 сплайн" in (touch_page.text_content("#tree") or ""))
     touch_page.click("#touchCancel")
     check("touch: отмена возвращает инструмент выбора", "active" in (touch_page.get_attribute('button[data-tool="select"]', "class") or ""))
+    touch_page.click("#new")
+    touch_page.click('button[data-tool="rect"]')
+    touch_page.click("#mobileView")
+    touch_cdp = touch_page.context.new_cdp_session(touch_page)
+    touch_cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": tx-40, "y": ty, "id": 1}]})
+    touch_cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": tx-40, "y": ty, "id": 1}, {"x": tx+40, "y": ty, "id": 2}]})
+    touch_cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": [{"x": tx+40, "y": ty, "id": 2}]})
+    touch_cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+    touch_page.touchscreen.tap(tx - 60, ty - 60)
+    touch_page.click("#mobileTools")
+    check("touch: pinch не создаёт ложный прямоугольник", "0 лин" in (touch_page.text_content("#tree") or ""))
     touch_page.close()
 
     # Политика «без облака»: приложение не ходит никуда, кроме локального сервера
