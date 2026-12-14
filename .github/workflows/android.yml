@@ -38,6 +38,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
       - uses: actions/download-artifact@v4
         with:
           name: android-experimental-debug-unsigned-release
@@ -57,11 +61,8 @@ jobs:
           script: |
             adb install apk/app-debug.apk
             adb shell am start -n org.mechcraft.cad/.MainActivity
-            sleep 60
-            adb shell pidof org.mechcraft.cad
-            adb shell uiautomator dump /sdcard/ui.xml
-            adb pull /sdcard/ui.xml ui.xml
-            cat ui.xml
-            adb logcat -d -s chromium:W AndroidRuntime:E | tail -100
-            grep -q 'MechCraft' ui.xml
-            if grep -q 'Web page not available' ui.xml; then exit 1; fi
+            sleep 20
+            PID=$(adb shell pidof org.mechcraft.cad | tr -d '\r')
+            test -n "$PID"
+            adb forward tcp:9224 localabstract:webview_devtools_remote_$PID
+            node scripts/smoke_android_cdp.mjs

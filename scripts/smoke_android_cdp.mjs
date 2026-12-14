@@ -1,0 +1,33 @@
+// Только для debug APK и CI: чтение DOM через DevTools, без изменения приложения.
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+let target;
+for (let i = 0; i < 45; i++) {
+  try {
+    const pages = await (await fetch('http://127.0.0.1:9224/json')).json();
+    target = pages.find(p => p.webSocketDebuggerUrl && p.url.includes('appassets.androidplatform.net'));
+    if (target) break;
+  } catch { /* WebView ещё запускается */ }
+  await pause(2000);
+}
+if (!target) throw new Error('WebView DevTools не обнаружил локальную страницу');
+const ws = new WebSocket(target.webSocketDebuggerUrl);
+await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; });
+let id = 0;
+const requests = new Map();
+ws.onmessage = event => {
+  const data = JSON.parse(event.data);
+  if (data.id && requests.has(data.id)) { requests.get(data.id)(data); requests.delete(data.id); }
+};
+function evaluate(expression) {
+  return new Promise(resolve => { const next = ++id; requests.set(next, resolve); ws.send(JSON.stringify({id: next, method: 'Runtime.evaluate', params: { expression, returnByValue: true }})); });
+}
+let state;
+for (let i = 0; i < 45; i++) {
+  const result = await evaluate("JSON.stringify({title:document.title,status:document.querySelector('#status')?.textContent,readout:document.querySelector('#readout')?.textContent,body:document.body?.innerText?.slice(0,300)})");
+  try { state = JSON.parse(result.result.result.value); } catch { state = null; }
+  if (state?.readout?.includes('27445')) break;
+  await pause(2000);
+}
+ws.close();
+if (!state?.readout?.includes('27445')) throw new Error('Демо-модель не загрузилась: ' + JSON.stringify(state));
+console.log('Android emulator: локальная страница и объём демо-модели — ok');
