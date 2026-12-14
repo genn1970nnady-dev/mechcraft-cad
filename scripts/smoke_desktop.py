@@ -48,7 +48,29 @@ try:
         expect(page.locator('#status')).to_contain_text('скругление r2', timeout=30000)
         after = float(re.search(r'Объём:\s*([\d.]+)', page.locator('#readout').text_content()).group(1))
         assert after < before, (before, after)
-        print('Desktop smoke: локальная загрузка и OCCT — ok')
+        # Временно обходим CSP только в тесте, чтобы проверить именно сетевой фильтр Electron.
+        cdp = page.context.new_cdp_session(page)
+        cdp.send('Page.setBypassCSP', {'enabled': True})
+        with socket.socket() as listener:
+            listener.bind(('127.0.0.1', 0))
+            listener.listen(1)
+            listener.settimeout(0.3)
+            external = f'http://127.0.0.1:{listener.getsockname()[1]}/'
+            blocked = page.evaluate("""async url => {
+              try { await fetch(url, {mode: 'no-cors', signal: AbortSignal.timeout(2000)}); return false; }
+              catch { return true; }
+            }""", external)
+            assert blocked, 'Внешний запрос не заблокирован'
+            try:
+                connection, _ = listener.accept()
+            except TimeoutError:
+                pass
+            else:
+                connection.close()
+                raise AssertionError('Сетевой запрос дошёл до сервера')
+        forbidden = page.evaluate("""async () => (await fetch('mechcraft://app/%2e%2e%2fpackage.json')).status""")
+        assert forbidden == 404, f'Обход пути: HTTP {forbidden}'
+        print('Desktop smoke: локальная загрузка, OCCT, запрет сети и обхода пути — ok')
         browser.close()
 finally:
     process.terminate()
