@@ -2,6 +2,19 @@ import assert from 'node:assert/strict';
 import { build } from 'esbuild';
 const built = await build({ entryPoints: ['apps/web/src/dxf-import.ts'], bundle: true, write: false, format: 'esm', platform: 'node' });
 const { parseDxf } = await import('data:text/javascript;base64,' + Buffer.from(built.outputFiles[0].contents).toString('base64'));
+const arcBuilt = await build({ entryPoints: ['apps/web/src/dxf-arc.ts'], bundle: true, write: false, format: 'esm', platform: 'node' });
+const { dxfArcAngles } = await import('data:text/javascript;base64,' + Buffer.from(arcBuilt.outputFiles[0].contents).toString('base64'));
+const rad = degrees => degrees * Math.PI / 180;
+for (const [start, mid, end, expectedStart, expectedEnd] of [
+  [0, 180, 270, 0, 270],       // большая дуга CCW
+  [0, 270, 90, 90, 0],         // большая дуга CW
+  [350, 0, 10, 350, 10],       // переход через 0°
+  [10, 0, 350, 350, 10],       // обратный переход через 0°
+  [0, 45, 90, 0, 90],
+  [90, 45, 0, 0, 90],
+]) {
+  assert.deepEqual(dxfArcAngles(rad(start), rad(mid), rad(end)), {start: rad(expectedStart), end: rad(expectedEnd)});
+}
 const dxf = body => `0\nSECTION\n2\nENTITIES\n${body}0\nENDSEC\n0\nEOF\n`;
 const poly = dxf('0\nLWPOLYLINE\n70\n0\n10\n0\n20\n0\n10\n10\n20\n0\n42\n1\n10\n20\n20\n0\n');
 const p = parseDxf(poly);

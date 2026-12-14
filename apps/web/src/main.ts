@@ -12,6 +12,7 @@ import {
   type ProfileLoop
 } from "@mechcraft/cad-kernel";
 import { parseDxf, type DxfParseResult } from "./dxf-import";
+import { dxfArcAngles } from "./dxf-arc";
 import {
   addFeature,
   createFeatureGraph,
@@ -2383,13 +2384,12 @@ function exportDxf(): void {
     const circ = circumCircle([pa.x, pa.y], [pm.x, pm.y], [pb.x, pb.y]);
     if (!circ || !(circ.r > 0)) continue;
     // DXF ARC всегда CCW от 50 до 51: выбираем направление по середине.
-    const norm = (d: number) => Math.atan2(Math.sin(d), Math.cos(d));
     const a0 = Math.atan2(pa.y - circ.cy, pa.x - circ.cx);
     const a1 = Math.atan2(pb.y - circ.cy, pb.x - circ.cx);
     const am = Math.atan2(pm.y - circ.cy, pm.x - circ.cx);
-    const ccw = norm(am - a0) <= norm(a1 - a0);
-    const startDeg = ((ccw ? a0 : a1) * 180) / Math.PI;
-    const endDeg = ((ccw ? a1 : a0) * 180) / Math.PI;
+    const angles = dxfArcAngles(a0, am, a1);
+    const startDeg = (angles.start * 180) / Math.PI;
+    const endDeg = (angles.end * 180) / Math.PI;
     out.push(
       "0", "ARC", "8", "SKETCH",
       "10", num(circ.cx), "20", num(circ.cy),

@@ -1,5 +1,7 @@
 """Проверка упакованного Linux-приложения; для CI нужен Xvfb и Playwright."""
 import os
+import json
+import tempfile
 import re
 import socket
 import subprocess
@@ -48,6 +50,22 @@ try:
         expect(page.locator('#status')).to_contain_text('скругление r2', timeout=30000)
         after = float(re.search(r'Объём:\s*([\d.]+)', page.locator('#readout').text_content()).group(1))
         assert after < before, (before, after)
+        # Экспорт и повторное открытие проекта через те же DOM-события, что в приложении.
+        with page.expect_download(timeout=30000) as saved:
+            page.locator('#save').click()
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp) / 'project.json'
+            saved.value.save_as(str(project))
+            assert json.loads(project.read_text(encoding='utf-8'))
+            page.locator('#new').click()
+            page.locator('#fileInput').set_input_files(str(project))
+            expect(page.locator('#status')).to_contain_text('Проект открыт', timeout=30000)
+            restored = float(re.search(r'Объём:\s*([\d.]+)', page.locator('#readout').text_content()).group(1))
+            assert abs(restored - after) < 1, (restored, after)
+        with page.expect_download(timeout=30000) as exported:
+            page.locator('#exportDxf').click()
+        with open(exported.value.path(), encoding='utf-8') as dxf:
+            assert 'ENTITIES' in dxf.read()
         # Временно обходим CSP только в тесте, чтобы проверить именно сетевой фильтр Electron.
         cdp = page.context.new_cdp_session(page)
         cdp.send('Page.setBypassCSP', {'enabled': True})
@@ -70,7 +88,7 @@ try:
                 raise AssertionError('Сетевой запрос дошёл до сервера')
         forbidden = page.evaluate("""async () => (await fetch('mechcraft://app/%2e%2e%2fpackage.json')).status""")
         assert forbidden == 404, f'Обход пути: HTTP {forbidden}'
-        print('Desktop smoke: локальная загрузка, OCCT, запрет сети и обхода пути — ok')
+        print('Desktop smoke: локальная загрузка, OCCT, файлы проекта и DXF, запрет сети и обхода пути — ok')
         browser.close()
 finally:
     process.terminate()
