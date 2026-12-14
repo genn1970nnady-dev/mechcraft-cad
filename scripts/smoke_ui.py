@@ -725,15 +725,20 @@ with sync_playwright() as p:
     v_plate = volume_of(page.text_content("#readout") or "")
     check("отверстие: база-плита 40×30×12 = 14400", v_plate is not None and 14390 < v_plate < 14410, str(v_plate))
 
-    # «+ Оверстие» → узел в графе, панель полей, сквозное отверстие Ø6 (default).
+    # «+ Оверстие» → узел в графе, список строк, сквозное отверстие Ø6 (default).
     page.click("#modeModel")
     page.wait_for_timeout(400)
     page.click("#addHole")
     page.wait_for_timeout(1200)
     st_hole = page.text_content("#status") or ""
-    check("отверстие: статус добавления", "Отверстие добавлено" in st_hole, st_hole[:160])
+    check(
+        "отверстие: статус добавления",
+        "Отверстие" in st_hole and "добавлено" in st_hole,
+        st_hole[:160],
+    )
     tree_h = page.text_content("#tree") or ""
     check("отверстие: пункт в дереве", "Отверстие" in tree_h, tree_h[:220])
+    check("отверстие: строка в панели", page.locator('#holeList [data-hrow="hole-1"]').count() == 1)
     v_th = volume_of(page.text_content("#readout") or "")
     # default d = min(40,30)·0.2 = 6 → r=3: 14400 − π·9·12 ≈ 14060.7
     check(
@@ -742,8 +747,8 @@ with sync_playwright() as p:
         str(v_th),
     )
 
-    # Карман глубиной 6: 14400 − π·9·6 ≈ 14230.4
-    page.fill("#holeDepth", "6")
+    # Карман глубиной 6 через строку списка: 14400 − π·9·6 ≈ 14230.4
+    page.fill('#holeList input[data-hid="hole-1"][data-hk="depth"]', "6")
     page.wait_for_timeout(1000)
     v_cd = volume_of(page.text_content("#readout") or "")
     check(
@@ -753,7 +758,7 @@ with sync_playwright() as p:
     )
 
     # Подавление ◉/○ → тело без отверстия; включение → обратно.
-    page.click('button[data-suppress="hole"]')
+    page.click('button[data-suppress="hole:hole-1"]')
     page.wait_for_timeout(1000)
     v_sup = volume_of(page.text_content("#readout") or "")
     check(
@@ -761,7 +766,7 @@ with sync_playwright() as p:
         v_sup is not None and abs(v_sup - 14400) < 1,
         str(v_sup),
     )
-    page.click('button[data-suppress="hole"]')
+    page.click('button[data-suppress="hole:hole-1"]')
     page.wait_for_timeout(1000)
     v_unsup = volume_of(page.text_content("#readout") or "")
     check(
@@ -771,7 +776,7 @@ with sync_playwright() as p:
     )
 
     # Удаление ✕ → пункта нет, тело исходное.
-    page.click('button[data-remove="hole"]')
+    page.click('button[data-remove="hole:hole-1"]')
     page.wait_for_timeout(1000)
     tree_rm = page.text_content("#tree") or ""
     st_rm_h = page.text_content("#status") or ""
@@ -783,6 +788,151 @@ with sync_playwright() as p:
         v_rm_h is not None and abs(v_rm_h - 14400) < 1,
         str(v_rm_h),
     )
+
+    # ── Несколько отверстий ─────────────────────────────────────────
+    page.click("#addHole")
+    page.wait_for_timeout(1200)
+    page.click("#addHole")
+    page.wait_for_timeout(1200)
+    tree_2h = page.text_content("#tree") or ""
+    rows_2h = page.locator("#holeList [data-hrow]").count()
+    check("два отверстия: две строки панели", rows_2h == 2, str(rows_2h))
+    check(
+        "два отверстия: пункты «Отверстие 1» и «Отверстие 2»",
+        "Отверстие 1" in tree_2h and "Отверстие 2" in tree_2h,
+        tree_2h[:240],
+    )
+    v_two = volume_of(page.text_content("#readout") or "")
+    # два Ø6 сквозь: 14400 − 2·28.229·12 ≈ 13722.5
+    check(
+        "два отверстия: объём ≈13722",
+        v_two is not None and 13680 < v_two < 13770,
+        str(v_two),
+    )
+
+    # Подавление второго → снова одно отверстие (Ø6 сквозь в центре ≈14061).
+    page.click('button[data-suppress="hole:hole-2"]')
+    page.wait_for_timeout(1000)
+    v_h2sup = volume_of(page.text_content("#readout") or "")
+    check(
+        "второе подавлено: объём ≈14061",
+        v_h2sup is not None and 14000 < v_h2sup < 14120,
+        str(v_h2sup),
+    )
+
+    # Удаление первого → остаётся только подавленное второе (тело 14400).
+    page.click('button[data-remove="hole:hole-1"]')
+    page.wait_for_timeout(1000)
+    tree_one = page.text_content("#tree") or ""
+    v_one = volume_of(page.text_content("#readout") or "")
+    check(
+        "после удаления первого: остаётся одно «Отверстие Ø6»",
+        "Отверстие Ø6" in tree_one and "Отверстие 1" not in tree_one,
+        tree_one[:240],
+    )
+    check(
+        "после удаления первого: тело 14400",
+        v_one is not None and abs(v_one - 14400) < 1,
+        str(v_one),
+    )
+
+    # Включение второго (сдвиг X=32) → снова одно отверстие ≈14061.
+    page.click('button[data-suppress="hole:hole-2"]')
+    page.wait_for_timeout(1000)
+    v_h2 = volume_of(page.text_content("#readout") or "")
+    check(
+        "второе включено: объём ≈14061",
+        v_h2 is not None and 14000 < v_h2 < 14120,
+        str(v_h2),
+    )
+    page.click('button[data-remove="hole:hole-2"]')
+    page.wait_for_timeout(1000)
+    v_clean = volume_of(page.text_content("#readout") or "")
+    check(
+        "оба удалены: тело 14400",
+        v_clean is not None and abs(v_clean - 14400) < 1,
+        str(v_clean),
+    )
+
+    # ── Сквозь-отверстие при вращении ───────────────────────────────
+    # Профиль (20,0)–(60,30) вокруг оси X: 113097.3 (как в geometry-check);
+    # сквозь-отверстие Ø6 в центре вычитает полный тор: −2π·15·polyA ≈ −2660.6.
+    page.click("#new")
+    page.wait_for_timeout(500)
+    page.click("#modeSketch")
+    page.wait_for_timeout(400)
+    rect2_path = os.path.join(tempfile.gettempdir(), "mc-rev-hole.dxf")
+    rect2_body = "\r\n".join(
+        [
+            "0", "SECTION", "2", "ENTITIES",
+            "0", "LINE", "8", "0", "10", "20", "20", "0", "11", "60", "21", "0",
+            "0", "LINE", "8", "0", "10", "60", "20", "0", "11", "60", "21", "30",
+            "0", "LINE", "8", "0", "10", "60", "20", "30", "11", "20", "21", "30",
+            "0", "LINE", "8", "0", "10", "20", "20", "30", "11", "20", "21", "0",
+            "0", "ENDSEC", "0", "EOF",
+            "",
+        ]
+    )
+    with open(rect2_path, "w", encoding="ascii", newline="") as fh:
+        fh.write(rect2_body)
+    page.set_input_files("#dxfInput", rect2_path)
+    page.wait_for_timeout(1500)
+    page.click("#modeModel")
+    page.wait_for_timeout(400)
+    page.click("#opRevolve")
+    page.wait_for_timeout(2500)
+    page.select_option("#revolveAxis", "x")
+    page.wait_for_timeout(2000)
+    v_rv0 = volume_of(page.text_content("#readout") or "")
+    check(
+        "вращение без отверстий: объём ≈113017 (меш)",
+        v_rv0 is not None and 112950 < v_rv0 < 113200,
+        str(v_rv0),
+    )
+
+    page.click("#addHole")
+    page.wait_for_timeout(1500)
+    v_rvh = volume_of(page.text_content("#readout") or "")
+    # Тор: Δ = 2π·15·polyA₃ ≈ 2660.6 (ошибки меша базы и тела взаимно сокращаются).
+    d_rvh = (v_rv0 - v_rvh) if (v_rv0 and v_rvh) else 0
+    check(
+        "вращение + сквозь-отверстие: Δобъёма ≈2661 (тор)",
+        v_rvh is not None and v_rvh < v_rv0 and 2560 < d_rvh < 2760,
+        f"V={v_rvh}, Δ={d_rvh:.1f}",
+    )
+
+    # Синхронизация параметра → статус пересборки с перечнем отверстий.
+    page.fill('#holeList input[data-hid="hole-1"][data-hk="depth"]', "0")
+    page.wait_for_timeout(1500)
+    st_rvh = page.text_content("#status") or ""
+    check(
+        "вращение: отверстие в статусе",
+        "отверстий: 1" in st_rvh,
+        st_rvh[:220],
+    )
+    check(
+        "вращение: сквозь-отверстие без предупреждения о карманных",
+        "карманных отверстий" not in st_rvh,
+        st_rvh[:220],
+    )
+
+    # Карманное отверстие при вращении → предупреждение, тело без вычитания.
+    page.fill('#holeList input[data-hid="hole-1"][data-hk="depth"]', "6")
+    page.wait_for_timeout(1500)
+    st_blind = page.text_content("#status") or ""
+    v_blind = volume_of(page.text_content("#readout") or "")
+    check(
+        "вращение + карман: предупреждение",
+        "карманных отверстий недоступны" in st_blind,
+        st_blind[:220],
+    )
+    check(
+        "вращение + карман: тело без вычитания ≈113017",
+        v_blind is not None and 112950 < v_blind < 113200,
+        str(v_blind),
+    )
+    page.click('button[data-remove="hole:hole-1"]')
+    page.wait_for_timeout(1000)
 
     # Политика «без облака»: приложение не ходит никуда, кроме локального сервера
     check(

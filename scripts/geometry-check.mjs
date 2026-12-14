@@ -1007,6 +1007,59 @@ console.log("");
     !!holeBack && holeBack.parameters.d === 8 && holeBack.parameters.depth === 5,
     JSON.stringify(holeBack?.parameters)
   );
+
+  // Два сквозь-отверстия одним списком спеков.
+  const hole2 = { kind: "circle", center: [20, 25], r: 4 };
+  const polyA4 = 0.5 * 64 * 16 * Math.sin((2 * Math.PI) / 64);
+  const two = k.extrudeProfileWithCutSpecs(
+    plate,
+    [{ loop: hole, depth: 0 }, { loop: hole2, depth: 0 }],
+    10
+  );
+  const vTwo = k.measure(two.mesh).volume;
+  const expTwo = (4000 - polyA - polyA4) * 10;
+  check(
+    "два сквозь-отверстия: (4000−A₆−A₄)·10",
+    Math.abs(vTwo - expTwo) < 1,
+    `${vTwo.toFixed(2)} vs ${expTwo.toFixed(2)}`
+  );
+
+  // STEP-вращение со сквозь-отверстием: cutLoops режут вращаемый корпус.
+  const rvProfile = [{ kind: "polygon", points: [[20, 0], [60, 0], [60, 30], [20, 30]] }];
+  const rvHole = { kind: "circle", center: [40, 15], r: 3 };
+  const polyA3 = 0.5 * 64 * 9 * Math.sin((2 * Math.PI) / 64);
+  const expRv = 2 * Math.PI * 15 * 1200 - 2 * Math.PI * 15 * polyA3;
+  // Сквозь-отверстие — внутренняя петля профиля (тор), не Z-инструмент выреза.
+  const stpRv = k.exportStep([...rvProfile, rvHole], [], 10, {
+    revolve: { axis: "x", angleDeg: 360 }
+  });
+  const rvBack = k.importShapeText(stpRv, "step");
+  const vRvBack = k.measure(rvBack.mesh).volume;
+  check(
+    "STEP вращение + сквозь-отверстие (тор): roundtrip ±1%",
+    Math.abs(vRvBack - expRv) / expRv < 0.01 && vRvBack < 2 * Math.PI * 15 * 1200,
+    `${vRvBack.toFixed(2)} vs ${expRv.toFixed(2)}`
+  );
+
+  // Два узла hole в графе переживают save/open.
+  const docTwo = parseProject(JSON.stringify({
+    schema: "mechcraft.project",
+    schemaVersion: 2,
+    units: "mm",
+    document: { name: "два отверстия", createdWith: "t" },
+    material: "PLA",
+    sketches: [],
+    features: [
+      { id: "hole-1", kind: "hole", label: "Отверстие 1", parameters: { x: 10, y: 10, d: 6, depth: 0 }, dependsOn: [], suppressed: false },
+      { id: "hole-2", kind: "hole", label: "Отверстие 2", parameters: { x: 30, y: 10, d: 8, depth: 5 }, dependsOn: [], suppressed: false }
+    ]
+  }));
+  const holesBack = docTwo.doc.features.filter(f => f.kind === "hole");
+  check(
+    "граф: два узла hole переживают save/open",
+    holesBack.length === 2 && holesBack[1].parameters.depth === 5,
+    JSON.stringify(holesBack.map(f => f.parameters))
+  );
 }
 
 console.log(`Итого: ${passed} ok, ${failed} fail`);
