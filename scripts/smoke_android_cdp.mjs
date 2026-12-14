@@ -99,7 +99,7 @@ for (let i = 0; i < 30; i++) {
   await pause(1000);
 }
 ws.close();
-if (!opened?.status?.includes('Проект открыт')) throw new Error('Проект не открыт: ' + JSON.stringify(opened));
+if (!opened?.status?.includes('Проект открыт')) throw new Error('Проект не открыт: ' + JSON.stringify(opened) + ' UI: ' + screen().slice(0, 6000) + ' logs: ' + adb('logcat', '-d', '-s', 'MechCraft:I', 'chromium:E').slice(-6000));
 const restored = Number(opened.readout.match(/Объём:\s*([\d.]+)/)?.[1]);
 if (!(Math.abs(restored - volume) < 1)) throw new Error(`Объём после открытия: ${restored}, ожидался ${volume}`);
 console.log('Android emulator: модель, OCCT, панели и системные диалоги сохранения/открытия — ok');

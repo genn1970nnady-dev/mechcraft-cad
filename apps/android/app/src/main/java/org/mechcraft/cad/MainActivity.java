@@ -62,6 +62,7 @@ public final class MainActivity extends Activity {
             @Override public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
                 if (openCallback != null) openCallback.onReceiveValue(null);
                 openCallback = callback;
+                android.util.Log.i("MechCraft", "file chooser opened");
                 try { startActivityForResult(params.createIntent(), OPEN); }
                 catch (ActivityNotFoundException e) { openCallback.onReceiveValue(null); openCallback = null; toast("Не найден выбор файла"); }
                 return true;
@@ -97,7 +98,9 @@ public final class MainActivity extends Activity {
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
         if (request == OPEN && openCallback != null) {
-            openCallback.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(result, data));
+            Uri[] selected = WebChromeClient.FileChooserParams.parseResult(result, data);
+            android.util.Log.i("MechCraft", "file chooser result=" + result + ", selected=" + (selected != null ? selected.length : 0));
+            openCallback.onReceiveValue(selected);
             openCallback = null;
         } else if (request == SAVE) {
             byte[] bytes = pendingFile;
