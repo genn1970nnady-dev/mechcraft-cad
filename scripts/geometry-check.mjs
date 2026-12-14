@@ -16,7 +16,8 @@ import {
   setConstraintValue,
   circumCircle,
   arcPolyline,
-  splinePolyline
+  splinePolyline,
+  splineControlPolyline
 } from "../packages/sketch-solver/dist/index.js";
 import { createLocalKernel, initOcct, occtReady } from "../packages/cad-kernel/dist/index.js";
 import {
@@ -1208,6 +1209,121 @@ console.log("");
   } else {
     check("кривая: эталон эллипс-плита (OCCT)", false, "OCCT не инициализирован или контур не собран");
   }
+}
+
+// B-сплайн по контрольным точкам: de Boor, контур, объём, решатель, формат
+{
+  // Кубическая Безье: clamped de Boor на 4 контрольных = Безье B(t).
+  const bez = splineControlPolyline([[0, 0], [10, 40], [20, 0], [30, 0]]);
+  const B05 = [15, 15]; // 0.125·P0 + 0.375·P1 + 0.375·P2 + 0.125·P3
+  check(
+    "B-сплайн: de Boor = Безье при t=0.5",
+    bez && Math.hypot(bez[12][0] - B05[0], bez[12][1] - B05[1]) < 1e-9,
+    bez ? `${bez[12][0]},${bez[12][1]} (nodes=${bez.length})` : "null"
+  );
+  check(
+    "B-сплайн: открытая — концы = первая/последняя контрольные",
+    bez && bez[0][0] === 0 && bez[0][1] === 0 && bez[bez.length - 1][0] === 30 && bez[bez.length - 1][1] === 0,
+    bez ? `first=${bez[0]} last=${bez[bez.length - 1]}` : "null"
+  );
+  const clB = splineControlPolyline([[0, 0], [60, 0], [60, 40], [0, 40]], true);
+  check(
+    "B-сплайн: замкнутый возвращается в старт",
+    clB && Math.hypot(clB[0][0] - clB[clB.length - 1][0], clB[0][1] - clB[clB.length - 1][1]) < 1e-9 && clB.length >= 4 * 12,
+    clB ? `nodes=${clB.length} end=${clB[clB.length - 1]}` : "null"
+  );
+  check(
+    "B-сплайн: вырождения отклоняются",
+    splineControlPolyline([[0, 0], [10, 0], [20, 0]], true) === null &&
+      splineControlPolyline([[0, 0], [0, 0], [0, 0], [0, 0]]) === null,
+    "closed<4 или совпавшие → null"
+  );
+
+  // Контур и эталон: периодический B-сплайн по 8 контрольным точкам
+  // (углы + середины сторон прямоугольника 60×40) — кривая выпуклая,
+  // объём = площадь×глубина точно (26395.83 при глубине 12). Вогнутая
+  // 4-точечная кривая (только углы) экструзируется с ошибкой до 12% —
+  // см. известные дефекты в docs/STATUS.md.
+  const skB = createSketch();
+  const ctrlPts = [[0, 0], [30, 0], [60, 0], [60, 20], [60, 40], [30, 40], [0, 40], [0, 20]];
+  skB.points.push(...ctrlPts.map(([x, y], i) => ({ id: `c${i}`, x, y, fixed: i === 0 || undefined })));
+  skB.splines?.push({
+    id: "bs1",
+    points: ctrlPts.map((_, i) => `c${i}`),
+    closed: true,
+    mode: "control"
+  });
+  const resB = extractProfileLoops(skB);
+  check(
+    "B-сплайн: замкнутый control → 1 контур",
+    resB.loops.length === 1 && resB.loops[0].kind === "polygon" && resB.issues.length === 0,
+    `contours=${resB.loops.length} kind=${resB.loops[0]?.kind} issues=${resB.issues.join(";")}`
+  );
+  if (occtReady && resB.loops.length === 1 && resB.loops[0].kind === "polygon") {
+    const k = createLocalKernel();
+    const vol = k.measure(k.extrudeProfile(resB.loops, 12).mesh).volume;
+    check("B-сплайн: эталон контроль-плита 26395.83", Math.abs(vol - 26395.83) < 0.5, `vol=${vol.toFixed(4)}`);
+  } else {
+    check("B-сплайн: эталон контроль-плита (OCCT)", false, "OCCT не инициализирован или контур не собран");
+  }
+
+  // Решатель двигает контрольные точки как обычные: distance 30 → 32.
+  const skS = createSketch();
+  skS.points.push(
+    { id: "s0", x: 0, y: 0, fixed: true },
+    { id: "s1", x: 30, y: 0 },
+    { id: "s2", x: 60, y: 0 },
+    { id: "s3", x: 60, y: 20 },
+    { id: "s4", x: 60, y: 40 },
+    { id: "s5", x: 30, y: 40 },
+    { id: "s6", x: 0, y: 40 },
+    { id: "s7", x: 0, y: 20 }
+  );
+  skS.splines?.push({
+    id: "bs2",
+    points: ["s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7"],
+    closed: true,
+    mode: "control"
+  });
+  const errS = addConstraint(skS, { id: "kBD", type: "distance", targets: ["s0", "s1"], value: 32 });
+  check("B-сплайн: distance-ограничение принимается", errS === null, errS ?? "null");
+  const solvedS = solveSketch(skS);
+  const b0 = findPoint(skS, "s0");
+  const b1 = findPoint(skS, "s1");
+  const dB = b0 && b1 ? Math.hypot(b1.x - b0.x, b1.y - b0.y) : NaN;
+  check(
+    "B-сплайн: решено, расстояние = 32",
+    solvedS.ok && Math.abs(dB - 32) < 1e-6,
+    `ok=${solvedS.ok} dist=${dB.toFixed(4)}`
+  );
+
+  // project-format: mode: "control" переживает save/open.
+  const docB = parseProject(JSON.stringify({
+    schema: "mechcraft.project",
+    schemaVersion: 2,
+    units: "mm",
+    document: { name: "b-сплайн", createdWith: "t" },
+    material: "PLA",
+    sketches: [{
+      id: "sketch-1",
+      name: "Эскиз 1",
+      points: [{ id: "q1", x: 0, y: 0 }, { id: "q2", x: 60, y: 0 }, { id: "q3", x: 60, y: 40 }, { id: "q4", x: 0, y: 40 }],
+      lines: [],
+      circles: [],
+      arcs: [],
+      splines: [{ id: "bs9", points: ["q1", "q2", "q3", "q4"], closed: true, mode: "control" }],
+      constraints: []
+    }],
+    features: []
+  }));
+  const backB = parseProject(serializeProject(docB.doc));
+  check(
+    "project-format: control-сплайн переживает save/open",
+    backB.doc.sketches[0].splines?.length === 1 &&
+      backB.doc.sketches[0].splines[0].mode === "control" &&
+      backB.doc.sketches[0].splines[0].closed === true,
+    JSON.stringify(backB.doc.sketches[0].splines)
+  );
 }
 
 // Отверстия (CutSpec): сквозь/карман, смешанные глубины, валидация, STEP
