@@ -934,6 +934,24 @@ with sync_playwright() as p:
     page.click('button[data-remove="hole:hole-1"]')
     page.wait_for_timeout(1000)
 
+    # Единицы DXF: квадрат 1×1 дюйм → 25.4×25.4 мм.
+    page.click("#new")
+    page.click("#modeSketch")
+    page.wait_for_timeout(400)
+    inch_path = os.path.join(tempfile.gettempdir(), "mc-inches.dxf")
+    inch_rows = ["0", "SECTION", "2", "HEADER", "9", "$INSUNITS", "70", "1", "0", "ENDSEC",
+                 "0", "SECTION", "2", "ENTITIES"]
+    for x1, y1, x2, y2 in [(0,0,1,0), (1,0,1,1), (1,1,0,1), (0,1,0,0)]:
+        inch_rows += ["0", "LINE", "10", str(x1), "20", str(y1), "11", str(x2), "21", str(y2)]
+    inch_rows += ["0", "ENDSEC", "0", "EOF", ""]
+    with open(inch_path, "w", encoding="ascii") as fh:
+        fh.write("\n".join(inch_rows))
+    page.set_input_files("#dxfInput", inch_path)
+    page.wait_for_timeout(1500)
+    check("DXF: дюймы указаны в статусе", "дюймы → мм" in (page.text_content("#status") or ""))
+    vol_inch = volume_of(page.text_content("#readout") or "")
+    check("DXF: 1×1 дюйм → объём 7741.92 мм³", vol_inch is not None and abs(vol_inch - 7741.92) < 2, str(vol_inch))
+
     # Политика «без облака»: приложение не ходит никуда, кроме локального сервера
     check(
         "офлайн-политика: внешних запросов нет",

@@ -51,7 +51,7 @@ opencascade.js, LGPL-2.1) уже подключён для скруглений 
 уровень выреза (`toolZ = depth − cutDepth`). В вращении вырез остаётся сквозным
 (предупреждение в статусе); `exportStep` принимает `cutDepth` в options. Подавление узлов графа
 (`suppressFeature`) скрывает результат операции без удаления, а DXF-экспорт/импорт (R12;
-парсер `apps/web/src/dxf-import.ts` — LINE/CIRCLE/ARC/LWPOLYLINE/2D POLYLINE, мм;
+парсер `apps/web/src/dxf-import.ts` — LINE/CIRCLE/ARC/LWPOLYLINE/2D POLYLINE; $INSUNITS переводится в мм, отсутствие означает мм;
 ARC импортируется как нативная дуга эскиза `SketchArc {a, m, b}` и экспортируется
 обратно в ARC с CCW-направлением по серединной точке)
 отдаёт активный эскиз внешним CAM/CAD-системам.

@@ -3,7 +3,7 @@
  *
  * Поддержаны: LINE, CIRCLE, ARC (нативная дуга эскиза), LWPOLYLINE и 2D POLYLINE
  * (включая bulge — сегменты дуги).
- * Единицы трактуются как мм — симметрично экспорту (exportDxf).
+ * $INSUNITS переводится в мм; при отсутствии или нуле единицы принимаются за мм.
  */
 
 export interface DxfLine {
@@ -36,7 +36,25 @@ export interface DxfParseResult {
   skipped: string[];
   /** Число прочитанных сущностей ENTITIES. */
   entities: number;
+  /** Исходные единицы; null — не заданы. */
+  units: string | null;
 }
+
+// DXF $INSUNITS: масштаб в миллиметры. Неизвестные единицы не импортируем молча.
+const UNITS: Record<number, [string, number]> = {
+  0: ["не заданы", 1], 1: ["дюймы", 25.4], 2: ["футы", 304.8],
+  3: ["мили", 1609344], 4: ["мм", 1], 5: ["см", 10], 6: ["м", 1000],
+  7: ["км", 1e6], 8: ["микродюймы", 0.0000254], 9: ["милы", 0.0254],
+  10: ["ярды", 914.4], 11: ["ангстремы", 1e-7], 12: ["нанометры", 1e-6],
+  13: ["микроны", 0.001], 14: ["дм", 100], 15: ["декаметры", 10000],
+  16: ["гектометры", 100000], 17: ["гигаметры", 1e12],
+  18: ["астрономические единицы", 149597870700000],
+  19: ["световые годы", 9.4607304725808e18], 20: ["парсеки", 3.085677581491367e19],
+  21: ["геодезические футы США", 1200 / 3937 * 1000],
+  22: ["геодезические дюймы США", 100 / 3937 * 1000],
+  23: ["геодезические ярды США", 3600 / 3937 * 1000],
+  24: ["геодезические мили США", 6336000 / 3937 * 1000]
+};
 
 const MAX_ENTITIES = 20000;
 const MAX_SEGMENTS = 60000;
@@ -178,9 +196,31 @@ function flushEntity(
 
 /** Разбирает ASCII-DXF и возвращает линии/окружности для эскиза. Бросает Error по-русски. */
 export function parseDxf(text: string): DxfParseResult {
-  const result: DxfParseResult = { lines: [], circles: [], arcs: [], skipped: [], entities: 0 };
+  const result: DxfParseResult = { lines: [], circles: [], arcs: [], skipped: [], entities: 0, units: null };
   const rows = text.split(/\r\n|\r|\n/);
   if (rows.length < 4) throw new Error("Не удалось прочитать DXF: файл слишком короткий");
+
+  // Первый проход позволяет учесть HEADER независимо от его положения в файле.
+  let header = false, sectionPending = false, unitsPending = false;
+  let unitsCode: number | null = null;
+  for (let i = 0; i + 1 < rows.length; i += 2) {
+    const code = Number(rows[i].trim()), value = rows[i + 1].trim();
+    if (code === 0 && value === "SECTION") { sectionPending = true; continue; }
+    if (code === 0 && value === "ENDSEC") { if (unitsPending) throw new Error("DXF: отсутствует значение $INSUNITS"); header = false; unitsPending = false; continue; }
+    if (sectionPending && code === 2) { header = value === "HEADER"; sectionPending = false; continue; }
+    if (!header) continue;
+    if (code === 9) { if (unitsPending) throw new Error("DXF: отсутствует значение $INSUNITS"); unitsPending = value === "$INSUNITS"; continue; }
+    if (unitsPending && code === 70) {
+      const parsed = Number(value);
+      if (!value || !Number.isInteger(parsed) || !Object.hasOwn(UNITS, parsed)) throw new Error(`DXF: неизвестные единицы $INSUNITS: ${value}`);
+      if (unitsCode !== null && unitsCode !== parsed) throw new Error("DXF: противоречивые значения $INSUNITS");
+      unitsCode = parsed;
+      unitsPending = false;
+    }
+  }
+  if (unitsPending) throw new Error("DXF: отсутствует значение $INSUNITS");
+  const scale = UNITS[unitsCode ?? 0][1];
+  result.units = unitsCode === null || unitsCode === 0 ? null : UNITS[unitsCode][0];
 
   let inEntities = false;
   let awaitingSectionName = false;
@@ -264,10 +304,21 @@ export function parseDxf(text: string): DxfParseResult {
     }
     awaitingSectionName = false;
     if (inEntities && current) {
-      current.pairs.push([code, value]);
+      // Bulge (42) и углы (50/51) безразмерны; координаты и радиус масштабируются.
+      const dimensional = (code >= 10 && code <= 18) || (code >= 20 && code <= 28) || (code >= 30 && code <= 38) || code === 40;
+      let stored = value;
+      if (dimensional && scale !== 1 && value !== "") {
+        const number = Number(value);
+        if (Number.isFinite(number)) {
+          const converted = number * scale;
+          if (!Number.isFinite(converted)) throw new Error("DXF: координаты слишком велики после пересчёта в миллиметры");
+          stored = String(converted);
+        }
+      }
+      current.pairs.push([code, stored]);
       const list = current.codes.get(code);
-      if (list) list.push(value);
-      else current.codes.set(code, [value]);
+      if (list) list.push(stored);
+      else current.codes.set(code, [stored]);
     }
   }
   flush();

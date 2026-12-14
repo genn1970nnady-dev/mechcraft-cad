@@ -90,7 +90,7 @@ app.innerHTML = `
           <button data-tool="circle">Окружность</button>
           <button data-tool="arc">Дуга</button>
           <button id="exportDxf" title="Экспорт активного эскиза в DXF (R12, мм)">DXF</button>
-          <button id="importDxf" title="Импорт DXF (R12, мм) в активный эскиз">Импорт DXF</button>
+          <button id="importDxf" title="Импорт DXF в активный эскиз с переводом единиц в мм">Импорт DXF</button>
           <input id="dxfInput" type="file" accept=".dxf,application/dxf,image/vnd.dxf">
           <button id="importStep" title="Импорт тела STEP (OCCT)">Импорт STEP</button>
           <input id="stepInput" type="file" accept=".step,.stp,application/step">
@@ -2465,6 +2465,7 @@ function applyDxfImport(res: DxfParseResult): void {
     setStatus("DXF импортирован, но подходящих сущностей (LINE/CIRCLE/ARC/LWPOLYLINE/POLYLINE) нет.", "error");
     return;
   }
+  const unitNote = res.units ? `; единицы: ${res.units} → мм` : "; единицы не указаны — приняты мм";
   const skipNote = res.skipped.length > 0 ? `; пропущено: ${res.skipped.slice(0, 5).join(", ")}` : "";
   rebuild();
   // Статус после rebuild — иначе его перетёр «Тело пересобрано».
@@ -2472,7 +2473,7 @@ function applyDxfImport(res: DxfParseResult): void {
     `Импорт DXF: ${addedLines} ${pluralRu(addedLines, "линия", "линии", "линий")}, ` +
       `${addedCircles} ${pluralRu(addedCircles, "окружность", "окружности", "окружностей")}, ` +
       `${addedArcs} ${pluralRu(addedArcs, "дуга", "дуги", "дуг")}` +
-      `${skipNote}.`,
+      `${unitNote}${skipNote}.`,
     "ok"
   );
 }

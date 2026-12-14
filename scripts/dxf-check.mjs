@@ -34,4 +34,17 @@ const arc = parseDxf(dxf('0\nARC\n10\n0\n20\n0\n40\n1\n50\n720\n51\n90\n')).arcs
 assert.ok(Math.abs(arc.sweep - Math.PI / 2) < 1e-10);
 const verts = Array.from({length: 10000}, (_, i) => `10\n${i}\n20\n0\n42\n1\n`).join('');
 assert.throws(() => parseDxf(dxf(`0\nLWPOLYLINE\n70\n0\n${verts}`)), /слишком сложный/);
+const withUnits = (unit, body) => `0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n${unit}\n0\nENDSEC\n${dxf(body)}`;
+const inch = parseDxf(withUnits(1, '0\nLINE\n10\n1\n20\n2\n11\n3\n21\n4\n0\nCIRCLE\n10\n1\n20\n1\n40\n0.5\n0\nARC\n10\n0\n20\n0\n40\n2\n50\n0\n51\n90\n'));
+assert.equal(inch.units, 'дюймы');
+assert.ok(Math.abs(inch.lines[0].x2 - 76.2) < 1e-10);
+assert.equal(inch.circles[0].r, 12.7);
+assert.equal(inch.arcs[0].r, 50.8);
+assert.ok(Math.abs(inch.arcs[0].sweep - Math.PI / 2) < 1e-12);
+const cmPoly = parseDxf(withUnits(5, '0\nLWPOLYLINE\n10\n0\n20\n0\n42\n1\n10\n2\n20\n0\n'));
+assert.ok(Math.abs(cmPoly.lines.at(-1).x2 - 20) < 1e-8);
+assert.ok(cmPoly.lines.length > 2);
+assert.equal(parseDxf(withUnits(0, '0\nCIRCLE\n10\n0\n20\n0\n40\n1\n')).units, null);
+assert.throws(() => parseDxf(withUnits(99, '0\nLINE\n10\n0\n20\n0\n11\n1\n21\n1\n')), /неизвестные единицы/);
+assert.throws(() => parseDxf(`0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n0\nENDSEC\n${dxf('0\nLINE\n10\n0\n20\n0\n11\n1\n21\n1\n')}`), /отсутствует значение/);
 console.log('DXF checks: passed');
