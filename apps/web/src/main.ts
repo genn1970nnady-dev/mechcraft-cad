@@ -1864,6 +1864,25 @@ function currentProject(): ProjectDoc {
 }
 
 function download(blob: Blob, name: string): void {
+  const bridge = (window as Window & { MechCraftAndroid?: { save: (name: string, mime: string, base64: string) => void } }).MechCraftAndroid;
+  if (bridge) {
+    if (blob.size > 24 * 1024 * 1024) {
+      queueMicrotask(() => setStatus("Файл превышает ограничение Android-сборки 24 МиБ.", "error"));
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const value = typeof reader.result === "string" ? reader.result : "";
+      const comma = value.indexOf(",");
+      if (comma < 0) { setStatus("Не удалось подготовить файл.", "error"); return; }
+      try { bridge.save(name, blob.type || "application/octet-stream", value.slice(comma + 1)); }
+      catch { setStatus("Не удалось открыть сохранение Android.", "error"); }
+    };
+    reader.onerror = () => setStatus("Не удалось подготовить файл.", "error");
+    reader.readAsDataURL(blob);
+    queueMicrotask(() => setStatus("Выберите место для сохранения файла в Android.", "info"));
+    return;
+  }
   const anchor = document.createElement("a");
   anchor.href = URL.createObjectURL(blob);
   anchor.download = name;
@@ -2399,12 +2418,7 @@ function exportDxf(): void {
   }
   out.push("0", "ENDSEC", "0", "EOF");
   const blob = new Blob([out.join("\r\n") + "\r\n"], { type: "application/dxf" });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = "mechcraft-sketch.dxf";
-  a.click();
-  URL.revokeObjectURL(url);
+  download(blob, "mechcraft-sketch.dxf");
   setStatus(
     `DXF экспортирован: ${lines.length} линий, ${circles.length} окружностей, ${arcs.length} дуг.`,
     "ok"

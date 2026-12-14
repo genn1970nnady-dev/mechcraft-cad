@@ -952,6 +952,23 @@ with sync_playwright() as p:
     vol_inch = volume_of(page.text_content("#readout") or "")
     check("DXF: 1×1 дюйм → объём 7741.92 мм³", vol_inch is not None and abs(vol_inch - 7741.92) < 2, str(vol_inch))
 
+    # Мок Android-моста: проверяем сериализацию и передачу файла, не ОС-диалог.
+    mobile_page = browser.new_page(viewport={"width": 1440, "height": 900})
+    mobile_page.add_init_script("""window.MechCraftAndroid = { save: (name, mime, data) => { window.__saved = {name, mime, data}; } };""")
+    mobile_page.goto(URL, wait_until="networkidle")
+    mobile_page.click("#save")
+    mobile_page.wait_for_function("window.__saved && window.__saved.data", timeout=30000)
+    saved = mobile_page.evaluate("window.__saved")
+    import base64, json
+    saved_doc = json.loads(base64.b64decode(saved["data"]))
+    check("Android-мост: проект передан с именем", saved["name"] == "mechcraft-project.mcad.json" and saved["mime"] == "application/json")
+    check("Android-мост: данные проекта валидны", bool(saved_doc))
+    mobile_page.click("#exportDxf")
+    mobile_page.wait_for_function("window.__saved && window.__saved.name === 'mechcraft-sketch.dxf'", timeout=30000)
+    saved_dxf = mobile_page.evaluate("window.__saved")
+    check("Android-мост: DXF передан", b"ENTITIES" in base64.b64decode(saved_dxf["data"]))
+    mobile_page.close()
+
     # Политика «без облака»: приложение не ходит никуда, кроме локального сервера
     check(
         "офлайн-политика: внешних запросов нет",
