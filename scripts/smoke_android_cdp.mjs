@@ -20,7 +20,7 @@ ws.onmessage = event => {
   if (data.id && requests.has(data.id)) { requests.get(data.id)(data); requests.delete(data.id); }
 };
 function evaluate(expression) {
-  return new Promise(resolve => { const next = ++id; requests.set(next, resolve); ws.send(JSON.stringify({id: next, method: 'Runtime.evaluate', params: { expression, returnByValue: true }})); });
+  return new Promise(resolve => { const next = ++id; requests.set(next, resolve); ws.send(JSON.stringify({id: next, method: 'Runtime.evaluate', params: { expression, returnByValue: true, userGesture: true }})); });
 }
 let state;
 for (let i = 0; i < 45; i++) {
