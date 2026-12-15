@@ -114,6 +114,28 @@ assert.ok(Math.abs(splineUnits.lines[0].x2 - 30) < 1e-10, 'fit-точки мас
 assert.deepEqual(splineUnits.lines[0], { x1: 10, y1: 20, x2: 30, y2: 40 }, 'две fit-точки → отрезок в мм');
 assert.equal(splineUnits.splines.length, 0);
 
+// При наличии контрольных и fit-точек источник кривой — контрольные + узлы.
+const both = parseDxf(dxf(
+  '0\nSPLINE\n70\n8\n71\n2\n' +
+  '10\n0\n20\n0\n10\n10\n20\n10\n10\n20\n20\n0\n' +
+  '40\n0\n40\n0\n40\n0\n40\n1\n40\n1\n40\n1\n' +
+  '11\n0\n21\n0\n11\n10\n21\n100\n11\n20\n21\n0\n'
+));
+assert.equal(both.splines.length, 0, 'fit не подменяет настоящую B-кривую');
+assert.ok(both.lines.some(l => Math.abs(l.x2 - 10) < 1e-8 && Math.abs(l.y2 - 5) < 1e-8));
+assert.ok(both.lines.every(l => l.y1 <= 5.000001 && l.y2 <= 5.000001));
+const badCtrlWithFit = parseDxf(dxf('0\nSPLINE\n71\n2\n10\n0\n20\n0\n10\n1\n20\n1\n11\n0\n21\n0\n11\n1\n21\n1\n11\n2\n21\n0\n'));
+assert.ok(badCtrlWithFit.skipped.includes('SPLINE(данные)'));
+assert.equal(badCtrlWithFit.splines.length, 0, 'битую исходную кривую нельзя тихо заменить fit');
+assert.ok(splineFit.warnings.some(w => w.includes('форма может отличаться')));
+assert.ok(splineUnits.warnings.some(w => w.includes('заменена отрезком')));
+const rationalMissing = parseDxf(dxf('0\nSPLINE\n70\n4\n71\n1\n10\n0\n20\n0\n10\n1\n20\n0\n40\n0\n40\n0\n40\n1\n40\n1\n'));
+assert.ok(rationalMissing.skipped.includes('SPLINE(рациональная)'), 'рациональная без весов не импортируется');
+assert.equal(rationalMissing.lines.length, 0);
+const closedTwo = parseDxf(dxf('0\nSPLINE\n70\n1\n11\n0\n21\n0\n11\n1\n21\n1\n'));
+assert.ok(closedTwo.skipped.includes('SPLINE(точек)'));
+assert.equal(closedTwo.lines.length, 0);
+
 // SPLINE: только контрольные точки → точный de Boor (кубический Безье на
 // зажатом векторе [0,0,0,0,1,1,1,1]); B(0.5) = (P0+3P1+3P2+P3)/8.
 const ctrlSpline = parseDxf(dxf(
@@ -146,7 +168,7 @@ const closedBad = parseDxf(dxf(
   '10\n0\n20\n0\n10\n10\n20\n0\n10\n20\n20\n0\n10\n30\n20\n0\n' +
   '40\n0\n40\n1\n40\n2\n40\n3\n40\n4\n40\n5\n40\n6\n'
 ));
-assert.ok(closedBad.skipped.includes('SPLINE(не замкнута)'), 'неверный closed не создаёт фальшивую хорду');
+assert.ok(closedBad.warnings.some(w => w.includes('концы не совпадают')), 'неверный closed не создаёт фальшивую хорду');
 assert.equal(closedBad.lines.at(-1).x2, 25);
 // Очень короткий узловой интервал должен присутствовать в аппроксимации.
 const narrow = parseDxf(dxf(

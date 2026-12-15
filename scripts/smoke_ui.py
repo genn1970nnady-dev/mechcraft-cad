@@ -788,6 +788,7 @@ with sync_playwright() as p:
         "Импорт DXF:" in st_spline_imp and "1 сплайн" in st_spline_imp,
         st_spline_imp[:160],
     )
+    check("импорт DXF: предупреждение о приближении fit-сплайна", "форма может отличаться" in st_spline_imp, st_spline_imp)
     v_spline_imp = volume_of(page.text_content("#readout") or "")
     check(
         "импорт DXF: замкнутый сплайн → тело > 0",

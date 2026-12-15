@@ -3576,6 +3576,7 @@ function applyDxfImport(res: DxfParseResult): void {
     addedSplines++;
   }
   const skipNote = res.skipped.length > 0 ? `; пропущено: ${res.skipped.slice(0, 5).join(", ")}` : "";
+  const warningNote = res.warnings.length > 0 ? `; внимание: ${[...new Set(res.warnings)].slice(0, 5).join(", ")}` : "";
   if (addedLines === 0 && addedCircles === 0 && addedArcs === 0 && addedSplines === 0) {
     setStatus(`DXF: подходящих сущностей нет${skipNote}.`, "error");
     return;
@@ -3602,7 +3603,7 @@ function applyDxfImport(res: DxfParseResult): void {
       `${addedCircles} ${pluralRu(addedCircles, "окружность", "окружности", "окружностей")}, ` +
       `${addedArcs} ${pluralRu(addedArcs, "дуга", "дуги", "дуг")}, ` +
       `${addedSplines} ${pluralRu(addedSplines, "сплайн", "сплайна", "сплайнов")}` +
-      `${unitNote}${skipNote}.`,
+      `${unitNote}${skipNote}${warningNote}.`,
     "ok"
   );
 }

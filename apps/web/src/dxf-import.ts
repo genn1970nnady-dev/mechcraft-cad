@@ -43,6 +43,8 @@ export interface DxfParseResult {
   splines: DxfSpline[];
   /** Типы сущностей, которые не поддержаны (для статуса). */
   skipped: string[];
+  /** Приближённые или неоднозначные импортированные сущности. */
+  warnings: string[];
   /** Число прочитанных сущностей ENTITIES. */
   entities: number;
   /** Исходные единицы; null — не заданы. */
@@ -187,7 +189,7 @@ function bsplineToSegments(
   return { start, end };
 }
 
-/** Разбирает SPLINE: fit-точки → нативный сплайн, контрольные точки → de Boor. */
+/** Контрольные точки и узлы предпочтительнее fit-точек: они задают кривую DXF. */
 function parseSpline(
   ent: RawEntity,
   first: (code: number) => number,
@@ -202,7 +204,7 @@ function parseSpline(
 
   // Веса: нерациональные только (weights ≠ 1 меняют геометрию — не аппроксимируем).
   const weights = ent.codes.get(41)?.map(Number) ?? [];
-  if (weights.some(w => !Number.isFinite(w) || Math.abs(w - 1) > 1e-9)) {
+  if (((flags & 4) !== 0 && weights.length === 0) || weights.some(w => !Number.isFinite(w) || Math.abs(w - 1) > 1e-9)) {
     result.skipped.push("SPLINE(рациональная)");
     return;
   }
@@ -224,56 +226,57 @@ function parseSpline(
     return pts;
   };
 
-  const fitRaw = readPts(11, 21, 31);
-  if (fitRaw.some(p => Number.isFinite(p.x) && Number.isFinite(p.y) && (!Number.isFinite(p.z) || Math.abs(p.z) > 1e-9))) {
-    result.skipped.push("SPLINE(3D)");
+  const ctrlRaw = readPts(10, 20, 30);
+  if (ctrlRaw.length > 0) {
+    if (ctrlRaw.some(p => !Number.isFinite(p.x) || !Number.isFinite(p.y) || !Number.isFinite(p.z))) {
+      result.skipped.push("SPLINE(данные)");
+      return;
+    }
+    if (ctrlRaw.some(p => Math.abs(p.z) > 1e-9)) {
+      result.skipped.push("SPLINE(3D)");
+      return;
+    }
+    const ctrl = ctrlRaw;
+    const knots = (ent.codes.get(40) ?? []).map(Number);
+    const valid = degree >= 1 && degree <= 5 && ctrl.length > degree &&
+      knots.length === ctrl.length + degree + 1 && knots.every(Number.isFinite) &&
+      knots.every((k, i) => i === 0 || k >= knots[i - 1]) && knots[ctrl.length] > knots[degree] &&
+      (weights.length === 0 || weights.length === ctrl.length);
+    if (!valid) {
+      result.skipped.push("SPLINE(данные)");
+      return;
+    }
+    const { start, end } = bsplineToSegments(ctrl, knots, degree, result.lines, budget);
+    if (closed && Math.hypot(start.x - end.x, start.y - end.y) > 1e-9) {
+      result.warnings.push("SPLINE помечена замкнутой, но концы не совпадают");
+    }
     return;
   }
-  const fit = fitRaw.filter(p => Number.isFinite(p.x) && Number.isFinite(p.y));
-  if (fit.length !== fitRaw.length) {
+
+  // Одни fit-точки не определяют исходную DXF-кривую однозначно (касательные,
+  // параметризация и допуски могут отличаться). Catmull–Rom — только приближение.
+  const fit = readPts(11, 21, 31);
+  if (fit.some(p => !Number.isFinite(p.x) || !Number.isFinite(p.y) || !Number.isFinite(p.z))) {
     result.skipped.push("SPLINE(данные)");
+    return;
+  }
+  if (fit.some(p => Math.abs(p.z) > 1e-9)) {
+    result.skipped.push("SPLINE(3D)");
     return;
   }
   if (fit.length >= 3) {
     result.splines.push({ points: fit, closed });
+    result.warnings.push("SPLINE по fit-точкам приближена; форма может отличаться");
     return;
   }
-  if (fit.length === 2) {
-    // Две опорные точки — это отрезок, не сплайн.
+  if (fit.length === 2 && !closed) {
     result.lines.push({ x1: fit[0].x, y1: fit[0].y, x2: fit[1].x, y2: fit[1].y });
     budget.left--;
     if (budget.left < 0) throw new Error(`DXF слишком сложный: более ${MAX_SEGMENTS} сегментов`);
+    result.warnings.push("SPLINE по двум fit-точкам заменена отрезком");
     return;
   }
-
-  const ctrlRaw = readPts(10, 20, 30);
-  if (ctrlRaw.some(p => Number.isFinite(p.x) && Number.isFinite(p.y) && (!Number.isFinite(p.z) || Math.abs(p.z) > 1e-9))) {
-    result.skipped.push("SPLINE(3D)");
-    return;
-  }
-  const ctrl = ctrlRaw.filter(p => Number.isFinite(p.x) && Number.isFinite(p.y));
-  if (ctrl.length !== ctrlRaw.length) {
-    result.skipped.push("SPLINE(данные)");
-    return;
-  }
-  if (fitRaw.length === 1 && fit.length === 1) {
-    result.skipped.push("SPLINE(точек)");
-    return;
-  }
-  const knots = (ent.codes.get(40) ?? []).map(Number);
-  const valid = degree >= 1 && degree <= 5 && ctrl.length > degree &&
-    knots.length === ctrl.length + degree + 1 && knots.every(Number.isFinite) &&
-    knots.every((k, i) => i === 0 || k >= knots[i - 1]) && knots[ctrl.length] > knots[degree];
-  if (valid) {
-    const { start, end } = bsplineToSegments(ctrl, knots, degree, result.lines, budget);
-    // Признак closed не разрешает выдумывать замыкающий отрезок: повреждённый
-    // или непериодический файл сообщаем пользователю без изменения геометрии.
-    if (closed && Math.hypot(start.x - end.x, start.y - end.y) > 1e-9) {
-      result.skipped.push("SPLINE(не замкнута)");
-    }
-    return;
-  }
-  result.skipped.push("SPLINE(данные)");
+  result.skipped.push("SPLINE(точек)");
 }
 
 interface RawEntity {
@@ -369,7 +372,7 @@ function flushEntity(
 
 /** Разбирает ASCII-DXF и возвращает линии/окружности для эскиза. Бросает Error по-русски. */
 export function parseDxf(text: string): DxfParseResult {
-  const result: DxfParseResult = { lines: [], circles: [], arcs: [], splines: [], skipped: [], entities: 0, units: null };
+  const result: DxfParseResult = { lines: [], circles: [], arcs: [], splines: [], skipped: [], warnings: [], entities: 0, units: null };
   const rows = text.split(/\r\n|\r|\n/);
   if (rows.length < 4) throw new Error("Не удалось прочитать DXF: файл слишком короткий");
 
