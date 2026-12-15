@@ -13,6 +13,7 @@ import {
 } from "@mechcraft/cad-kernel";
 import { parseDxf, type DxfParseResult } from "./dxf-import";
 import { dxfArcAngles } from "./dxf-arc";
+import { DxfPointIndex } from "./dxf-point-index";
 import { parseFormula, sampleFormula } from "@mechcraft/formula";
 import {
   addFeature,
@@ -3524,31 +3525,26 @@ function pluralRu(n: number, one: string, few: string, many: string): string {
 }
 
 function applyDxfImport(res: DxfParseResult): void {
-  // Вершины импорта объединяются с допуском 0.001 мм (точность экспорта).
-  const verts: Array<{ x: number; y: number }> = [];
-  const ids: string[] = [];
-  const pid = (x: number, y: number): string => {
-    for (let i = 0; i < verts.length; i++) {
-      if (Math.hypot(verts[i].x - x, verts[i].y - y) < 0.001) return ids[i];
-    }
+  // Создаём результат отдельно: неудачный импорт не меняет текущий эскиз.
+  const staged = createSketch();
+  const index = new DxfPointIndex();
+  const pid = (x: number, y: number): string => index.getOrCreate(x, y, () => {
     const id = nextId("p");
-    sketch.points.push({ id, x, y });
-    verts.push({ x, y });
-    ids.push(id);
+    staged.points.push({ id, x, y });
     return id;
-  };
+  });
   let addedLines = 0;
   for (const l of res.lines) {
     const a = pid(l.x1, l.y1);
     const b = pid(l.x2, l.y2);
     if (a === b) continue;
-    sketch.lines.push({ id: nextId("l"), a, b });
+    staged.lines.push({ id: nextId("l"), a, b });
     addedLines++;
   }
   let addedCircles = 0;
   for (const c of res.circles) {
     if (!(c.r > 0)) continue;
-    sketch.circles.push({ id: nextId("c"), center: pid(c.cx, c.cy), r: c.r });
+    staged.circles.push({ id: nextId("c"), center: pid(c.cx, c.cy), r: c.r });
     addedCircles++;
   }
   let addedArcs = 0;
@@ -3562,7 +3558,7 @@ function applyDxfImport(res: DxfParseResult): void {
     const idB = pid(pe.x, pe.y);
     const idM = pid(pmid.x, pmid.y);
     if (idA === idB || idA === idM || idB === idM) continue;
-    sketch.arcs.push({ id: nextId("ar"), a: idA, m: idM, b: idB });
+    staged.arcs.push({ id: nextId("ar"), a: idA, m: idM, b: idB });
     addedArcs++;
   }
   let addedSplines = 0;
@@ -3571,8 +3567,8 @@ function applyDxfImport(res: DxfParseResult): void {
     const ids = sp.points.map(p => pid(p.x, p.y));
     // Три совпавшие вершины с допуском 0.001 мм — вырожденный сплайн.
     if (new Set(ids).size < 3) continue;
-    if (!sketch.splines) sketch.splines = [];
-    sketch.splines.push({
+    if (!staged.splines) staged.splines = [];
+    staged.splines.push({
       id: nextId("sp"),
       points: ids,
       closed: sp.closed || undefined
@@ -3583,6 +3579,20 @@ function applyDxfImport(res: DxfParseResult): void {
   if (addedLines === 0 && addedCircles === 0 && addedArcs === 0 && addedSplines === 0) {
     setStatus(`DXF: подходящих сущностей нет${skipNote}.`, "error");
     return;
+  }
+  // Вырожденные линии/дуги/сплайны не должны оставлять осиротевшие точки.
+  const used = new Set<string>();
+  for (const l of staged.lines) { used.add(l.a); used.add(l.b); }
+  for (const c of staged.circles) used.add(c.center);
+  for (const a of staged.arcs) { used.add(a.a); used.add(a.m); used.add(a.b); }
+  for (const sp of staged.splines ?? []) for (const id of sp.points) used.add(id);
+  for (const p of staged.points) if (used.has(p.id)) sketch.points.push(p);
+  for (const l of staged.lines) sketch.lines.push(l);
+  for (const c of staged.circles) sketch.circles.push(c);
+  for (const a of staged.arcs) sketch.arcs.push(a);
+  if (staged.splines?.length) {
+    if (!sketch.splines) sketch.splines = [];
+    for (const sp of staged.splines) sketch.splines.push(sp);
   }
   const unitNote = res.units ? `; единицы: ${res.units} → мм` : "; единицы не указаны — приняты мм";
   rebuild();

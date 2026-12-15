@@ -1305,6 +1305,47 @@ with sync_playwright() as p:
     check("touch: pinch не создаёт ложный прямоугольник", "0 лин" in (touch_page.text_content("#tree") or ""))
     touch_page.close()
 
+    # Вырожденный импорт не оставляет скрытых точек; undo отменяет всю операцию.
+    page.click("#new")
+    deg_path = os.path.join(tempfile.gettempdir(), "mc-degenerate.dxf")
+    with open(deg_path, "w", encoding="ascii") as fh:
+        fh.write("0\nSECTION\n2\nENTITIES\n0\nLINE\n10\n70\n20\n80\n11\n70\n21\n80\n0\nENDSEC\n0\nEOF\n")
+    page.set_input_files("#dxfInput", deg_path)
+    page.wait_for_timeout(500)
+    check("DXF: только вырожденная геометрия отклонена", "подходящих сущностей нет" in (page.text_content("#status") or ""))
+    with page.expect_download() as dl:
+        page.click("#save")
+    with open(dl.value.path(), encoding="utf-8") as fh:
+        empty_sketch = json.load(fh)["sketches"][0]
+    check("DXF: отклонённый импорт не добавил точек", len(empty_sketch["points"]) == 0)
+    overflow_path = os.path.join(tempfile.gettempdir(), "mc-overflow-arc.dxf")
+    with open(overflow_path, "w", encoding="ascii") as fh:
+        fh.write("0\nSECTION\n2\nENTITIES\n0\nLINE\n10\n0\n20\n0\n11\n10\n21\n0\n0\nARC\n10\n1e308\n20\n0\n40\n1e308\n50\n0\n51\n90\n0\nENDSEC\n0\nEOF\n")
+    page.set_input_files("#dxfInput", overflow_path)
+    page.wait_for_timeout(500)
+    check("DXF: переполнение координат диагностируется", "неконечные координаты" in (page.text_content("#status") or ""))
+    with page.expect_download() as dl:
+        page.click("#save")
+    with open(dl.value.path(), encoding="utf-8") as fh:
+        overflow_sketch = json.load(fh)["sketches"][0]
+    check("DXF: ошибка после корректной линии не меняет эскиз", len(overflow_sketch["points"]) == 0 and len(overflow_sketch["lines"]) == 0)
+    mixed_path = os.path.join(tempfile.gettempdir(), "mc-mixed-degenerate.dxf")
+    with open(mixed_path, "w", encoding="ascii") as fh:
+        fh.write("0\nSECTION\n2\nENTITIES\n0\nLINE\n10\n0\n20\n0\n11\n10\n21\n0\n0\nLINE\n10\n70\n20\n80\n11\n70\n21\n80\n0\nENDSEC\n0\nEOF\n")
+    page.set_input_files("#dxfInput", mixed_path)
+    page.wait_for_timeout(500)
+    with page.expect_download() as dl:
+        page.click("#save")
+    with open(dl.value.path(), encoding="utf-8") as fh:
+        mixed_sketch = json.load(fh)["sketches"][0]
+    check("DXF: смешанный импорт без осиротевших точек", len(mixed_sketch["points"]) == 2 and len(mixed_sketch["lines"]) == 1)
+    page.click("#undo")
+    with page.expect_download() as dl:
+        page.click("#save")
+    with open(dl.value.path(), encoding="utf-8") as fh:
+        undone_sketch = json.load(fh)["sketches"][0]
+    check("DXF: undo отменяет импорт целиком", len(undone_sketch["points"]) == 0 and len(undone_sketch["lines"]) == 0)
+
     # Политика «без облака»: приложение не ходит никуда, кроме локального сервера
     check(
         "офлайн-политика: внешних запросов нет",

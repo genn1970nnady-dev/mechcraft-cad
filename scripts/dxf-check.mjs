@@ -4,6 +4,30 @@ const built = await build({ entryPoints: ['apps/web/src/dxf-import.ts'], bundle:
 const { parseDxf } = await import('data:text/javascript;base64,' + Buffer.from(built.outputFiles[0].contents).toString('base64'));
 const arcBuilt = await build({ entryPoints: ['apps/web/src/dxf-arc.ts'], bundle: true, write: false, format: 'esm', platform: 'node' });
 const { dxfArcAngles } = await import('data:text/javascript;base64,' + Buffer.from(arcBuilt.outputFiles[0].contents).toString('base64'));
+const indexBuilt = await build({ entryPoints: ['apps/web/src/dxf-point-index.ts'], bundle: true, write: false, format: 'esm', platform: 'node' });
+const { DxfPointIndex } = await import('data:text/javascript;base64,' + Buffer.from(indexBuilt.outputFiles[0].contents).toString('base64'));
+// Сопоставление пространственного индекса с прежним первым совпадением, включая границы ячеек.
+const index = new DxfPointIndex(), reference = [];
+let seed = 314159;
+const random = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 2 ** 32);
+for (let i = 0; i < 5000; i++) {
+  const x = Math.round((random() - 0.5) * 100) / 1000 + (random() - 0.5) * 0.0002;
+  const y = Math.round((random() - 0.5) * 100) / 1000 + (random() - 0.5) * 0.0002;
+  let found = reference.find(p => Math.hypot(p.x - x, p.y - y) < 0.001);
+  const got = index.getOrCreate(x, y, () => { const p = { x, y, id: `p${reference.length}` }; reference.push(p); return p.id; });
+  assert.equal(got, (found ?? reference.at(-1)).id);
+}
+const edgeIndex = new DxfPointIndex();
+assert.equal(edgeIndex.getOrCreate(-0.0001, 0, () => 'first'), 'first');
+assert.equal(edgeIndex.getOrCreate(0.0001, 0, () => 'second'), 'first');
+assert.equal(edgeIndex.getOrCreate(0.0009, 0, () => 'third'), 'third'); // строго меньше допуска
+assert.throws(() => edgeIndex.getOrCreate(NaN, 0, () => 'bad'), /неконечные/);
+const hugeIndex = new DxfPointIndex();
+assert.equal(hugeIndex.getOrCreate(1e16, 0, () => 'huge'), 'huge');
+assert.equal(hugeIndex.getOrCreate(1e16, 0, () => 'bad'), 'huge');
+const many = new DxfPointIndex();
+for (let i = 0; i < 60000; i++) assert.equal(many.getOrCreate(i, i % 17, () => String(i)), String(i));
+
 const rad = degrees => degrees * Math.PI / 180;
 for (const [start, mid, end, expectedStart, expectedEnd] of [
   [0, 180, 270, 0, 270],       // большая дуга CCW
