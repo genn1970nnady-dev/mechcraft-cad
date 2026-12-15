@@ -1347,6 +1347,25 @@ with sync_playwright() as p:
         undone_sketch = json.load(fh)["sketches"][0]
     check("DXF: undo отменяет импорт целиком", len(undone_sketch["points"]) == 0 and len(undone_sketch["lines"]) == 0)
 
+    # Полный оборот ARC сохраняется как окружность, а неоднозначность видна.
+    page.click("#new")
+    full_arc_path = os.path.join(tempfile.gettempdir(), "mc-full-arc.dxf")
+    with open(full_arc_path, "w", encoding="ascii") as fh:
+        fh.write("0\nSECTION\n2\nENTITIES\n0\nARC\n10\n0\n20\n0\n40\n5\n50\n0\n51\n360\n0\nENDSEC\n0\nEOF\n")
+    page.set_input_files("#dxfInput", full_arc_path)
+    page.wait_for_timeout(1000)
+    arc_status = page.text_content("#status") or ""
+    check("DXF: полный ARC импортирован окружностью с предупреждением", "1 окружность" in arc_status and "принят за окружность" in arc_status, arc_status)
+    arc_volume = volume_of(page.text_content("#readout") or "")
+    check("DXF: полный ARC образует тело", arc_volume is not None and 938 < arc_volume < 944, str(arc_volume))
+    wide_path = os.path.join(tempfile.gettempdir(), "mc-wide-polyline.dxf")
+    with open(wide_path, "w", encoding="ascii") as fh:
+        fh.write("0\nSECTION\n2\nENTITIES\n0\nLWPOLYLINE\n43\n2\n10\n0\n20\n0\n10\n10\n20\n0\n0\nENDSEC\n0\nEOF\n")
+    page.set_input_files("#dxfInput", wide_path)
+    page.wait_for_timeout(500)
+    check("DXF: широкая полилиния отклонена с причиной", "LWPOLYLINE(ширина)" in (page.text_content("#status") or ""))
+    check("DXF: отказ широкой полилинии сохраняет тело", abs((volume_of(page.text_content("#readout") or "") or 0) - arc_volume) < 0.01)
+
     # Политика «без облака»: приложение не ходит никуда, кроме локального сервера
     check(
         "офлайн-политика: внешних запросов нет",

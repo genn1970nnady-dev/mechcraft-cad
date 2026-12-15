@@ -80,6 +80,29 @@ assert.ok(malformedFit.skipped.includes('SPLINE(данные)'));
 assert.equal(malformedFit.splines.length, 0);
 const arc = parseDxf(dxf('0\nARC\n10\n0\n20\n0\n40\n1\n50\n720\n51\n90\n')).arcs[0];
 assert.ok(Math.abs(arc.sweep - Math.PI / 2) < 1e-10);
+// Равные углы ARC интерпретируются как полный оборот и не теряются в SketchArc.
+for (const [a0, a1] of [[0, 0], [45, 405], [-360, 360]]) {
+  const full = parseDxf(dxf(`0\nARC\n10\n3\n20\n4\n40\n5\n50\n${a0}\n51\n${a1}\n`));
+  assert.deepEqual(full.circles, [{cx: 3, cy: 4, r: 5}]);
+  assert.equal(full.arcs.length, 0);
+  assert.ok(full.warnings.some(w => w.includes('принят за окружность')));
+}
+const hugeAngles = parseDxf(dxf('0\nARC\n10\n0\n20\n0\n40\n1\n50\n1e308\n51\n-1e308\n'));
+assert.ok([...hugeAngles.arcs.map(a => a.start), ...hugeAngles.arcs.map(a => a.sweep)].every(Number.isFinite));
+assert.equal(hugeAngles.arcs.length + hugeAngles.circles.length, 1);
+// Широкие полилинии нельзя подменять осевыми линиями.
+for (const code of [40, 41, 43]) {
+  const wide = parseDxf(dxf(`0\nLWPOLYLINE\n${code}\n2\n10\n0\n20\n0\n10\n10\n20\n0\n`));
+  assert.ok(wide.skipped.includes('LWPOLYLINE(ширина)'));
+  assert.equal(wide.lines.length, 0);
+}
+const widthZero = parseDxf(dxf('0\nLWPOLYLINE\n43\n0\n10\n0\n20\n0\n40\n0\n41\n0\n10\n10\n20\n0\n'));
+assert.equal(widthZero.lines.length, 1);
+for (const [header, vertex] of [['40\n2\n', ''], ['', '41\n1\n']]) {
+  const wide = parseDxf(dxf(`0\nPOLYLINE\n70\n0\n${header}0\nVERTEX\n10\n0\n20\n0\n${vertex}0\nVERTEX\n10\n1\n20\n0\n0\nSEQEND\n`));
+  assert.ok(wide.skipped.some(x => x.startsWith('POLYLINE')));
+  assert.equal(wide.lines.length, 0);
+}
 const verts = Array.from({length: 10000}, (_, i) => `10\n${i}\n20\n0\n42\n1\n`).join('');
 assert.throws(() => parseDxf(dxf(`0\nLWPOLYLINE\n70\n0\n${verts}`)), /слишком сложный/);
 const withUnits = (unit, body) => `0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n${unit}\n0\nENDSEC\n${dxf(body)}`;

@@ -285,6 +285,11 @@ interface RawEntity {
   pairs: Array<[number, string]>;
 }
 
+/** Отсутствующее значение равно нулю; явное некорректное число не принимаем. */
+function zeroCodes(ent: RawEntity, codes: number[]): boolean {
+  return codes.every(code => (ent.codes.get(code) ?? []).every(v => v.trim() !== "" && Number.isFinite(Number(v)) && Number(v) === 0));
+}
+
 /** Импорт только в XY: не проецировать наклонённую OCS/толщину молча. */
 function planarEntity(ent: RawEntity, zCodes: number[]): boolean {
   const valuesAre = (code: number, target: number): boolean =>
@@ -335,18 +340,30 @@ function flushEntity(
     const a0 = first(50);
     const a1 = first(51);
     if ([cx, cy, r, a0, a1].every(Number.isFinite) && r > 0) {
-      const start = (a0 * Math.PI) / 180;
-      let sweep = (((a1 - a0) % 360 + 360) % 360) * Math.PI / 180;
-      if (sweep <= 1e-12) sweep = Math.PI * 2;
-      // Нативная дуга эскиза (не сегменты) — концы стыкуются с линиями
-      // по координатам при сборке контура.
-      result.arcs.push({ cx, cy, r, start, sweep });
+      // Нормируем отдельно, чтобы разность/умножение больших конечных углов не переполнились.
+      const startDeg = ((a0 % 360) + 360) % 360;
+      const endDeg = ((a1 % 360) + 360) % 360;
+      const start = startDeg * Math.PI / 180;
+      const sweep = ((endDeg - startDeg + 360) % 360) * Math.PI / 180;
+      if (sweep <= 1e-12) {
+        // Три точки SketchArc не представляют полный оборот. Явно сообщаем
+        // о неоднозначности равных углов вместо незаметной потери сущности.
+        result.circles.push({ cx, cy, r });
+        result.warnings.push("ARC с совпадающими углами принят за окружность");
+      } else {
+        result.arcs.push({ cx, cy, r, start, sweep });
+      }
     } else {
       result.skipped.push("ARC(данные)");
     }
   } else if (ent.type === "SPLINE") {
     parseSpline(ent, first, result, segmentBudget);
   } else if (ent.type === "LWPOLYLINE") {
+    // Широкая полилиния — не тонкая линия и не замкнутый контур её границы.
+    if (!zeroCodes(ent, [40, 41, 43])) {
+      result.skipped.push("LWPOLYLINE(ширина)");
+      return;
+    }
     const vertices: Array<{ x: number; y: number; bulge: number }> = [];
     for (const [code, value] of ent.pairs) {
       if (code === 10) vertices.push({ x: Number(value), y: NaN, bulge: 0 });
@@ -420,13 +437,13 @@ export function parseDxf(text: string): DxfParseResult {
     if (current?.type === "POLYLINE") {
       finishPolyline(false);
       const flags = Number(current.codes.get(70)?.[0] ?? 0);
-      polyline = { flags, vertices: [], invalid: !Number.isInteger(flags) || (flags & (2 | 4 | 8 | 16 | 32 | 64)) !== 0 || !planarEntity(current, [30, 38]) };
+      polyline = { flags, vertices: [], invalid: !Number.isInteger(flags) || (flags & (2 | 4 | 8 | 16 | 32 | 64)) !== 0 || !planarEntity(current, [30, 38]) || !zeroCodes(current, [40, 41]) };
       result.entities++;
     } else if (current?.type === "VERTEX" && polyline) {
       const flags = Number(current.codes.get(70)?.[0] ?? 0);
       const x = current.codes.get(10)?.[0], y = current.codes.get(20)?.[0];
       const z = Number(current.codes.get(30)?.[0] ?? 0);
-      if (!Number.isInteger(flags) || (flags & (1 | 2 | 8 | 16 | 32 | 64 | 128)) !== 0 || !Number.isFinite(z) || z !== 0 || x === undefined || y === undefined) polyline.invalid = true;
+      if (!Number.isInteger(flags) || (flags & (1 | 2 | 8 | 16 | 32 | 64 | 128)) !== 0 || !Number.isFinite(z) || z !== 0 || x === undefined || y === undefined || !zeroCodes(current, [40, 41])) polyline.invalid = true;
       else {
         polyline.vertices.push([10, x], [20, y]);
         const bulge = current.codes.get(42)?.[0];
