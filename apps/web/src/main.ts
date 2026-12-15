@@ -367,6 +367,8 @@ const selection = new Set<string>();
 let lastSolve: SolveResult | null = null;
 let solidMesh: THREE.Mesh | null = null;
 let currentMeshData: MeshData | null = null;
+/** Причина запрета 3D-экспорта, если построена только часть эскиза. */
+let modelExportBlock: string | null = null;
 let drawingDoc: DrawingDoc | null = null;
 /** Кэш разобранного импорта: каждый rebuild заново не парсит STEP/IGES. */
 let shapeImportCache: { src: string; format: string; mesh: MeshData } | null = null;
@@ -1496,8 +1498,8 @@ function setMode(next: "model" | "sketch" | "drawing"): void {
   renderer.domElement.classList.toggle("tool-cursor", mode === "sketch");
   drawingCanvas.style.display = mode === "drawing" ? "block" : "none";
   if (mode === "drawing") {
-    if (!currentMeshData) {
-      setStatus("Чертёж: сначала постройте тело (выдавливание или вращение).", "error");
+    if (!currentMeshData || modelExportBlock) {
+      setStatus(modelExportBlock ?? "Чертёж: сначала постройте тело (выдавливание или вращение).", "error");
       mode = "model";
       drawingCanvas.style.display = "none";
       hintEl.textContent = modeHint("model");
@@ -2258,6 +2260,10 @@ function clearSolid(): void {
     solidMesh = null;
   }
   currentMeshData = null;
+  modelExportBlock = null;
+  drawingDoc = null;
+  const context = drawingCanvas.getContext("2d");
+  context?.clearRect(0, 0, drawingCanvas.width, drawingCanvas.height);
 }
 
 function applyMesh(data: MeshData): void {
@@ -2338,9 +2344,17 @@ function redo(): void {
 }
 
 function rebuildCore(): void {
+  // При изменении модели закрываем старый чертёж, чтобы не экспортировать устаревший вид.
+  if (mode === "drawing") setMode("model");
+  modelExportBlock = null;
   const evaluation = evaluateFeatureGraph(graph);
   if (!evaluation.valid) {
+    clearSolid();
+    syncVisibility();
     setStatus(`Граф операций: ${evaluation.issues.map(i => i.message).join("; ")}`, "error");
+    renderTree();
+    renderReadout();
+    updateActionButtons();
     return;
   }
 
@@ -2352,6 +2366,8 @@ function rebuildCore(): void {
   ) {
     const cutSolve = solveSketch(sketchCut);
     if (!cutSolve.ok) {
+      clearSolid();
+      syncVisibility();
       setStatus("Эскиз выреза: конфликт ограничений — исправьте размеры.", "error");
       renderTree();
       renderReadout();
@@ -2362,6 +2378,8 @@ function rebuildCore(): void {
   updateOverlay();
 
   if (!solveResult.ok) {
+    clearSolid();
+    syncVisibility();
     const kinds = solveResult.conflicts.length;
     setStatus(
       solveResult.converged
@@ -2466,6 +2484,9 @@ function rebuildCore(): void {
     const dofText =
       solveResult.dof === 0 ? "эскиз полностью определён" : `свобод: ${solveResult.dof}`;
     const warn = [...issues, ...result.warnings];
+    if (result.warnings.some(w => w.includes("Внешний контур пропущен"))) {
+      modelExportBlock = "3D-экспорт запрещён: несколько отдельных контуров, тело построено не полностью. Разделите детали на проекты.";
+    }
     if (op === "revolve" && cutDepthParam() > 0) {
       warn.push("карманный вырез недоступен для вращения — вырез сквозь");
     }
@@ -2507,6 +2528,8 @@ function rebuildCore(): void {
       "ok"
     );
   } catch (err) {
+    clearSolid();
+    syncVisibility();
     setStatus(err instanceof Error ? err.message : String(err), "error");
   }
 
@@ -3597,14 +3620,18 @@ function applyDxfImport(res: DxfParseResult): void {
   }
   const unitNote = res.units ? `; единицы: ${res.units} → мм` : "; единицы не указаны — приняты мм";
   rebuild();
-  // Статус после rebuild — иначе его перетёр «Тело пересобрано».
+  // Импорт не должен скрывать ошибку пересборки или предупреждение о частичном теле.
+  const rebuildMessage = statusEl.textContent ?? "";
+  const rebuildError = statusEl.classList.contains("error");
+  const rebuildNote = rebuildError || !currentMeshData || rebuildMessage.includes("⚠")
+    ? `; построение: ${rebuildMessage}` : "";
   setStatus(
     `Импорт DXF: ${addedLines} ${pluralRu(addedLines, "линия", "линии", "линий")}, ` +
       `${addedCircles} ${pluralRu(addedCircles, "окружность", "окружности", "окружностей")}, ` +
       `${addedArcs} ${pluralRu(addedArcs, "дуга", "дуги", "дуг")}, ` +
       `${addedSplines} ${pluralRu(addedSplines, "сплайн", "сплайна", "сплайнов")}` +
-      `${unitNote}${skipNote}${warningNote}.`,
-    "ok"
+      `${unitNote}${skipNote}${warningNote}${rebuildNote}.`,
+    rebuildError ? "error" : "ok"
   );
 }
 
@@ -3685,7 +3712,20 @@ fileInput.addEventListener("change", async () => {
   }
   fileInput.value = "";
 });
+function mayExportModel(): boolean {
+  if (!currentMeshData) {
+    setStatus("Нет корректно построенного тела для 3D-экспорта.", "error");
+    return false;
+  }
+  if (modelExportBlock) {
+    setStatus(modelExportBlock, "error");
+    return false;
+  }
+  return true;
+}
+
 el<HTMLButtonElement>("#stl").addEventListener("click", () => {
+  if (!mayExportModel()) return;
   if (!currentMeshData) {
     setStatus("Нет тела для экспорта — сначала постройте модель.", "error");
     return;
@@ -3696,6 +3736,7 @@ el<HTMLButtonElement>("#stl").addEventListener("click", () => {
 });
 
 el<HTMLButtonElement>("#exportStep").addEventListener("click", () => {
+  if (!mayExportModel()) return;
   try {
     const importNode = graph.nodes.find(n => n.kind === "import");
     if (importNode && !importNode.suppressed) {
@@ -3729,6 +3770,7 @@ el<HTMLButtonElement>("#exportStep").addEventListener("click", () => {
 });
 
 el<HTMLButtonElement>("#exportIges").addEventListener("click", () => {
+  if (!mayExportModel()) return;
   try {
     const importNode = graph.nodes.find(n => n.kind === "import");
     if (importNode && !importNode.suppressed) {

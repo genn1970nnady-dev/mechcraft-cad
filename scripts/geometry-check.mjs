@@ -1192,6 +1192,16 @@ console.log("");
   const stepBack = k.importShapeText(stepText, "step");
   check("импорт STEP: roundtrip 28800", Math.abs(volOf(stepBack) - 28800) < 0.5, volOf(stepBack).toFixed(2));
 
+  // Несвязанные внешние контуры не должны молча исчезать из 3D-экспорта.
+  for (const format of ["step", "iges"]) {
+    let message = "";
+    try {
+      if (format === "step") k.exportStep([rect(0, 0, 60, 40), rect(80, 0, 90, 10)], [], 12, {});
+      else k.exportIges([rect(0, 0, 60, 40), rect(80, 0, 90, 10)], [], 12, {});
+    } catch (e) { message = e.message; }
+    check(`${format.toUpperCase()}: запрет частичного экспорта двух внешних контуров`, /несколько отдельных контуров/.test(message), message);
+  }
+
   // IGES roundtrip (после Canonize-фикса стен призмы)
   const igesText = k.exportIges(base, [], 12, {});
   const igesBack = k.importShapeText(igesText, "iges");

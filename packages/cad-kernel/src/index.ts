@@ -710,6 +710,9 @@ function runExport(
       }
       const warnings: string[] = [];
       const prepared = prepareLoops(baseLoops, warnings);
+      if (warnings.some(w => w.includes("Внешний контур пропущен"))) {
+        throw new Error("Экспорт невозможен: несколько отдельных контуров; разделите детали на проекты");
+      }
       if (prepared.length === 0) {
         throw new Error("Нет замкнутого контура для экспорта");
       }

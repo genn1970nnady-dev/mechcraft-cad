@@ -392,8 +392,12 @@ with sync_playwright() as p:
         "слишком велик" in st_r50,
         st_r50[:160],
     )
+    check("ошибка пересборки: старое тело не показывается", volume_of(page.text_content("#readout") or "") is None)
+    page.click("#exportStep")
+    check("ошибка пересборки: STEP запрещён", "Нет корректно построенного тела" in (page.text_content("#status") or ""))
     page.fill("#fillet", "0")
     page.wait_for_timeout(1200)
+    check("после исправления пересборки тело возвращается", volume_of(page.text_content("#readout") or "") is not None)
     # Фаска (chamfer): поле, статус, объём, взаимоисключение со скруглением
     check("поле фаски видно", page.is_visible("#chamferField"))
     ro_ch0 = volume_of(page.text_content("#readout") or "")
@@ -1430,6 +1434,33 @@ with sync_playwright() as p:
     page.wait_for_timeout(1500)
     door_dxf_reopened = volume_of(page.text_content("#readout") or "")
     check("дверная панель: DXF roundtrip сохраняет объём", door_dxf_reopened is not None and door_volume is not None and abs(door_dxf_reopened - door_volume) < 2, str(door_dxf_reopened))
+
+    # Несколько отдельных деталей в DXF: нельзя молча экспортировать одну из них.
+    page.click("#new")
+    multi_path = os.path.join(tempfile.gettempdir(), "mc-separate-parts.dxf")
+    multi_rows = ["0", "SECTION", "2", "ENTITIES"]
+    for x0, x1 in [(0, 60), (80, 100)]:
+        vertices = [(x0, 0), (x1, 0), (x1, 40), (x0, 40)]
+        for i in range(4):
+            (x1p, y1p), (x2p, y2p) = vertices[i], vertices[(i + 1) % 4]
+            multi_rows += ["0", "LINE", "10", str(x1p), "20", str(y1p), "11", str(x2p), "21", str(y2p)]
+    multi_rows += ["0", "ENDSEC", "0", "EOF", ""]
+    with open(multi_path, "w", encoding="ascii") as fh:
+        fh.write("\n".join(multi_rows))
+    page.set_input_files("#dxfInput", multi_path)
+    page.wait_for_timeout(1000)
+    multi_status = page.text_content("#status") or ""
+    check("DXF: предупреждение о пропущенном внешнем контуре видно сразу", "Внешний контур пропущен" in multi_status, multi_status)
+    for export_id in ["stl", "exportStep", "exportIges"]:
+        page.click(f"#{export_id}")
+        check(f"DXF: частичный {export_id} запрещён", "3D-экспорт запрещён" in (page.text_content("#status") or ""))
+    page.click("#modeDrawing")
+    check("DXF: чертёж частичного тела запрещён", "3D-экспорт запрещён" in (page.text_content("#status") or "") and not page.is_visible("#drawingCanvas"))
+    with page.expect_download() as dl:
+        page.click("#exportDxf")
+    with open(dl.value.path(), encoding="utf-8") as fh:
+        multi_export = fh.read()
+    check("DXF: исходный эскиз с обеими деталями экспортируется", multi_export.count("\nLINE\n") == 8)
 
     # Политика «без облака»: приложение не ходит никуда, кроме локального сервера
     check(
