@@ -563,6 +563,16 @@ with sync_playwright() as p:
         st_bad[:160],
     )
 
+    # Неплоская геометрия не должна незаметно проецироваться в XY.
+    ocs_path = os.path.join(tempfile.gettempdir(), "mc-import-3d.dxf")
+    with open(ocs_path, "w", encoding="ascii") as fh:
+        fh.write("0\nSECTION\n2\nENTITIES\n0\nCIRCLE\n10\n0\n20\n0\n30\n10\n40\n5\n0\nENDSEC\n0\nEOF\n")
+    page.set_input_files("#dxfInput", ocs_path)
+    page.wait_for_timeout(800)
+    st_ocs = page.text_content("#status") or ""
+    check("импорт DXF: причина отказа 3D показана", "CIRCLE(3D/OCS)" in st_ocs, st_ocs)
+    check("импорт DXF: отказ не меняет модель", abs((volume_of(page.text_content("#readout") or "") or 0) - v_imp) < 0.01)
+
     # Импорт STEP/IGES: roundtrip через UI (экспорт тела → импорт обратно)
     page.click("#modeModel")
     page.wait_for_timeout(500)

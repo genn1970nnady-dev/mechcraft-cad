@@ -30,6 +30,30 @@ assert.deepEqual(legacy.lines[0], {x1: 0, y1: 0, x2: 10, y2: 0});
 assert.ok(!legacy.skipped.length);
 assert.ok(parseDxf(dxf('0\nPOLYLINE\n70\n8\n0\nVERTEX\n10\n1\n20\n1\n0\nSEQEND\n')).skipped.some(s => s.startsWith('POLYLINE')));
 assert.ok(parseDxf(dxf('0\nPOLYLINE\n70\n0\n0\nVERTEX\n10\n1\n20\n1\n')).skipped.some(s => s.startsWith('POLYLINE')));
+// 3D/OCS-объекты нельзя молча проецировать в рабочую плоскость.
+for (const [type, body] of [
+  ['LINE', '10\n0\n20\n0\n30\n1\n11\n10\n21\n0\n31\n0\n'],
+  ['LINE', '10\n0\n20\n0\n11\n10\n21\n0\n31\n2\n'],
+  ['CIRCLE', '10\n0\n20\n0\n30\n4\n40\n10\n'],
+  ['ARC', '10\n0\n20\n0\n40\n10\n50\n0\n51\n90\n210\n0\n220\n0\n230\n-1\n'],
+  ['LWPOLYLINE', '38\n3\n10\n0\n20\n0\n10\n10\n20\n0\n'],
+  ['SPLINE', '71\n1\n210\n0\n220\n1\n230\n0\n10\n0\n20\n0\n10\n1\n20\n1\n40\n0\n40\n0\n40\n1\n40\n1\n']
+]) {
+  const unsupported = parseDxf(dxf(`0\n${type}\n${body}`));
+  assert.ok(unsupported.skipped.includes(`${type}(3D/OCS)`), `${type}: отказ 3D/OCS`);
+  assert.equal(unsupported.lines.length + unsupported.circles.length + unsupported.arcs.length + unsupported.splines.length, 0);
+}
+const oldOcs = parseDxf(dxf('0\nPOLYLINE\n70\n0\n210\n0\n220\n0\n230\n-1\n0\nVERTEX\n10\n0\n20\n0\n0\nVERTEX\n10\n1\n20\n0\n0\nSEQEND\n'));
+assert.ok(oldOcs.skipped.some(x => x.startsWith('POLYLINE')));
+assert.equal(oldOcs.lines.length, 0);
+const planarOcs = parseDxf(dxf('0\nCIRCLE\n10\n0\n20\n0\n30\n0\n40\n2\n210\n0\n220\n0\n230\n1\n'));
+assert.equal(planarOcs.circles.length, 1);
+const mixed = parseDxf(dxf('0\nLINE\n10\n0\n20\n0\n11\n1\n21\n1\n0\nCIRCLE\n10\n0\n20\n0\n30\n3\n40\n2\n'));
+assert.equal(mixed.lines.length, 1);
+assert.ok(mixed.skipped.includes('CIRCLE(3D/OCS)'));
+const malformedFit = parseDxf(dxf('0\nSPLINE\n11\n0\n21\n0\n11\n5\n11\n10\n21\n0\n11\n20\n21\n0\n'));
+assert.ok(malformedFit.skipped.includes('SPLINE(данные)'));
+assert.equal(malformedFit.splines.length, 0);
 const arc = parseDxf(dxf('0\nARC\n10\n0\n20\n0\n40\n1\n50\n720\n51\n90\n')).arcs[0];
 assert.ok(Math.abs(arc.sweep - Math.PI / 2) < 1e-10);
 const verts = Array.from({length: 10000}, (_, i) => `10\n${i}\n20\n0\n42\n1\n`).join('');

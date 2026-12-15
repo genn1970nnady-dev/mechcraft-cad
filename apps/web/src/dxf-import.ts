@@ -202,7 +202,7 @@ function parseSpline(
 
   // Веса: нерациональные только (weights ≠ 1 меняют геометрию — не аппроксимируем).
   const weights = ent.codes.get(41)?.map(Number) ?? [];
-  if (weights.some(w => Number.isFinite(w) && Math.abs(w - 1) > 1e-9)) {
+  if (weights.some(w => !Number.isFinite(w) || Math.abs(w - 1) > 1e-9)) {
     result.skipped.push("SPLINE(рациональная)");
     return;
   }
@@ -230,6 +230,10 @@ function parseSpline(
     return;
   }
   const fit = fitRaw.filter(p => Number.isFinite(p.x) && Number.isFinite(p.y));
+  if (fit.length !== fitRaw.length) {
+    result.skipped.push("SPLINE(данные)");
+    return;
+  }
   if (fit.length >= 3) {
     result.splines.push({ points: fit, closed });
     return;
@@ -278,6 +282,14 @@ interface RawEntity {
   pairs: Array<[number, string]>;
 }
 
+/** Импорт только в XY: не проецировать наклонённую OCS/толщину молча. */
+function planarEntity(ent: RawEntity, zCodes: number[]): boolean {
+  const valuesAre = (code: number, target: number): boolean =>
+    (ent.codes.get(code) ?? []).every(v => v.trim() !== "" && Number.isFinite(Number(v)) && Math.abs(Number(v) - target) < 1e-12);
+  return valuesAre(210, 0) && valuesAre(220, 0) && valuesAre(230, 1) &&
+    valuesAre(39, 0) && zCodes.every(code => valuesAre(code, 0));
+}
+
 function flushEntity(
   ent: RawEntity | null,
   result: DxfParseResult,
@@ -290,6 +302,13 @@ function flushEntity(
     return v === undefined ? NaN : Number(v);
   };
 
+  const zCodes: Record<string, number[]> = {
+    LINE: [30, 31], CIRCLE: [30], ARC: [30], LWPOLYLINE: [38], SPLINE: []
+  };
+  if (Object.hasOwn(zCodes, ent.type) && !planarEntity(ent, zCodes[ent.type])) {
+    result.skipped.push(`${ent.type}(3D/OCS)`);
+    return;
+  }
   if (ent.type === "LINE") {
     const line: DxfLine = { x1: first(10), y1: first(20), x2: first(11), y2: first(21) };
     if ([line.x1, line.y1, line.x2, line.y2].every(Number.isFinite)) {
@@ -398,7 +417,7 @@ export function parseDxf(text: string): DxfParseResult {
     if (current?.type === "POLYLINE") {
       finishPolyline(false);
       const flags = Number(current.codes.get(70)?.[0] ?? 0);
-      polyline = { flags, vertices: [], invalid: !Number.isInteger(flags) || (flags & (2 | 4 | 8 | 16 | 32 | 64)) !== 0 };
+      polyline = { flags, vertices: [], invalid: !Number.isInteger(flags) || (flags & (2 | 4 | 8 | 16 | 32 | 64)) !== 0 || !planarEntity(current, [30, 38]) };
       result.entities++;
     } else if (current?.type === "VERTEX" && polyline) {
       const flags = Number(current.codes.get(70)?.[0] ?? 0);

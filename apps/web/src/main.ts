@@ -3579,12 +3579,12 @@ function applyDxfImport(res: DxfParseResult): void {
     });
     addedSplines++;
   }
+  const skipNote = res.skipped.length > 0 ? `; пропущено: ${res.skipped.slice(0, 5).join(", ")}` : "";
   if (addedLines === 0 && addedCircles === 0 && addedArcs === 0 && addedSplines === 0) {
-    setStatus("DXF импортирован, но подходящих сущностей (LINE/CIRCLE/ARC/LWPOLYLINE/POLYLINE/SPLINE) нет.", "error");
+    setStatus(`DXF: подходящих сущностей нет${skipNote}.`, "error");
     return;
   }
   const unitNote = res.units ? `; единицы: ${res.units} → мм` : "; единицы не указаны — приняты мм";
-  const skipNote = res.skipped.length > 0 ? `; пропущено: ${res.skipped.slice(0, 5).join(", ")}` : "";
   rebuild();
   // Статус после rebuild — иначе его перетёр «Тело пересобрано».
   setStatus(
