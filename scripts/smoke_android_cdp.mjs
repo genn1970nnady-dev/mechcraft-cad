@@ -141,6 +141,12 @@ tap(position.x - 50, position.y - 50);
 tap(position.x + 50, position.y + 50);
 await pause(1500);
 const tree = await evaluate("document.querySelector('#tree').textContent");
-ws.close();
 if (!tree.result.result.value.includes('4 лин')) throw new Error('Touch-рисование не создало прямоугольник: ' + tree.result.result.value);
-console.log('Android emulator: модель, OCCT, touch и системные диалоги сохранения/открытия — ok');
+// Аппаратная кнопка Back показывает подтверждение и позволяет остаться в проекте.
+adb('shell', 'input', 'keyevent', '4');
+await clickNative(node => /text="Остаться"/.test(node) && /enabled="true"/.test(node), 'кнопка «Остаться»');
+await pause(500);
+const afterBack = await evaluate("document.querySelector('#tree').textContent");
+ws.close();
+if (!afterBack.result.result.value.includes('4 лин')) throw new Error('Модель потеряна после отмены выхода');
+console.log('Android emulator: модель, OCCT, touch, файлы и подтверждение выхода — ok');

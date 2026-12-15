@@ -1,6 +1,7 @@
 package org.mechcraft.cad;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.net.Uri;
@@ -140,6 +141,17 @@ public final class MainActivity extends Activity {
             });
         }
     }
+    /** Android Back не должен закрывать модель без явного подтверждения. */
+    @SuppressWarnings("deprecation")
+    @Override public void onBackPressed() {
+        new AlertDialog.Builder(this)
+            .setTitle("Выйти из MechCraft CAD?")
+            .setMessage("Несохранённые изменения могут быть потеряны. Сохраните проект перед выходом.")
+            .setNegativeButton("Остаться", (dialog, which) -> dialog.dismiss())
+            .setPositiveButton("Выйти", (dialog, which) -> finish())
+            .show();
+    }
+
     @Override protected void onDestroy() {
         if (openCallback != null) openCallback.onReceiveValue(null);
         pendingFile = null;
