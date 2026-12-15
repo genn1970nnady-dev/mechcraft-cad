@@ -219,6 +219,70 @@ check("parallel/symmetric переживают roundtrip v2",
   JSON.stringify(rtPar.doc.sketches[0].constraints.map(c => c.type)));
 
 // ---------------------------------------------------------------------------
+console.log("4c. Перпендикулярность");
+// ---------------------------------------------------------------------------
+const perp = createSketch();
+perp.points.push(
+  { id: "va0", x: 0, y: 0, fixed: true },
+  { id: "va1", x: 10, y: 0, fixed: true },
+  { id: "vb0", x: 3, y: 7 },
+  { id: "vb1", x: 12, y: 9 } // наклон ~2/9 — решатель должен поставить вертикально
+);
+perp.lines.push(
+  { id: "la", a: "va0", b: "va1" }, // эталон: горизонтальная, обе точки закреплены
+  { id: "lb", a: "vb0", b: "vb1" }
+);
+check("перпендикулярность наложена",
+  addConstraint(perp, { id: "k-perp", type: "perpendicular", targets: ["la", "lb"] }) === null);
+const sPerp = solveSketch(perp);
+check("перпендикулярность решилась", sPerp.ok, `residual=${sPerp.residual}`);
+check("перпендикулярность: dof=3", sPerp.dof === 3, `dof=${sPerp.dof}`);
+const vb0 = findPoint(perp, "vb0");
+const vb1 = findPoint(perp, "vb1");
+check("линия стала вертикальной", near(vb0.x, vb1.x, 1e-6), `x: ${vb0.x} vs ${vb1.x}`);
+check("дедуп: повторный перпендикуляр отклонён",
+  /уже наложено/.test(addConstraint(perp, { id: "k-perp2", type: "perpendicular", targets: ["lb", "la"] }) ?? ""));
+check("валидация: перпендикулярность точки — отказ",
+  /двух линий/.test(validateConstraint(perp, { id: "kv4", type: "perpendicular", targets: ["la", "va0"] }) ?? ""));
+
+// Параллельность + перпендикулярность к одной линии: направление B должно
+// быть одновременно горизонтальным и вертикальным. Невязки sin и cos угла
+// в сумме дают константу — минимума по повороту нет; решатель обязан
+// остановиться с конечным residual, не зацикливаясь и не порождая NaN.
+const contra = createSketch();
+contra.points.push(
+  { id: "ca0", x: 0, y: 0, fixed: true },
+  { id: "ca1", x: 10, y: 0, fixed: true },
+  { id: "cb0", x: 5, y: 5 },
+  { id: "cb1", x: 14, y: 7 }
+);
+contra.lines.push(
+  { id: "la", a: "ca0", b: "ca1" },
+  { id: "lb", a: "cb0", b: "cb1" }
+);
+addConstraint(contra, { id: "kc1", type: "parallel", targets: ["la", "lb"] });
+addConstraint(contra, { id: "kc2", type: "perpendicular", targets: ["la", "lb"] });
+const sContra = solveSketch(contra);
+check("параллельность+перпендикулярность: без взрыва и NaN",
+  !sContra.ok && Number.isFinite(sContra.residual) &&
+    Number.isFinite(findPoint(contra, "cb0").x) && Number.isFinite(findPoint(contra, "cb1").y),
+  `ok=${sContra.ok} residual=${sContra.residual}`);
+
+// Перпендикулярность переживает roundtrip проекта.
+const docPerp = {
+  schema: "mechcraft.project",
+  schemaVersion: 2,
+  units: "mm",
+  document: { name: "Перпендикуляр", createdWith: "check" },
+  sketches: [{ id: "sketch-1", name: "Эскиз 1", ...perp }],
+  features: []
+};
+const rtPerp = parseProject(serializeProject(docPerp));
+check("perpendicular переживает roundtrip v2",
+  rtPerp.doc.sketches[0].constraints.some(c => c.type === "perpendicular"),
+  JSON.stringify(rtPerp.doc.sketches[0].constraints.map(c => c.type)));
+
+// ---------------------------------------------------------------------------
 console.log("5. Контуры профиля");
 // ---------------------------------------------------------------------------
 const loops = extractProfileLoops(sketch);

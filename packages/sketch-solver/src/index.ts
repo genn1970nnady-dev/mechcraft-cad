@@ -68,7 +68,8 @@ export type ConstraintType =
   | "distance"
   | "radius"
   | "parallel"
-  | "symmetric";
+  | "symmetric"
+  | "perpendicular";
 
 export interface SketchConstraint {
   id: EntityId;
@@ -483,6 +484,10 @@ export function validateConstraint(
       if (constraint.targets.length !== 2 || !constraint.targets.every(t => lineIds.has(t)))
         return "Параллельность требует двух линий";
       break;
+    case "perpendicular":
+      if (constraint.targets.length !== 2 || !constraint.targets.every(t => lineIds.has(t)))
+        return "Перпендикулярность требует двух линий";
+      break;
     case "symmetric": {
       if (constraint.targets.length !== 3) return "Симметрия требует две точки и линию-ось";
       const ptCount = constraint.targets.filter(t => pointIds.has(t)).length;
@@ -522,7 +527,8 @@ export function addConstraint(
     constraint.type === "coincident" ||
     constraint.type === "tangent" ||
     constraint.type === "parallel" ||
-    constraint.type === "symmetric"
+    constraint.type === "symmetric" ||
+    constraint.type === "perpendicular"
   ) {
     const duplicate = sketch.constraints.some(
       c => c.type === constraint.type &&
@@ -740,6 +746,20 @@ function residuals(
         // не зависит от длин линий.
         r[o++] =
           (d1x * d2y - d1y * d2x) /
+          (Math.hypot(d1x, d1y) * Math.hypot(d2x, d2y) + 1e-24);
+        break;
+      }
+      case "perpendicular": {
+        // Косинус угла между направлениями: 0 при перпендикуляре; та же
+        // безразмерная форма, что и у параллельности.
+        const l1 = lineEndpoints(system, sketch, c.targets[0]);
+        const l2 = lineEndpoints(system, sketch, c.targets[1]);
+        const d1x = l1.b[0] - l1.a[0];
+        const d1y = l1.b[1] - l1.a[1];
+        const d2x = l2.b[0] - l2.a[0];
+        const d2y = l2.b[1] - l2.a[1];
+        r[o++] =
+          (d1x * d2x + d1y * d2y) /
           (Math.hypot(d1x, d1y) * Math.hypot(d2x, d2y) + 1e-24);
         break;
       }

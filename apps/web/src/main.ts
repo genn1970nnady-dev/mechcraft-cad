@@ -142,6 +142,9 @@ app.innerHTML = `
         </div>
         <div class="btnrow">
           <button id="cParallel" disabled>Параллельность</button>
+          <button id="cPerp" disabled>Перпендикуляр</button>
+        </div>
+        <div class="btnrow">
           <button id="cSymmetric" disabled>Симметрия</button>
         </div>
         <div class="btnrow">
@@ -589,6 +592,7 @@ function constraintLabel(c: SketchConstraint): string {
     case "vertical": return `Вертикаль · ${entityLabel(c.targets[0])}`;
     case "tangent": return `Касание · ${entityLabel(c.targets[0])}–${entityLabel(c.targets[1])}`;
     case "parallel": return `Параллельность · ${entityLabel(c.targets[0])}–${entityLabel(c.targets[1])}`;
+    case "perpendicular": return `Перпендикулярность · ${entityLabel(c.targets[0])}–${entityLabel(c.targets[1])}`;
     case "symmetric": return `Симметрия · ${entityLabel(c.targets[0])}–${entityLabel(c.targets[1])} отн. ${entityLabel(c.targets[2])}`;
     case "distance": return `Расстояние · ${entityLabel(c.targets[0])}–${entityLabel(c.targets[1])}`;
     case "radius": return `Радиус · ${entityLabel(c.targets[0])}`;
@@ -923,6 +927,7 @@ function updateActionButtons(): void {
   on("#cCoinc", points.length === 2);
   on("#cTangent", lines.length === 1 && circles.length === 1 && selection.size === 2);
   on("#cParallel", lines.length === 2 && selection.size === 2);
+  on("#cPerp", lines.length === 2 && selection.size === 2);
   on("#cSymmetric", points.length === 2 && lines.length === 1 && selection.size === 3);
   on("#cFix", points.length >= 1);
   on("#cDelete", selection.size >= 1);
@@ -1770,6 +1775,25 @@ function actionParallel(): void {
     return;
   }
   setStatus("Параллельность наложена.", "ok");
+  afterConstraintChange();
+}
+
+function actionPerpendicular(): void {
+  const lines = selectedOf("line");
+  if (lines.length !== 2 || selection.size !== 2) {
+    setStatus("Перпендикулярность: выделите две линии.", "error");
+    return;
+  }
+  const error = applyConstraint({
+    id: nextId("k"),
+    type: "perpendicular",
+    targets: lines
+  });
+  if (error) {
+    setStatus(error, "error");
+    return;
+  }
+  setStatus("Перпендикулярность наложена.", "ok");
   afterConstraintChange();
 }
 
@@ -2668,6 +2692,7 @@ el<HTMLButtonElement>("#cVert").addEventListener("click", () => actionHorizontal
 el<HTMLButtonElement>("#cCoinc").addEventListener("click", actionCoincident);
 el<HTMLButtonElement>("#cTangent").addEventListener("click", actionTangent);
 el<HTMLButtonElement>("#cParallel").addEventListener("click", actionParallel);
+el<HTMLButtonElement>("#cPerp").addEventListener("click", actionPerpendicular);
 el<HTMLButtonElement>("#cSymmetric").addEventListener("click", actionSymmetric);
 el<HTMLButtonElement>("#cFix").addEventListener("click", actionFix);
 el<HTMLButtonElement>("#cDelete").addEventListener("click", deleteSelection);
