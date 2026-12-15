@@ -141,6 +141,10 @@ app.innerHTML = `
           <button id="cTangent" disabled>Касание</button>
         </div>
         <div class="btnrow">
+          <button id="cParallel" disabled>Параллельность</button>
+          <button id="cSymmetric" disabled>Симметрия</button>
+        </div>
+        <div class="btnrow">
           <button id="cFix" disabled>Закрепить</button>
           <button id="cDelete" disabled>Удалить ⌫</button>
         </div>
@@ -584,6 +588,8 @@ function constraintLabel(c: SketchConstraint): string {
     case "horizontal": return `Горизонталь · ${entityLabel(c.targets[0])}`;
     case "vertical": return `Вертикаль · ${entityLabel(c.targets[0])}`;
     case "tangent": return `Касание · ${entityLabel(c.targets[0])}–${entityLabel(c.targets[1])}`;
+    case "parallel": return `Параллельность · ${entityLabel(c.targets[0])}–${entityLabel(c.targets[1])}`;
+    case "symmetric": return `Симметрия · ${entityLabel(c.targets[0])}–${entityLabel(c.targets[1])} отн. ${entityLabel(c.targets[2])}`;
     case "distance": return `Расстояние · ${entityLabel(c.targets[0])}–${entityLabel(c.targets[1])}`;
     case "radius": return `Радиус · ${entityLabel(c.targets[0])}`;
   }
@@ -916,6 +922,8 @@ function updateActionButtons(): void {
   on("#cVert", lines.length >= 1);
   on("#cCoinc", points.length === 2);
   on("#cTangent", lines.length === 1 && circles.length === 1 && selection.size === 2);
+  on("#cParallel", lines.length === 2 && selection.size === 2);
+  on("#cSymmetric", points.length === 2 && lines.length === 1 && selection.size === 3);
   on("#cFix", points.length >= 1);
   on("#cDelete", selection.size >= 1);
   document.querySelectorAll<HTMLButtonElement>("button[data-tool]").forEach(btn => {
@@ -1743,6 +1751,45 @@ function actionTangent(): void {
     return;
   }
   setStatus("Касание наложено.", "ok");
+  afterConstraintChange();
+}
+
+function actionParallel(): void {
+  const lines = selectedOf("line");
+  if (lines.length !== 2 || selection.size !== 2) {
+    setStatus("Параллельность: выделите две линии.", "error");
+    return;
+  }
+  const error = applyConstraint({
+    id: nextId("k"),
+    type: "parallel",
+    targets: lines
+  });
+  if (error) {
+    setStatus(error, "error");
+    return;
+  }
+  setStatus("Параллельность наложена.", "ok");
+  afterConstraintChange();
+}
+
+function actionSymmetric(): void {
+  const pts = selectedOf("point");
+  const lines = selectedOf("line");
+  if (pts.length !== 2 || lines.length !== 1 || selection.size !== 3) {
+    setStatus("Симметрия: выделите две точки и линию-ось.", "error");
+    return;
+  }
+  const error = applyConstraint({
+    id: nextId("k"),
+    type: "symmetric",
+    targets: [pts[0], pts[1], lines[0]]
+  });
+  if (error) {
+    setStatus(error, "error");
+    return;
+  }
+  setStatus("Симметрия наложена.", "ok");
   afterConstraintChange();
 }
 
@@ -2620,6 +2667,8 @@ el<HTMLButtonElement>("#cHoriz").addEventListener("click", () => actionHorizonta
 el<HTMLButtonElement>("#cVert").addEventListener("click", () => actionHorizontalVertical("vertical"));
 el<HTMLButtonElement>("#cCoinc").addEventListener("click", actionCoincident);
 el<HTMLButtonElement>("#cTangent").addEventListener("click", actionTangent);
+el<HTMLButtonElement>("#cParallel").addEventListener("click", actionParallel);
+el<HTMLButtonElement>("#cSymmetric").addEventListener("click", actionSymmetric);
 el<HTMLButtonElement>("#cFix").addEventListener("click", actionFix);
 el<HTMLButtonElement>("#cDelete").addEventListener("click", deleteSelection);
 

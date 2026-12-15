@@ -9,6 +9,7 @@
 import {
   createSketch,
   addConstraint,
+  validateConstraint,
   solveSketch,
   extractProfileLoops,
   findPoint,
@@ -127,6 +128,95 @@ const dx = tb.x - ta.x;
 const dy = tb.y - ta.y;
 const dist = Math.abs((0 - ta.x) * dy - (0 - ta.y) * dx) / Math.hypot(dx, dy);
 check("расстояние центр–линия = r", near(dist, 10, 1e-6), `got ${dist}`);
+
+// ---------------------------------------------------------------------------
+console.log("4b. Параллельность и симметрия");
+// ---------------------------------------------------------------------------
+const par = createSketch();
+par.points.push(
+  { id: "pa0", x: 0, y: 0, fixed: true },
+  { id: "pa1", x: 10, y: 0, fixed: true },
+  { id: "pb0", x: 5, y: 5 },
+  { id: "pb1", x: 15, y: 15 }
+);
+par.lines.push(
+  { id: "la", a: "pa0", b: "pa1" }, // эталон: горизонтальная, обе точки закреплены
+  { id: "lb", a: "pb0", b: "pb1" }  // под 45° — решатель должен выровнять
+);
+check("параллельность наложена", addConstraint(par, { id: "k-par", type: "parallel", targets: ["la", "lb"] }) === null);
+const sPar = solveSketch(par);
+check("параллельность решилась", sPar.ok, `residual=${sPar.residual}`);
+check("параллельность: dof=3", sPar.dof === 3, `dof=${sPar.dof}`);
+const pb0 = findPoint(par, "pb0");
+const pb1 = findPoint(par, "pb1");
+check("линия выровнена горизонтально", near(pb0.y, pb1.y, 1e-6), `y: ${pb0.y} vs ${pb1.y}`);
+check("дедуп: повторная параллельность отклонена",
+  /уже наложено/.test(addConstraint(par, { id: "k-par2", type: "parallel", targets: ["lb", "la"] }) ?? ""));
+check("валидация: параллельность точки — отказ",
+  /двух линий/.test(validateConstraint(par, { id: "kv1", type: "parallel", targets: ["la", "pa0"] }) ?? ""));
+check("валидация: симметрия без оси — отказ",
+  /линию-ось/.test(validateConstraint(par, { id: "kv2", type: "symmetric", targets: ["pa0", "pb0"] }) ?? ""));
+check("валидация: симметрия с тремя линиями — отказ",
+  /линию-ось/.test(validateConstraint(par, { id: "kv3", type: "symmetric", targets: ["la", "lb", "la"] }) ?? ""));
+
+const sym = createSketch();
+sym.points.push(
+  { id: "ax0", x: 0, y: -10, fixed: true },
+  { id: "ax1", x: 0, y: 10, fixed: true },
+  { id: "q1", x: 4, y: 2 },
+  { id: "q2", x: -1, y: 6 }
+);
+sym.lines.push({ id: "lax", a: "ax0", b: "ax1" }); // ось: вертикаль x=0, закреплена
+check("симметрия наложена",
+  addConstraint(sym, { id: "k-sym", type: "symmetric", targets: ["q1", "q2", "lax"] }) === null);
+const sSym = solveSketch(sym);
+check("симметрия решилась", sSym.ok, `residual=${sSym.residual}`);
+check("симметрия: dof=2", sSym.dof === 2, `dof=${sSym.dof}`);
+const q1 = findPoint(sym, "q1");
+const q2 = findPoint(sym, "q2");
+check("зеркальность по x", near(q1.x, -q2.x, 1e-6), `x: ${q1.x} vs ${q2.x}`);
+check("равенство по y", near(q1.y, q2.y, 1e-6), `y: ${q1.y} vs ${q2.y}`);
+check("дедуп: повторная симметрия (другой порядок точек) отклонена",
+  /уже наложено/.test(addConstraint(sym, { id: "k-sym2", type: "symmetric", targets: ["q2", "q1", "lax"] }) ?? ""));
+
+// Вырожденность: линия не может быть одновременно параллельна горизонтали
+// и вертикали — единственное «решение» вырождается в точку; решатель
+// обязан сойтись без NaN и зависаний.
+const deg = createSketch();
+deg.points.push(
+  { id: "da0", x: 0, y: 0, fixed: true },
+  { id: "da1", x: 10, y: 0, fixed: true },
+  { id: "dc0", x: 2, y: 2, fixed: true },
+  { id: "dc1", x: 2, y: 12, fixed: true },
+  { id: "db0", x: 5, y: 5 },
+  { id: "db1", x: 9, y: 6 }
+);
+deg.lines.push(
+  { id: "ldA", a: "da0", b: "da1" },
+  { id: "ldC", a: "dc0", b: "dc1" },
+  { id: "ldB", a: "db0", b: "db1" }
+);
+addConstraint(deg, { id: "kd1", type: "parallel", targets: ["ldA", "ldB"] });
+addConstraint(deg, { id: "kd2", type: "parallel", targets: ["ldC", "ldB"] });
+const sDeg = solveSketch(deg);
+check("взаимоисключающие параллельности: без взрыва и NaN",
+  !sDeg.ok && Number.isFinite(sDeg.residual) &&
+    Number.isFinite(findPoint(deg, "db0").x) && Number.isFinite(findPoint(deg, "db1").y),
+  `ok=${sDeg.ok} residual=${sDeg.residual}`);
+
+// Новые типы переживают roundtrip проекта (схема пропускает без миграции).
+const docPar = {
+  schema: "mechcraft.project",
+  schemaVersion: 2,
+  units: "mm",
+  document: { name: "ПарСим", createdWith: "check" },
+  sketches: [{ id: "sketch-1", name: "Эскиз 1", ...par }],
+  features: []
+};
+const rtPar = parseProject(serializeProject(docPar));
+check("parallel/symmetric переживают roundtrip v2",
+  rtPar.doc.sketches[0].constraints.some(c => c.type === "parallel"),
+  JSON.stringify(rtPar.doc.sketches[0].constraints.map(c => c.type)));
 
 // ---------------------------------------------------------------------------
 console.log("5. Контуры профиля");

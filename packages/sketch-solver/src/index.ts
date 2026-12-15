@@ -66,7 +66,9 @@ export type ConstraintType =
   | "vertical"
   | "tangent"
   | "distance"
-  | "radius";
+  | "radius"
+  | "parallel"
+  | "symmetric";
 
 export interface SketchConstraint {
   id: EntityId;
@@ -477,6 +479,17 @@ export function validateConstraint(
           !(circleIds.has(constraint.targets[0]) && lineIds.has(constraint.targets[1])))
         return "Касание требует линию и окружность";
       break;
+    case "parallel":
+      if (constraint.targets.length !== 2 || !constraint.targets.every(t => lineIds.has(t)))
+        return "Параллельность требует двух линий";
+      break;
+    case "symmetric": {
+      if (constraint.targets.length !== 3) return "Симметрия требует две точки и линию-ось";
+      const ptCount = constraint.targets.filter(t => pointIds.has(t)).length;
+      const lnCount = constraint.targets.filter(t => lineIds.has(t)).length;
+      if (ptCount !== 2 || lnCount !== 1) return "Симметрия требует две точки и линию-ось";
+      break;
+    }
     case "distance":
       if (constraint.targets.length !== 2 || !constraint.targets.every(t => pointIds.has(t)))
         return "Расстояние требует двух точек";
@@ -507,7 +520,9 @@ export function addConstraint(
     constraint.type === "horizontal" ||
     constraint.type === "vertical" ||
     constraint.type === "coincident" ||
-    constraint.type === "tangent"
+    constraint.type === "tangent" ||
+    constraint.type === "parallel" ||
+    constraint.type === "symmetric"
   ) {
     const duplicate = sketch.constraints.some(
       c => c.type === constraint.type &&
@@ -714,6 +729,40 @@ function residuals(
         r[o++] = (cross * cross) / len2 - st.r * st.r;
         break;
       }
+      case "parallel": {
+        const l1 = lineEndpoints(system, sketch, c.targets[0]);
+        const l2 = lineEndpoints(system, sketch, c.targets[1]);
+        const d1x = l1.b[0] - l1.a[0];
+        const d1y = l1.b[1] - l1.a[1];
+        const d2x = l2.b[0] - l2.a[0];
+        const d2y = l2.b[1] - l2.a[1];
+        // Синус угла между направлениями: безразмерная невязка, сходимость
+        // не зависит от длин линий.
+        r[o++] =
+          (d1x * d2y - d1y * d2x) /
+          (Math.hypot(d1x, d1y) * Math.hypot(d2x, d2y) + 1e-24);
+        break;
+      }
+      case "symmetric": {
+        // targets: две точки и линия-ось (порядок точек произвольный).
+        const lineId = c.targets.find(t => findLine(sketch, t))!;
+        const [pid1, pid2] = c.targets.filter(t => t !== lineId);
+        const p1 = pointXY(system, sketch, pid1);
+        const p2 = pointXY(system, sketch, pid2);
+        const { a, b } = lineEndpoints(system, sketch, lineId);
+        const tx = b[0] - a[0];
+        const ty = b[1] - a[1];
+        const len = Math.hypot(tx, ty) + 1e-24;
+        const ux = tx / len;
+        const uy = ty / len;
+        const nx = -uy;
+        const ny = ux;
+        // Середина отрезка лежит на оси.
+        r[o++] = ((p1[0] + p2[0]) / 2 - a[0]) * nx + ((p1[1] + p2[1]) / 2 - a[1]) * ny;
+        // Отрезок перпендикулярен оси: проекция p1−p2 на ось = 0.
+        r[o++] = (p1[0] - p2[0]) * ux + (p1[1] - p2[1]) * uy;
+        break;
+      }
     }
   }
   return r;
@@ -723,7 +772,7 @@ function buildSlices(sketch: Sketch): EquationSlice[] {
   const slices: EquationSlice[] = [];
   let offset = 0;
   for (const c of sketch.constraints) {
-    const count = c.type === "coincident" ? 2 : 1;
+    const count = c.type === "coincident" || c.type === "symmetric" ? 2 : 1;
     slices.push({ constraint: c, offset, count });
     offset += count;
   }
