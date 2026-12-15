@@ -481,6 +481,56 @@ check(
   Math.abs(vX - pappus) / pappus < 0.002,
   vX.toFixed(2)
 );
+
+// --- Вогнутый контур по Паппу—Гульдину (V = 2π·d·A) ---
+// Г-образный: полка (10..70, 0..20) + ПРАВАЯ стойка (40..70, 20..40);
+// S=1800, x̄=45, ȳ=16.6667. Эталоны — точная аналитика (scripts/wave-standards.py).
+const revL = {
+  kind: "polygon",
+  points: [[10, 0], [70, 0], [70, 40], [40, 40], [40, 20], [10, 20]],
+};
+const pappusL = { S: 1800, xbar: 45, ybar: 50 / 3 };
+const casesL = [
+  ["y", 360, 2 * Math.PI * pappusL.xbar * pappusL.S],
+  ["y", 180, Math.PI * pappusL.xbar * pappusL.S],
+  ["x", 360, 2 * Math.PI * pappusL.ybar * pappusL.S],
+  ["x", 180, Math.PI * pappusL.ybar * pappusL.S],
+];
+for (const [axis, deg, ref] of casesL) {
+  const v = revKernel.measure(revKernel.revolveProfile([revL], { axis, angleDeg: deg }).mesh).volume;
+  check(
+    `вогнутый Г-образный: ось ${axis} ${deg}° ≈ Паппу (0.3%)`,
+    Math.abs(v - ref) / ref < 0.003,
+    `${v.toFixed(2)} vs ${ref.toFixed(2)}`
+  );
+}
+
+// --- Точные эталоны fillet/chamfer на телах вращения (OCCT-путь) ---
+// Аналитика: 2π∫∫x dA профиля со скруглёнными углами; у трубы и кромки
+// отверстия, и наружные рёбра выпуклы для тела — скругление СНИМАЕТ.
+await initOcct();
+if (occtReady()) {
+  const cylRef = { kind: "polygon", points: [[0, -6], [10, -6], [10, 6], [0, 6]] };
+  const tubeRef = { kind: "polygon", points: [[3, -6], [10, -6], [10, 6], [3, 6]] };
+  const tube6Ref = { kind: "polygon", points: [[6, -6], [10, -6], [10, 6], [6, 6]] };
+  const revRefs = [
+    ["цилиндр: fillet=2 ≈ 3666.86", cylRef, { fillet: 2 }, 3666.8595, 0.008],
+    ["цилиндр: chamfer=2 ≈ 3535.34", cylRef, { chamfer: 2 }, 3535.3389, 0.008],
+    ["труба 3..10: fillet=2 ≈ 3300.03", tubeRef, { fillet: 2 }, 3300.0253, 0.012],
+    ["труба 3..10: chamfer=2 ≈ 3137.40", tubeRef, { chamfer: 2 }, 3137.4039, 0.02],
+    ["труба 6..10: fillet=1 ≈ 2370.80", tube6Ref, { fillet: 1 }, 2370.7996, 0.008],
+  ];
+  for (const [label, loop, opt, ref, tol] of revRefs) {
+    const v = revKernel.measure(revKernel.revolveProfile([loop], { axis: "y", angleDeg: 360, ...opt }).mesh).volume;
+    check(
+      `вращение + ${label}`,
+      Math.abs(v - ref) / ref < tol,
+      `${v.toFixed(2)} vs ${ref.toFixed(2)} (${((v - ref) / ref * 100).toFixed(2)}%)`
+    );
+  }
+} else {
+  check("вращение + эталоны fillet/chamfer (OCCT)", false, "OCCT не инициализирован");
+}
 let threwAxis = "";
 try {
   revKernel.revolveProfile(
