@@ -26,7 +26,7 @@ import {
   type FeatureGraph
 } from "@mechcraft/feature-graph";
 import { parseProject, serializeProject, type ProjectDoc } from "@mechcraft/project-format";
-import { buildDrawing, type DrawingDoc, type Seg2, type ViewId } from "@mechcraft/hlr";
+import { buildDrawing, drawingToPdf, type DrawingDoc, type Seg2, type ViewId } from "@mechcraft/hlr";
 import {
   addConstraint,
   arcPolyline,
@@ -71,6 +71,7 @@ app.innerHTML = `
         <button id="exportStep" title="Экспорт тела в STEP (B-rep, OCCT, мм)">Экспорт STEP</button>
         <button id="exportIges" title="Экспорт тела в IGES (B-rep, OCCT, мм)">Экспорт IGES</button>
         <button id="drawingDxf" title="Экспорт чертежа в DXF (мм, слои VISIBLE/HIDDEN/FRAME/TITLE)" disabled>DXF чертежа</button>
+        <button id="drawingPdf" title="Экспорт чертежа в векторный PDF (A4 альбомный, мм → pt, штриховые скрытые линии)" disabled>PDF чертежа</button>
         <input id="fileInput" type="file" accept=".json,application/json">
       </div>
     </header>
@@ -964,6 +965,7 @@ function updateActionButtons(): void {
   on("#cCoinc", points.length === 2);
   on("#cTangent", lines.length === 1 && circles.length === 1 && selection.size === 2);
   on("#drawingDxf", mode === "drawing" && drawingDoc !== null);
+  on("#drawingPdf", mode === "drawing" && drawingDoc !== null);
   on("#cParallel", lines.length === 2 && selection.size === 2);
   on("#cPerp", lines.length === 2 && selection.size === 2);
   on("#cSymmetric", points.length === 2 && lines.length === 1 && selection.size === 3);
@@ -3133,6 +3135,13 @@ function exportDrawingDxf(): void {
   setStatus(`Чертёж экспортирован в DXF: слои VISIBLE/HIDDEN/FRAME/TITLE, масштаб ${drawingDoc.scaleLabel}.`, "ok");
 }
 
+function exportDrawingPdf(): void {
+  if (!drawingDoc) return;
+  const bytes = drawingToPdf(drawingDoc);
+  download(new Blob([new Uint8Array(bytes)], { type: "application/pdf" }), "mechcraft-drawing.pdf");
+  setStatus(`Чертёж экспортирован в PDF: A4 ${drawingDoc.sheetW}×${drawingDoc.sheetH} мм, масштаб ${drawingDoc.scaleLabel}, кириллица транслитерацией.`, "ok");
+}
+
 // --- Экспорт эскиза в DXF (R12, геометрия в мм) ---
 
 function exportDxf(): void {
@@ -3348,6 +3357,7 @@ el<HTMLButtonElement>("#save").addEventListener("click", saveProject);
 el<HTMLButtonElement>("#exportDxf").addEventListener("click", exportDxf);
 el<HTMLButtonElement>("#modeDrawing").addEventListener("click", () => setMode("drawing"));
 el<HTMLButtonElement>("#drawingDxf").addEventListener("click", exportDrawingDxf);
+el<HTMLButtonElement>("#drawingPdf").addEventListener("click", exportDrawingPdf);
 el<HTMLButtonElement>("#importDxf").addEventListener("click", () => dxfInput.click());
 dxfInput.addEventListener("change", async () => {
   const file = dxfInput.files?.[0];

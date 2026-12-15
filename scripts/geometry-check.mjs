@@ -23,7 +23,7 @@ import {
   hasSelfIntersection
 } from "../packages/sketch-solver/dist/index.js";
 import { createLocalKernel, initOcct, occtReady } from "../packages/cad-kernel/dist/index.js";
-import { buildDrawing } from "../packages/hlr/dist/index.js";
+import { buildDrawing, drawingToPdf } from "../packages/hlr/dist/index.js";
 import {
   createFeatureGraph,
   addFeature,
@@ -2047,6 +2047,42 @@ check("equal: радиусы окружностей выровнены",
   Math.abs(nzrr("nzc1") - nzrr("nzc2")) < 1e-6,
   `r1=${nzrr("nzc1").toFixed(4)} r2=${nzrr("nzc2").toFixed(4)}`);
 
+
+// ---------------------------------------------------------------------------
+console.log("9. PDF-экспорт чертежа (drawingToPdf)");
+// ---------------------------------------------------------------------------
+const nzPdfBytes = drawingToPdf(dzBoxDraw);
+const nzPdfStr = Buffer.from(nzPdfBytes).toString("latin1");
+check("PDF: заголовок %PDF-1.4 и MediaBox A4 альбомный",
+  nzPdfStr.startsWith("%PDF-1.4") && nzPdfStr.includes("/MediaBox [0 0 841.89 595.276]"),
+  nzPdfStr.slice(0, 8));
+const nzXrefAt = parseInt(nzPdfStr.match(/startxref\n(\d+)/)[1], 10);
+check("PDF: startxref указывает на таблицу xref",
+  nzPdfStr.slice(nzXrefAt, nzXrefAt + 4) === "xref",
+  `at=${nzXrefAt}`);
+const nzLenMatch = nzPdfStr.match(/\/Length (\d+) >>\nstream\n([\s\S]*?)\nendstream/);
+check("PDF: /Length совпадает с фактической длиной потока",
+  nzLenMatch !== null && nzLenMatch[2].length === parseInt(nzLenMatch[1], 10),
+  `declared=${nzLenMatch ? nzLenMatch[1] : "?"} actual=${nzLenMatch ? nzLenMatch[2].length : "?"}`);
+
+const nzPdfHole = drawingToPdf(dzHoleDraw);
+const nzHoleStr = Buffer.from(nzPdfHole).toString("latin1");
+const nzHoleStream = nzHoleStr.match(/stream\n([\s\S]*?)\nendstream/)[1];
+check("PDF: скрытые линии — штриховой паттерн [2.4 1.6]",
+  nzHoleStream.includes("[2.4 1.6] 0 d") && nzHoleStream.includes("[] 0 d"),
+  "dash on/off");
+check("PDF: кириллица транслитерацией (Плита с отверстием → Plita s otverstiem)",
+  nzHoleStream.includes("Plita s otverstiem"),
+  "translit");
+const nzCount = (txt, op) => (txt.match(new RegExp(`(?:^|\\s)${op}(?:\\s|$)`, "gm")) || []).length;
+const nzExpected = dzHoleDraw.frame.length + dzHoleDraw.title.lines.length +
+  ["front", "top", "left"].reduce((acc, id) => {
+    const v = dzHoleDraw.views[id];
+    return acc + v.visible.length + v.hidden.length;
+  }, 0);
+check("PDF: число сегментов в потоке = сегментам документа",
+  nzCount(nzHoleStream, "m") === nzExpected && nzCount(nzHoleStream, "l") === nzExpected,
+  `ops=${nzCount(nzHoleStream, "m")} expected=${nzExpected}`);
 
 console.log(`Итого: ${passed} ok, ${failed} fail`);
 if (failed > 0) process.exit(1);

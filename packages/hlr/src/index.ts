@@ -588,3 +588,5 @@ export function buildDrawing(mesh: HlrMesh, info: TitleBlockInfo = {}): DrawingD
     edgeCount: edges.length
   };
 }
+
+export { drawingToPdf } from "./pdf.js";
