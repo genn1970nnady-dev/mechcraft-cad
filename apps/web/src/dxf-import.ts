@@ -274,6 +274,9 @@ function parseSpline(
     return;
   }
   if (fit.length >= 3) {
+    // Fit-точки тоже потребляют ресурсы решателя и отрисовки.
+    if (fit.length > budget.left) throw new Error(`DXF слишком сложный: более ${MAX_SEGMENTS} сегментов или точек`);
+    budget.left -= fit.length;
     result.splines.push({ points: fit, closed });
     result.warnings.push("SPLINE по fit-точкам приближена; форма может отличаться");
     return;

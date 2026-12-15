@@ -305,4 +305,7 @@ assert.throws(() => parseDxf(truncatedBody), /ENTITIES не завершена/)
 assert.throws(() => parseDxf(truncatedBody + '0\nEOF\n'), /ENTITIES не завершена/);
 assert.throws(() => parseDxf(truncatedBody + '0\nSECTION\n2\nHEADER\n0\nENDSEC\n0\nEOF\n'), /ENTITIES не завершена/);
 assert.equal(parseDxf(dxf('0\nLINE\n10\n0\n20\n0\n11\n1\n21\n1\n')).lines.length, 1);
+// Нативный fit-SPLINE не должен обходить общий лимит сложности импорта.
+const giantFit = '0\nSPLINE\n' + Array.from({length: 60001}, (_, i) => `11\n${i}\n21\n0\n`).join('');
+assert.throws(() => parseDxf(dxf(giantFit)), /слишком сложный/);
 console.log('DXF checks: passed');
