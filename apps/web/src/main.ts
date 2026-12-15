@@ -3601,8 +3601,12 @@ function applyDxfImport(res: DxfParseResult): void {
     });
     addedSplines++;
   }
-  const skipNote = res.skipped.length > 0 ? `; пропущено: ${res.skipped.slice(0, 5).join(", ")}` : "";
-  const warningNote = res.warnings.length > 0 ? `; внимание: ${[...new Set(res.warnings)].slice(0, 5).join(", ")}` : "";
+  const summarize = (values: string[]): string => {
+    const unique = [...new Set(values)];
+    return unique.slice(0, 5).join(", ") + (unique.length > 5 ? ` и ещё ${unique.length - 5} типов` : "");
+  };
+  const skipNote = res.skipped.length > 0 ? `; пропущено (${res.skipped.length}): ${summarize(res.skipped)}` : "";
+  const warningNote = res.warnings.length > 0 ? `; внимание: ${summarize(res.warnings)}` : "";
   if (addedLines === 0 && addedCircles === 0 && addedArcs === 0 && addedSplines === 0) {
     setStatus(`DXF: подходящих сущностей нет${skipNote}.`, "error");
     return;

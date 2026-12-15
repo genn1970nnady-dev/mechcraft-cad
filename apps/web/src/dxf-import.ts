@@ -302,6 +302,11 @@ function zeroCodes(ent: RawEntity, codes: number[]): boolean {
   return codes.every(code => (ent.codes.get(code) ?? []).every(v => v.trim() !== "" && Number.isFinite(Number(v)) && Number(v) === 0));
 }
 
+/** Только явно видимые сущности пространства модели; состояние слоёв здесь не разбирается. */
+function modelVisibleEntity(ent: RawEntity): boolean {
+  return [60, 67].every(code => (ent.codes.get(code) ?? []).every(v => dxfNumber(v) === 0));
+}
+
 /** Импорт только в XY: не проецировать наклонённую OCS/толщину молча. */
 function planarEntity(ent: RawEntity, zCodes: number[]): boolean {
   const valuesAre = (code: number, target: number): boolean =>
@@ -317,6 +322,10 @@ function flushEntity(
 ): void {
   if (!ent) return;
   result.entities++;
+  if (!modelVisibleEntity(ent)) {
+    result.skipped.push(`${ent.type}(скрыта или пространство листа)`);
+    return;
+  }
   const first = (code: number): number => {
     const v = ent.codes.get(code)?.[0];
     return v === undefined ? NaN : dxfNumber(v);
@@ -484,13 +493,13 @@ export function parseDxf(text: string): DxfParseResult {
     if (current?.type === "POLYLINE") {
       finishPolyline(false);
       const flags = dxfNumber(current.codes.get(70)?.[0] ?? "0");
-      polyline = { flags, vertices: [], invalid: !Number.isInteger(flags) || (flags & (2 | 4 | 8 | 16 | 32 | 64)) !== 0 || !planarEntity(current, [30, 38]) || !zeroCodes(current, [40, 41]) };
+      polyline = { flags, vertices: [], invalid: !modelVisibleEntity(current) || !Number.isInteger(flags) || (flags & (2 | 4 | 8 | 16 | 32 | 64)) !== 0 || !planarEntity(current, [30, 38]) || !zeroCodes(current, [40, 41]) };
       result.entities++;
     } else if (current?.type === "VERTEX" && polyline) {
       const flags = dxfNumber(current.codes.get(70)?.[0] ?? "0");
       const x = current.codes.get(10)?.[0], y = current.codes.get(20)?.[0];
       const z = dxfNumber(current.codes.get(30)?.[0] ?? "0");
-      if (!Number.isInteger(flags) || (flags & (1 | 2 | 8 | 16 | 32 | 64 | 128)) !== 0 || !Number.isFinite(z) || z !== 0 || x === undefined || y === undefined || !zeroCodes(current, [40, 41])) polyline.invalid = true;
+      if (!modelVisibleEntity(current) || !Number.isInteger(flags) || (flags & (1 | 2 | 8 | 16 | 32 | 64 | 128)) !== 0 || !Number.isFinite(z) || z !== 0 || x === undefined || y === undefined || !zeroCodes(current, [40, 41])) polyline.invalid = true;
       else {
         polyline.vertices.push([10, x], [20, y]);
         const bulge = current.codes.get(42)?.[0];

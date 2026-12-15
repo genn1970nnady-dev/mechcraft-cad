@@ -308,4 +308,18 @@ assert.equal(parseDxf(dxf('0\nLINE\n10\n0\n20\n0\n11\n1\n21\n1\n')).lines.length
 // Нативный fit-SPLINE не должен обходить общий лимит сложности импорта.
 const giantFit = '0\nSPLINE\n' + Array.from({length: 60001}, (_, i) => `11\n${i}\n21\n0\n`).join('');
 assert.throws(() => parseDxf(dxf(giantFit)), /слишком сложный/);
+// Не смешивать геометрию пространства листа и явно скрытые сущности с моделью.
+for (const [code, value] of [[60, '1'], [67, '1'], [60, ''], [67, '2']]) {
+  const bad = parseDxf(dxf(`0\nLINE\n${code}\n${value}\n10\n0\n20\n0\n11\n1\n21\n1\n`));
+  assert.equal(bad.lines.length, 0);
+  assert.ok(bad.skipped.some(x => x.includes('скрыта или пространство листа')));
+}
+const visibleModel = parseDxf(dxf('0\nLINE\n60\n0\n67\n0\n10\n0\n20\n0\n11\n1\n21\n1\n'));
+assert.equal(visibleModel.lines.length, 1);
+for (const extra of ['0\nPOLYLINE\n67\n1\n', '0\nPOLYLINE\n']) {
+  const hiddenVertex = extra.includes('67\n1') ? '' : '60\n1\n';
+  const legacyHidden = parseDxf(dxf(extra + `0\nVERTEX\n${hiddenVertex}10\n0\n20\n0\n0\nVERTEX\n10\n1\n20\n1\n0\nSEQEND\n`));
+  assert.equal(legacyHidden.lines.length, 0);
+  assert.ok(legacyHidden.skipped.some(x => x.startsWith('POLYLINE')));
+}
 console.log('DXF checks: passed');
