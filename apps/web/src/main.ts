@@ -2301,6 +2301,8 @@ function updateHistoryUI(): void {
 
 function restoreHistory(index: number): void {
   if (index < 0 || index >= history.length || index === historyIndex) return;
+  if (mode === "drawing") setMode("model");
+  cancelPending();
   const state = JSON.parse(history[index]) as {
     sketch: Sketch;
     sketchCut?: Sketch | null;
@@ -2333,12 +2335,6 @@ function undo(): void {
 
 function redo(): void {
   if (historyIndex < history.length - 1) restoreHistory(historyIndex + 1);
-}
-
-function resetHistory(): void {
-  history = [];
-  historyIndex = -1;
-  updateHistoryUI();
 }
 
 function rebuildCore(): void {
@@ -2571,6 +2567,9 @@ function download(blob: Blob, name: string): void {
 }
 
 function newProject(): void {
+  commitHistory(); // Предыдущий проект остаётся доступным через Undo в этом сеансе.
+  if (mode === "drawing") setMode("model");
+  cancelPending();
   sketchBase = createSketch();
   sketchCut = null;
   editingCut = false;
@@ -2578,16 +2577,18 @@ function newProject(): void {
   graph = baseGraph();
   selection.clear();
   clearSolid();
-  resetHistory();
   syncDepthInput();
   renderAll();
   syncVisibility();
-  setStatus("Новый проект. Нарисуйте контур в режиме эскиза.");
+  setStatus("Новый проект. Предыдущий можно вернуть кнопкой отмены. Нарисуйте контур в режиме эскиза.");
   renderReadout();
   commitHistory();
 }
 
 function applyProject(doc: ProjectDoc, migratedFrom?: number): void {
+  commitHistory(); // Открытие другого проекта можно отменить, пока приложение открыто.
+  if (mode === "drawing") setMode("model");
+  cancelPending();
   material = doc.material && MATERIALS[doc.material] ? doc.material : "PLA";
   materialSelect.value = material;
   const sketchDoc = doc.sketches[0];
@@ -2672,7 +2673,6 @@ function applyProject(doc: ProjectDoc, migratedFrom?: number): void {
   }
   graph = { nodes };
   selection.clear();
-  resetHistory();
   syncDepthInput();
   renderAll();
   rebuild();

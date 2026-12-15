@@ -127,6 +127,11 @@ try { project = JSON.parse(adb('shell', 'cat', filename)); }
 catch (e) { throw new Error('Сохранённый проект не найден/не прочитан: ' + e.message); }
 if (!project || typeof project !== 'object') throw new Error('Сохранённый проект пуст');
 await evaluate("document.querySelector('#new').click()");
+await evaluate("document.querySelector('#undo').click()");
+const afterUndoNew = await evaluate("document.querySelector('#readout').textContent");
+const undoVolume = Number(afterUndoNew.result.result.value.match(/Объём:\s*([\d.]+)/)?.[1]);
+if (!(Math.abs(undoVolume - volume) < 1)) throw new Error(`Android: Undo после «Новый» потерял модель: ${undoVolume}`);
+await evaluate("document.querySelector('#redo').click()");
 await evaluate("document.querySelector('#open').click()");
 await clickNative(node => node.includes('text="mechcraft-project.mcad.json"') && /bounds=/.test(node), 'сохранённый проект');
 await pause(1500);
@@ -194,4 +199,4 @@ await pause(500);
 const afterBack = await evaluate("document.querySelector('#tree').textContent");
 ws.close();
 if (!afterBack.result.result.value.includes('4 лин')) throw new Error('Модель потеряна после отмены выхода');
-console.log('Android emulator: модель, OCCT, touch, проект, DXF, PDF и подтверждение выхода — ok');
+console.log('Android emulator: модель, OCCT, touch, отмена нового проекта, проект, DXF, PDF и подтверждение выхода — ok');

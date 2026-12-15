@@ -1378,6 +1378,29 @@ with sync_playwright() as p:
     ellipse_volume = volume_of(page.text_content("#readout") or "")
     check("DXF: эллипс 20×10 × 12 образует тело", ellipse_volume is not None and abs(ellipse_volume - 7539.82) < 20, str(ellipse_volume))
 
+    # Новый/открыть больше не уничтожают предыдущее состояние сеанса.
+    with page.expect_download() as dl:
+        page.click("#save")
+    project_for_undo = dl.value.path()
+    page.click("#modeDrawing")
+    check("новый проект: чертёж показан до сброса", page.is_visible("#drawingCanvas"))
+    page.click("#new")
+    check("новый проект: старый чертёж закрыт", not page.is_visible("#drawingCanvas"))
+    page.click("#undo")
+    restored_new = volume_of(page.text_content("#readout") or "")
+    check("новый проект: Undo восстанавливает предыдущее тело", restored_new is not None and abs(restored_new - ellipse_volume) < 1, str(restored_new))
+    page.click("#redo")
+    check("новый проект: Redo возвращает пустой эскиз", "0 лин" in (page.text_content("#tree") or ""))
+    page.set_input_files("#fileInput", project_for_undo)
+    page.wait_for_timeout(1200)
+    opened_volume = volume_of(page.text_content("#readout") or "")
+    check("открытие проекта: тело восстановлено", opened_volume is not None and abs(opened_volume - ellipse_volume) < 1, str(opened_volume))
+    page.click("#undo")
+    check("открытие проекта: Undo возвращает прежний пустой эскиз", "0 лин" in (page.text_content("#tree") or ""))
+    page.click("#redo")
+    reopened_volume = volume_of(page.text_content("#readout") or "")
+    check("открытие проекта: Redo повторно открывает тело", reopened_volume is not None and abs(reopened_volume - ellipse_volume) < 1, str(reopened_volume))
+
     # Политика «без облака»: приложение не ходит никуда, кроме локального сервера
     check(
         "офлайн-политика: внешних запросов нет",
