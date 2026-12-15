@@ -1401,6 +1401,36 @@ with sync_playwright() as p:
     reopened_volume = volume_of(page.text_content("#readout") or "")
     check("открытие проекта: Redo повторно открывает тело", reopened_volume is not None and abs(reopened_volume - ellipse_volume) < 1, str(reopened_volume))
 
+    # Синтетическая панель двери реального масштаба: 900×2000 мм, два выреза.
+    # Это не реальная сборка или производственный чертёж: глубина 12 мм тестовая.
+    import math
+    page.click("#new")
+    page.click("#modeSketch")
+    door_path = os.path.abspath("fixtures/door-panel-900x2000-test.dxf")
+    page.set_input_files("#dxfInput", door_path)
+    page.wait_for_timeout(1500)
+    door_status = page.text_content("#status") or ""
+    door_expected = (900 * 2000 - 60 * 200 - 0.5 * 64 * 8**2 * math.sin(2 * math.pi / 64)) * 12
+    door_volume = volume_of(page.text_content("#readout") or "")
+    check("дверная панель DXF: 8 линий и отверстие", "8 линий" in door_status and "1 окружность" in door_status, door_status)
+    check("дверная панель DXF: объём тестовой призмы", door_volume is not None and abs(door_volume - door_expected) < 100, f"{door_volume} vs {door_expected}")
+    with page.expect_download() as dl:
+        page.click("#save")
+    door_project_path = dl.value.path()
+    with page.expect_download() as dl:
+        page.click("#exportDxf")
+    door_dxf_path = dl.value.path()
+    page.click("#new")
+    page.set_input_files("#fileInput", door_project_path)
+    page.wait_for_timeout(1500)
+    door_reopened = volume_of(page.text_content("#readout") or "")
+    check("дверная панель: проект сохраняется и открывается", door_reopened is not None and door_volume is not None and abs(door_reopened - door_volume) < 2, str(door_reopened))
+    page.click("#new")
+    page.set_input_files("#dxfInput", door_dxf_path)
+    page.wait_for_timeout(1500)
+    door_dxf_reopened = volume_of(page.text_content("#readout") or "")
+    check("дверная панель: DXF roundtrip сохраняет объём", door_dxf_reopened is not None and door_volume is not None and abs(door_dxf_reopened - door_volume) < 2, str(door_dxf_reopened))
+
     # Политика «без облака»: приложение не ходит никуда, кроме локального сервера
     check(
         "офлайн-политика: внешних запросов нет",

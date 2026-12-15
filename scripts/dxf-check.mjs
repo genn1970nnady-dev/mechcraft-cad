@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { build } from 'esbuild';
 const built = await build({ entryPoints: ['apps/web/src/dxf-import.ts'], bundle: true, write: false, format: 'esm', platform: 'node' });
 const { parseDxf } = await import('data:text/javascript;base64,' + Buffer.from(built.outputFiles[0].contents).toString('base64'));
@@ -27,6 +28,15 @@ assert.equal(hugeIndex.getOrCreate(1e16, 0, () => 'huge'), 'huge');
 assert.equal(hugeIndex.getOrCreate(1e16, 0, () => 'bad'), 'huge');
 const many = new DxfPointIndex();
 for (let i = 0; i < 60000; i++) assert.equal(many.getOrCreate(i, i % 17, () => String(i)), String(i));
+
+// Авторский синтетический 2D-образец дверной панели: не сборка и не чертёж изделия.
+const doorPanel = parseDxf(readFileSync('fixtures/door-panel-900x2000-test.dxf', 'utf8'));
+assert.equal(doorPanel.units, 'мм');
+assert.equal(doorPanel.lines.length, 8);
+assert.equal(doorPanel.circles.length, 1);
+assert.deepEqual(doorPanel.circles[0], { cx: 450, cy: 1500, r: 8 });
+assert.equal(doorPanel.skipped.length, 0);
+assert.equal(doorPanel.warnings.length, 0);
 
 const rad = degrees => degrees * Math.PI / 180;
 for (const [start, mid, end, expectedStart, expectedEnd] of [
