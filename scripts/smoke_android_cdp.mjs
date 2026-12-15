@@ -60,8 +60,16 @@ if (panelsResult.result.result.value !== 'ok') throw new Error('Мобильны
 // Настоящий Android Storage Access Framework: создать файл и открыть его обратно.
 const adb = (...args) => execFileSync('adb', args, {encoding: 'utf8', timeout: 30000}).trim();
 function screen() {
-  adb('shell', 'uiautomator', 'dump', '/sdcard/mc-ui.xml');
-  return adb('shell', 'cat', '/sdcard/mc-ui.xml');
+  // На части Android 35 раннеров uiautomator завершается 137 уже после успешной записи XML.
+  // Удаляем старый файл и допускаем только явно подтверждённую запись нового.
+  adb('shell', 'rm', '-f', '/sdcard/mc-ui.xml');
+  try { adb('shell', 'uiautomator', 'dump', '/sdcard/mc-ui.xml'); }
+  catch (error) {
+    if (error.status !== 137 || !String(error.stdout).includes('UI hierchary dumped to:')) throw error;
+  }
+  const xml = adb('shell', 'cat', '/sdcard/mc-ui.xml');
+  if (!xml.includes('<hierarchy') || !xml.includes('</hierarchy>')) throw new Error('Некорректный UI dump');
+  return xml;
 }
 function findButton(xml, test) {
   for (const node of xml.match(/<node\b[^>]*>/g) ?? []) {
