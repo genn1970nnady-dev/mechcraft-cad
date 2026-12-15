@@ -25,6 +25,8 @@ import {
 import { createLocalKernel, initOcct, occtReady } from "../packages/cad-kernel/dist/index.js";
 import { buildDrawing, drawingToPdf } from "../packages/hlr/dist/index.js";
 import {
+  expandPatternNodes,
+  patternParamsOf,
   createFeatureGraph,
   addFeature,
   insertFeature,
@@ -2083,6 +2085,122 @@ const nzExpected = dzHoleDraw.frame.length + dzHoleDraw.title.lines.length +
 check("PDF: число сегментов в потоке = сегментам документа",
   nzCount(nzHoleStream, "m") === nzExpected && nzCount(nzHoleStream, "l") === nzExpected,
   `ops=${nzCount(nzHoleStream, "m")} expected=${nzExpected}`);
+
+// ---------------------------------------------------------------------------
+console.log("10. Массивы операций (expandPatternNodes + эталоны объёма)");
+// ---------------------------------------------------------------------------
+await initOcct();
+const ptKernel = kernel;
+// Планарный путь ядра аппроксимирует окружность вписанным 64-угольником —
+// эталон объёма строится по той же площади.
+const ptSegs = 64;
+const ptHoleArea = (r) => 0.5 * ptSegs * r * r * Math.sin((2 * Math.PI) / ptSegs);
+const ptHoleNode = (id, x, y, d, depth) => ({
+  id, kind: "hole", label: id,
+  parameters: { x, y, d, depth },
+  dependsOn: [], suppressed: false
+});
+const ptPatternNode = (id, params) => ({
+  id, kind: "pattern", label: id, parameters: params,
+  dependsOn: [], suppressed: false
+});
+const ptResolver = nodes => id => {
+  const src = nodes.find(n => n.id === id);
+  if (!src || src.suppressed) return null;
+  if (src.kind === "hole") {
+    const x = Number(src.parameters.x), y = Number(src.parameters.y);
+    const d = Number(src.parameters.d), depth = Number(src.parameters.depth);
+    return { loops: [{ kind: "circle", center: [x, y], r: d / 2 }], depth };
+  }
+  return null;
+};
+const ptPlateLoop = (w, h) => ({
+  kind: "polygon",
+  points: [[0, 0], [w, 0], [w, h], [0, h]]
+});
+
+// Линейный: плита 60×40×10, отверстие Ø5 насквозь в (10,20), массив dx=8 ×6
+const ptLinNodes = [
+  ptHoleNode("hole-1", 10, 20, 5, 0),
+  ptPatternNode("pattern-1", { source: "hole-1", kind: "linear", dx: 8, dy: 0, count: 6 })
+];
+const ptLinInst = expandPatternNodes(ptLinNodes, ptResolver(ptLinNodes));
+const ptLinSpecs = [
+  { loop: { kind: "circle", center: [10, 20], r: 2.5 }, depth: 0 },
+  ...ptLinInst.map(inst => ({ loop: inst.loop, depth: inst.depth }))
+];
+const ptLinMesh = ptKernel.extrudeProfileWithCutSpecs([ptPlateLoop(60, 40)], ptLinSpecs, 10).mesh;
+const ptLinVol = ptKernel.measure(ptLinMesh).volume;
+const ptLinExp = 60 * 40 * 10 - 6 * ptHoleArea(2.5) * 10;
+check("массив линейный ×6: объём = плита − 6 отверстий",
+  Math.abs(ptLinVol - ptLinExp) < 0.01,
+  `vol=${ptLinVol.toFixed(2)} exp=${ptLinExp.toFixed(2)} n=${ptLinInst.length}`);
+check("массив: экземпляры №1..5 на x=18..50",
+  ptLinInst.length === 5 &&
+  ptLinInst.every((inst, i) => inst.loop.kind === "circle" && Math.abs(inst.loop.center[0] - (18 + i * 8)) < 1e-9),
+  ptLinInst.map(i2 => (i2.loop.kind === "circle" ? i2.loop.center[0].toFixed(1) : "?")).join(","));
+
+// Круговой: плита 80×80×8 (0..80), отверстие Ø4 в (55,40), массив вокруг (40,40), ∠90°, ×4
+const ptCirNodes = [
+  ptHoleNode("hole-1", 55, 40, 4, 0),
+  ptPatternNode("pattern-1", { source: "hole-1", kind: "circular", cx: 40, cy: 40, angleDeg: 90, count: 4 })
+];
+const ptCirInst = expandPatternNodes(ptCirNodes, ptResolver(ptCirNodes));
+const ptCirSpecs = [
+  { loop: { kind: "circle", center: [55, 40], r: 2 }, depth: 0 },
+  ...ptCirInst.map(inst => ({ loop: inst.loop, depth: inst.depth }))
+];
+const ptCirMesh = ptKernel.extrudeProfileWithCutSpecs([ptPlateLoop(80, 80)], ptCirSpecs, 8).mesh;
+const ptCirVol = ptKernel.measure(ptCirMesh).volume;
+const ptCirExp = 80 * 80 * 8 - 4 * ptHoleArea(2) * 8;
+check("массив круговой ×4: объём = плита − 4 отверстия (крест 15° шаг 90°)",
+  Math.abs(ptCirVol - ptCirExp) < 0.01,
+  `vol=${ptCirVol.toFixed(2)} exp=${ptCirExp.toFixed(2)} n=${ptCirInst.length}`);
+const ptCir1 = ptCirInst[0].loop;
+const ptCirOk =
+  ptCirInst.length === 3 && ptCir1.kind === "circle" &&
+  Math.abs(Math.hypot(ptCir1.center[0] - 40, ptCir1.center[1] - 40) - 15) < 1e-9 &&
+  Math.abs(ptCir1.center[0] - 40 - 0) < 1e-9 && // поворот (55,40) на 90° CCW вокруг (40,40) → (40,55)
+  Math.abs(ptCir1.center[1] - 40 - 15) < 1e-9;
+check("массив круговой: поворот точки (55,40) на 90° CCW вокруг (40,40) → (40,55)",
+  ptCirOk,
+  ptCirInst.map(i2 => (i2.loop.kind === "circle" ? `[${i2.loop.center[0].toFixed(1)},${i2.loop.center[1].toFixed(1)}]` : "?")).join(""));
+
+// Пропуск экземпляров: skip=2 → 4 экземпляра вместо 5
+const ptSkipNodes = [
+  ptHoleNode("hole-1", 10, 20, 5, 0),
+  ptPatternNode("pattern-1", { source: "hole-1", kind: "linear", dx: 8, dy: 0, count: 6, skip: "2,4" })
+];
+const ptSkipInst = expandPatternNodes(ptSkipNodes, ptResolver(ptSkipNodes));
+const ptSkipSpecs = [
+  { loop: { kind: "circle", center: [10, 20], r: 2.5 }, depth: 0 },
+  ...ptSkipInst.map(inst => ({ loop: inst.loop, depth: inst.depth }))
+];
+const ptSkipMesh = ptKernel.extrudeProfileWithCutSpecs([ptPlateLoop(60, 40)], ptSkipSpecs, 10).mesh;
+const ptSkipVol = ptKernel.measure(ptSkipMesh).volume;
+const ptSkipExp = 60 * 40 * 10 - 4 * ptHoleArea(2.5) * 10;
+check("массив с пропуском №2,4: объём = плита − 4 отверстия",
+  Math.abs(ptSkipVol - ptSkipExp) < 0.01 && ptSkipInst.length === 3,
+  `vol=${ptSkipVol.toFixed(2)} exp=${ptSkipExp.toFixed(2)} n=${ptSkipInst.length}`);
+
+// Подавление: подавленный источник и подавленный массив — экземпляров нет
+const ptSupNodes = [
+  ptHoleNode("hole-1", 10, 20, 5, 0),
+  ptPatternNode("pattern-1", { source: "hole-1", kind: "linear", dx: 8, dy: 0, count: 6 })
+];
+ptSupNodes[0].suppressed = true;
+check("массив: подавленный источник → 0 экземпляров",
+  expandPatternNodes(ptSupNodes, ptResolver(ptSupNodes)).length === 0, "src suppressed");
+ptSupNodes[0].suppressed = false;
+ptSupNodes[1].suppressed = true;
+check("массив: подавленный массив → 0 экземпляров",
+  expandPatternNodes(ptSupNodes, ptResolver(ptSupNodes)).length === 0, "pattern suppressed");
+
+// Нормализация параметров: count<2 → 2; дробный → округление; skip вне диапазона отброшен
+const ptNorm = patternParamsOf(ptPatternNode("p", { source: "hole-1", count: 1, skip: "0,9,абв" }));
+check("массив: count=1 нормализуется в 2, мусор в skip отброшен",
+  ptNorm.count === 2 && ptNorm.skip.length === 0,
+  `count=${ptNorm.count} skip=${JSON.stringify(ptNorm.skip)}`);
 
 console.log(`Итого: ${passed} ok, ${failed} fail`);
 if (failed > 0) process.exit(1);

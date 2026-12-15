@@ -17,13 +17,16 @@ import { parseFormula, sampleFormula } from "@mechcraft/formula";
 import {
   addFeature,
   createFeatureGraph,
+  expandPatternNodes,
+  patternParamsOf,
   evaluateFeatureGraph,
   insertFeature,
   moveFeature,
   removeFeature,
   suppressFeature,
   updateParameters,
-  type FeatureGraph
+  type FeatureGraph,
+  type PatternInstance
 } from "@mechcraft/feature-graph";
 import { parseProject, serializeProject, type ProjectDoc } from "@mechcraft/project-format";
 import { buildDrawing, drawingToPdf, type DrawingDoc, type Seg2, type ViewId } from "@mechcraft/hlr";
@@ -86,6 +89,7 @@ app.innerHTML = `
         <div class="btnrow">
           <button id="addCut" disabled>+ Вырез</button>
           <button id="addHole" disabled>+ Отверстие</button>
+          <button id="addPattern" title="Массив отверстий или выреза: линейный (шаг dx/dy) или круговой (центр + угол)" disabled>+ Массив</button>
         </div>
         <div class="btnrow">
           <button id="opPrism" class="active">▭ Выдавливание</button>
@@ -184,6 +188,10 @@ app.innerHTML = `
           <div class="small muted" style="margin:2px 0">Отверстия (X, Y, Ø, глуб.)</div>
           <div id="holeList"></div>
         </div>
+        <div id="patternField" hidden title="Массивы: источник (отверстие/вырез), тип, шаг или центр+угол, количество, пропуск экземпляров">
+          <div class="small muted" style="margin:2px 0">Массивы</div>
+          <div id="patternList"></div>
+        </div>
         <h2>Материал</h2>
         <div class="rowfield">Материал <select id="material" aria-label="Материал"></select></div>
         <h2>Ограничения</h2>
@@ -229,6 +237,8 @@ const cutDepthField = el<HTMLDivElement>("#cutDepthField");
 const cutDepthInput = el<HTMLInputElement>("#cutDepth");
 const holeField = el<HTMLDivElement>("#holeField");
 const holeList = el<HTMLDivElement>("#holeList");
+const patternList = el<HTMLDivElement>("#patternList");
+const patternField = el<HTMLDivElement>("#patternField");
 const chamferField = el<HTMLDivElement>("#chamferField");
 const chamferInput = el<HTMLInputElement>("#chamfer");
 const opPrism = el<HTMLButtonElement>("#opPrism");
@@ -494,6 +504,47 @@ function holeParamsOf(node: { parameters: Record<string, number | string | boole
   return { x, y, d, depth };
 }
 
+/** Источник массива: активное отверстие или вырез → петли и глубина. */
+function resolvePatternSource(sourceId: string): { loops: PatternInstance["loop"][]; depth: number } | null {
+  const src = graph.nodes.find(n => n.id === sourceId);
+  if (!src || src.suppressed) return null;
+  if (src.kind === "hole") {
+    const hp = holeParamsOf(src);
+    return { loops: [{ kind: "circle", center: [hp.x, hp.y], r: hp.d / 2 }], depth: hp.depth };
+  }
+  if (src.kind === "cut" && sketchCut) {
+    return { loops: extractProfileLoops(sketchCut).loops, depth: cutDepthParam() };
+  }
+  return null;
+}
+
+/** Экземпляры всех активных массивов (без исходного №0). */
+function patternInstancesAll(): PatternInstance[] {
+  return expandPatternNodes(
+    graph.nodes.filter(n => n.kind === "pattern" && !n.suppressed),
+    resolvePatternSource
+  );
+}
+
+function updatePatternParam(id: string, key: string, value: number | string): void {
+  const node = graph.nodes.find(n => n.id === id && n.kind === "pattern");
+  if (!node) return;
+  graph = updateParameters(graph, node.id, { [key]: value });
+  renderAll();
+  rebuild();
+}
+
+function removePatternById(id: string): void {
+  const res = removeFeature(graph, id);
+  if (!res.removed) {
+    setStatus(res.reason ?? "Нельзя удалить операцию", "error");
+    return;
+  }
+  graph = res.graph;
+  rebuild();
+  setStatus("Массив удалён.", "ok");
+}
+
 /** Центр базового эскиза — позиция по умолчания для нового отверстия. */
 function defaultHoleParams(index: number): { x: number; y: number; d: number; depth: number } {
   const pts = sketchBase.points;
@@ -529,6 +580,7 @@ function currentCuts(): { specs: CutSpec[]; loops: ProfileLoop[] } {
     const p = holeParamsOf(h);
     specs.push({ loop: { kind: "circle", center: [p.x, p.y], r: p.d / 2 }, depth: p.depth });
   }
+  for (const inst of patternInstancesAll()) specs.push(inst);
   return { specs, loops };
 }
 
@@ -538,6 +590,9 @@ function throughHoleLoops(): ProfileLoop[] {
   for (const h of graph.nodes.filter(n => n.kind === "hole" && !n.suppressed)) {
     const p = holeParamsOf(h);
     if (p.depth === 0) out.push({ kind: "circle", center: [p.x, p.y], r: p.d / 2 });
+  }
+  for (const inst of patternInstancesAll()) {
+    if (inst.depth === 0 && inst.loop.kind === "circle") out.push(inst.loop);
   }
   return out;
 }
@@ -575,6 +630,63 @@ function renderHoleList(): void {
     };
     for (const key of ["x", "y", "d", "depth"]) {
       const inp = holeList.querySelector<HTMLInputElement>(`input[data-hid="${n.id}"][data-hk="${key}"]`);
+      if (inp && document.activeElement !== inp) inp.value = vals[key];
+    }
+  }
+}
+
+let patternListSignature = "";
+/** Список массивов в панели: перерисовка при смене состава, иначе — синхрон значений. */
+function renderPatternList(): void {
+  const refs = graph.nodes.filter(n => n.kind === "pattern");
+  const sig = refs.map(n => n.id).join("|");
+  if (sig !== patternListSignature) {
+    patternListSignature = sig;
+    const sources = graph.nodes.filter(
+      n => (n.kind === "hole" || n.kind === "cut") && !n.suppressed
+    );
+    patternList.innerHTML = refs
+      .map(n => {
+        const p = patternParamsOf(n);
+        const num = (v: number) => String(Math.round(v * 1000) / 1000);
+        const linearFields = `
+          dx <input data-pid="${n.id}" data-pk="dx" type="number" step="0.5" value="${num(p.dx)}" aria-label="Шаг X массива">
+          dy <input data-pid="${n.id}" data-pk="dy" type="number" step="0.5" value="${num(p.dy)}" aria-label="Шаг Y массива">`;
+        const circFields = `
+          cx <input data-pid="${n.id}" data-pk="cx" type="number" step="0.5" value="${num(p.cx)}" aria-label="Центр массива X">
+          cy <input data-pid="${n.id}" data-pk="cy" type="number" step="0.5" value="${num(p.cy)}" aria-label="Центр массива Y">
+          ∠ <input data-pid="${n.id}" data-pk="angleDeg" type="number" step="1" value="${num(p.angleDeg)}" aria-label="Шаг угла массива, градусов">`;
+        const fields = p.kind === "circular" ? circFields : linearFields;
+        return `<div class="rowfield" data-prow="${n.id}">
+          <select data-pid="${n.id}" data-pk="source" aria-label="Источник массива">
+            ${sources.map(m => `<option value="${m.id}"${m.id === p.source ? " selected" : ""}>${m.label}</option>`).join("")}
+          </select>
+          <select data-pid="${n.id}" data-pk="kind" aria-label="Тип массива">
+            <option value="linear"${p.kind === "linear" ? " selected" : ""}>линейный</option>
+            <option value="circular"${p.kind === "circular" ? " selected" : ""}>круговой</option>
+          </select>
+          ${fields}
+          N <input data-pid="${n.id}" data-pk="count" type="number" min="2" max="200" step="1" value="${p.count}" aria-label="Количество экземпляров массива">
+          ⌀№ <input data-pid="${n.id}" data-pk="skip" type="text" value="${p.skip.join(",")}" placeholder="пропуск" aria-label="Пропускаемые номера экземпляров через запятую">
+          <button data-patdel="${n.id}" title="Удалить массив" style="border:0;background:none;cursor:pointer;color:inherit">✕</button>
+        </div>`;
+      })
+      .join("");
+    return;
+  }
+  for (const n of refs) {
+    const p = patternParamsOf(n);
+    const vals: Record<string, string> = {
+      dx: String(Math.round(p.dx * 1000) / 1000),
+      dy: String(Math.round(p.dy * 1000) / 1000),
+      cx: String(Math.round(p.cx * 1000) / 1000),
+      cy: String(Math.round(p.cy * 1000) / 1000),
+      angleDeg: String(Math.round(p.angleDeg * 1000) / 1000),
+      count: String(p.count),
+      skip: p.skip.join(",")
+    };
+    for (const key of Object.keys(vals)) {
+      const inp = patternList.querySelector<HTMLInputElement | HTMLSelectElement>(`[data-pid="${n.id}"][data-pk="${key}"]`);
       if (inp && document.activeElement !== inp) inp.value = vals[key];
     }
   }
@@ -686,6 +798,20 @@ function renderTree(): void {
       <button class="treeremove" data-remove="hole:${n.id}" title="Удалить отверстие">✕</button>
     </div>`;
       }
+      if (n.kind === "pattern") {
+        const pp = patternParamsOf(n);
+        const srcNode = graph.nodes.find(m => m.id === pp.source);
+        const kindLabel =
+          pp.kind === "circular"
+            ? `круговой ∠${pp.angleDeg}° отн. (${pp.cx}, ${pp.cy})`
+            : `линейный dx${pp.dx} dy${pp.dy}`;
+        return `<div class="treeitem${n.suppressed ? " muted" : ""}" data-node="pattern">
+      <span>⛶ ${n.label} <span class="muted">${kindLabel} ×${pp.count} ← ${srcNode?.label ?? "?"}</span></span>
+      ${moveButtons(n.id)}
+      <button class="treemute" data-suppress="pattern:${n.id}" title="Подавить/включить массив">${n.suppressed ? "○" : "●"}</button>
+      <button class="treeremove" data-remove="pattern:${n.id}" title="Удалить массив">✕</button>
+    </div>`;
+      }
       if (n.kind === "import") {
         return `<div class="treeitem${n.suppressed ? " muted" : ""}" data-node="import">
       <span>📥 Импорт ${String(n.parameters.format) === "iges" ? "IGES" : "STEP"}</span>
@@ -733,6 +859,13 @@ function renderTree(): void {
         return;
       }
       const removeRaw = btn.dataset.remove ?? "";
+      if (removeRaw.startsWith("pattern")) {
+        const sep = removeRaw.indexOf(":");
+        const pid =
+          sep >= 0 ? removeRaw.slice(sep + 1) : graph.nodes.find(n => n.kind === "pattern")?.id;
+        if (pid) removePatternById(pid);
+        return;
+      }
       if (removeRaw.startsWith("hole")) {
         const sep = removeRaw.indexOf(":");
         const holeId =
@@ -774,6 +907,10 @@ function renderTree(): void {
         setStatus("Вырез подавлен — тело без вычитания.", "ok");
       } else if (kind === "hole" && willSuppress) {
         setStatus("Отверстие подавлено — тело без отверстия.", "ok");
+      } else if (kind === "pattern" && willSuppress) {
+        setStatus("Массив подавлен — экземпляры убраны.", "ok");
+      } else if (kind === "pattern" && !willSuppress) {
+        setStatus("Массив включён.", "ok");
       } else if (kind === "import" && willSuppress) {
         setStatus("Импорт подавлен — тело строится из эскиза.", "ok");
       } else if (kind === "import" && !willSuppress) {
@@ -947,6 +1084,9 @@ function syncOpControls(): void {
   const holeOp = op === "prism" || op === "revolve";
   holeField.hidden = !inModel || !holeOp || holeRefs.length === 0;
   if (holeRefs.length > 0) renderHoleList();
+  const patternRefs = graph.nodes.filter(n => n.kind === "pattern");
+  patternField.hidden = !inModel || !holeOp || patternRefs.length === 0;
+  if (patternRefs.length > 0) renderPatternList();
 }
 
 function updateActionButtons(): void {
@@ -984,6 +1124,8 @@ function updateActionButtons(): void {
   el<HTMLButtonElement>("#addCut").disabled = mode !== "model" || sketchCut !== null;
   const opHole = currentOp();
   el<HTMLButtonElement>("#addHole").disabled =
+    mode !== "model" || (opHole !== "prism" && opHole !== "revolve");
+  el<HTMLButtonElement>("#addPattern").disabled =
     mode !== "model" || (opHole !== "prism" && opHole !== "revolve");
   syncOpControls();
 }
@@ -2827,6 +2969,38 @@ el<HTMLButtonElement>("#addHole").addEventListener("click", () => {
   );
 });
 
+el<HTMLButtonElement>("#addPattern").addEventListener("click", () => {
+  const extrudeId = graph.nodes.find(n => n.kind === "extrude" || n.kind === "body")?.id ?? "extrude-1";
+  const srcHole = [...graph.nodes].reverse().find(n => n.kind === "hole" && !n.suppressed);
+  const srcCut = graph.nodes.find(n => n.kind === "cut" && !n.suppressed);
+  const source = srcHole?.id ?? srcCut?.id ?? "";
+  if (!source) {
+    setStatus("Массив: сначала добавьте отверстие или вырез.", "error");
+    return;
+  }
+  let idx = 1;
+  while (graph.nodes.some(n => n.id === `pattern-${idx}`)) idx++;
+  const lastPattern = [...graph.nodes].reverse().find(n => n.kind === "pattern");
+  const anchorId = lastPattern?.id ?? srcHole?.id ?? srcCut?.id ?? extrudeId;
+  graph = insertFeature(
+    graph,
+    {
+      id: `pattern-${idx}`,
+      kind: "pattern",
+      label: `Массив ${idx}`,
+      parameters: { source, kind: "linear", dx: 15, dy: 0, cx: 0, cy: 0, angleDeg: 90, count: 3, skip: "" },
+      dependsOn: [extrudeId],
+      suppressed: false
+    },
+    anchorId
+  );
+  renderAll();
+  rebuild();
+  setStatus(
+    `Массив №${idx} добавлен (линейный, 3 экземпляра, источник ${source.startsWith("hole") ? srcHole?.label ?? "" : "вырез"}) — настройте параметры справа.`,
+    "ok"
+  );
+});
 el<HTMLButtonElement>("#touchMulti").addEventListener("click", () => {
   touchMulti = !touchMulti;
   el<HTMLButtonElement>("#touchMulti").setAttribute("aria-pressed", String(touchMulti));
@@ -3038,6 +3212,42 @@ holeList.addEventListener("click", e => {
   const t = e.target as HTMLElement | null;
   const delId = t?.closest<HTMLElement>("[data-holedel]")?.dataset.holedel;
   if (delId) removeHoleById(delId);
+});
+
+patternList.addEventListener("input", e => {
+  const t = e.target as HTMLInputElement | HTMLSelectElement | null;
+  if (!t?.dataset.pid || !t.dataset.pk) return;
+  const key = t.dataset.pk;
+  const node = graph.nodes.find(n => n.id === t.dataset.pid && n.kind === "pattern");
+  if (!node) return;
+  const cur = patternParamsOf(node);
+  if (key === "source") {
+    updatePatternParam(t.dataset.pid, "source", String(t.value));
+    return;
+  }
+  if (key === "kind") {
+    updatePatternParam(t.dataset.pid, "kind", t.value === "circular" ? "circular" : "linear");
+    return;
+  }
+  if (key === "skip") {
+    updatePatternParam(t.dataset.pid, "skip", String(t.value));
+    return;
+  }
+  const v = Number(t.value);
+  if (!Number.isFinite(v)) return;
+  if (key === "count") {
+    if (v < 2 || v > 200) return;
+    updatePatternParam(t.dataset.pid, "count", Math.round(v));
+    return;
+  }
+  if (key === "angleDeg" && v === 0) return;
+  void cur;
+  updatePatternParam(t.dataset.pid, key, v);
+});
+patternList.addEventListener("click", e => {
+  const t = e.target as HTMLElement | null;
+  const delId = t?.closest<HTMLElement>("[data-patdel]")?.dataset.patdel;
+  if (delId) removePatternById(delId);
 });
 
 // --- Режим «Чертёж»: отрисовка листа A4 и экспорт DXF ---

@@ -254,3 +254,118 @@ export function evaluateFeatureGraph(graph: FeatureGraph): EvaluateResult {
 
   return { valid: issues.length === 0, issues, order, suppressed };
 }
+
+// --- Массивы операций (линейный/круговой) ---
+
+/** Петля-инструмент массива (совместима с ProfileLoop ядра). */
+export type PatternLoop =
+  | { kind: "polygon"; points: Array<[number, number]> }
+  | { kind: "circle"; center: [number, number]; r: number };
+
+export interface PatternInstance {
+  loop: PatternLoop;
+  depth: number;
+}
+
+export interface ResolvedPatternSource {
+  loops: PatternLoop[];
+  depth: number;
+}
+
+function patternNum(
+  p: Record<string, number | string | boolean>,
+  key: string,
+  def: number
+): number {
+  const v = Number(p[key]);
+  return Number.isFinite(v) ? v : def;
+}
+
+export interface PatternParams {
+  source: string;
+  kind: "linear" | "circular";
+  dx: number;
+  dy: number;
+  cx: number;
+  cy: number;
+  angleDeg: number;
+  count: number;
+  skip: number[];
+}
+
+/** Разбор параметров узла kind=pattern (count нормализуется в 2..200). */
+export function patternParamsOf(node: FeatureNode): PatternParams {
+  const p = node.parameters ?? {};
+  const count = Math.max(2, Math.min(200, Math.round(patternNum(p, "count", 3))));
+  const skipRaw = String(p.skip ?? "");
+  const skip = skipRaw
+    .split(",")
+    .map(part => parseInt(part.trim(), 10))
+    .filter(n => Number.isFinite(n) && n >= 1 && n < count);
+  return {
+    source: String(p.source ?? ""),
+    kind: p.kind === "circular" ? "circular" : "linear",
+    dx: patternNum(p, "dx", 12),
+    dy: patternNum(p, "dy", 0),
+    cx: patternNum(p, "cx", 0),
+    cy: patternNum(p, "cy", 0),
+    angleDeg: patternNum(p, "angleDeg", 90),
+    count,
+    skip
+  };
+}
+
+/** Трансформация петли для экземпляра i (1..count-1). */
+export function transformPatternLoop(
+  loop: PatternLoop,
+  params: PatternParams,
+  i: number
+): PatternLoop {
+  if (params.kind === "linear") {
+    const tx = params.dx * i;
+    const ty = params.dy * i;
+    return loop.kind === "circle"
+      ? { kind: "circle", center: [loop.center[0] + tx, loop.center[1] + ty], r: loop.r }
+      : {
+          kind: "polygon",
+          points: loop.points.map(([x, y]) => [x + tx, y + ty] as [number, number])
+        };
+  }
+  const rad = (params.angleDeg * i * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const rot = ([x, y]: [number, number]): [number, number] => [
+    params.cx + (x - params.cx) * cos - (y - params.cy) * sin,
+    params.cy + (x - params.cx) * sin + (y - params.cy) * cos
+  ];
+  return loop.kind === "circle"
+    ? { kind: "circle", center: rot(loop.center), r: loop.r }
+    : { kind: "polygon", points: loop.points.map(rot) };
+}
+
+/**
+ * Разворачивает активные узлы kind=pattern в экземпляры-инструменты.
+ * resolveSource(id) возвращает петли источника (отверстие/вырез) и его
+ * глубину или null (источник подавлен/не найден). Исходный экземпляр (№0)
+ * уже применён источником — массив добавляет №1..count-1; skip исключает
+ * номера экземпляров.
+ */
+export function expandPatternNodes(
+  nodes: FeatureNode[],
+  resolveSource: (sourceId: string) => ResolvedPatternSource | null
+): PatternInstance[] {
+  const out: PatternInstance[] = [];
+  for (const node of nodes) {
+    if (node.kind !== "pattern" || node.suppressed) continue;
+    const params = patternParamsOf(node);
+    const src = resolveSource(params.source);
+    if (!src) continue;
+    for (let i = 1; i < params.count; i++) {
+      if (params.skip.includes(i)) continue;
+      for (const loop of src.loops) {
+        out.push({ loop: transformPatternLoop(loop, params, i), depth: src.depth });
+      }
+    }
+  }
+  return out;
+}
