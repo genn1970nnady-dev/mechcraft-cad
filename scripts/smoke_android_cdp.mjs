@@ -150,6 +150,22 @@ tap(position.x + 50, position.y + 50);
 await pause(1500);
 const tree = await evaluate("document.querySelector('#tree').textContent");
 if (!tree.result.result.value.includes('4 лин')) throw new Error('Touch-рисование не создало прямоугольник: ' + tree.result.result.value);
+// DXF: экспорт через Android SAF и последующий импорт обратно в пустой проект.
+await evaluate("document.querySelector('#exportDxf').click()");
+await clickNative(node => /(?:text="(?:Save|SAVE|Сохранить)"|resource-id="[^"]*(?:button1|action_menu_save)")/.test(node) && /enabled="true"/.test(node), 'сохранение DXF');
+await waitStatus('Файл сохранён на устройстве');
+const dxf = adb('shell', 'cat', '/sdcard/Download/mechcraft-sketch.dxf').replace(/\r\n/g, '\n');
+if (!dxf.includes('ENTITIES') || (dxf.match(/\nLINE\n/g) || []).length !== 4) throw new Error('Сохранённый DXF не содержит 4 линии');
+await evaluate("document.querySelector('#new').click(); document.querySelector('#importDxf').click()");
+await clickNative(node => node.includes('text="mechcraft-sketch.dxf"') && /bounds=/.test(node), 'файл DXF');
+await pause(1500);
+const dxfPicker = screen();
+const dxfOpen = findButton(dxfPicker, node => /(?:text="(?:Open|OPEN|Открыть)"|resource-id="[^"]*(?:button1|action_menu_open)")/.test(node) && /enabled="true"/.test(node));
+if (dxfPicker.includes('package="com.google.android.documentsui"') && dxfOpen) adb('shell', 'input', 'tap', String(dxfOpen[0]), String(dxfOpen[1]));
+await waitStatus('Импорт DXF:');
+const dxfTree = await evaluate("document.querySelector('#tree').textContent");
+if (!dxfTree.result.result.value.includes('4 лин')) throw new Error('Импортированный DXF не содержит 4 линии');
+
 // Аппаратная кнопка Back показывает подтверждение и позволяет остаться в проекте.
 adb('shell', 'input', 'keyevent', '4');
 await clickNative(node => /resource-id="android:id\/button2"/.test(node) && /enabled="true"/.test(node), 'кнопка «Остаться»');
@@ -157,4 +173,4 @@ await pause(500);
 const afterBack = await evaluate("document.querySelector('#tree').textContent");
 ws.close();
 if (!afterBack.result.result.value.includes('4 лин')) throw new Error('Модель потеряна после отмены выхода');
-console.log('Android emulator: модель, OCCT, touch, файлы и подтверждение выхода — ok');
+console.log('Android emulator: модель, OCCT, touch, проект, DXF и подтверждение выхода — ok');

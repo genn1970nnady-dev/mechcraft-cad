@@ -1237,9 +1237,11 @@ with sync_playwright() as p:
     # Реальные touch pointer-события: рисование и множественный выбор без Shift.
     touch_page = browser.new_page(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
     touch_page.goto(URL, wait_until="networkidle")
+    check("touch: подсказка 3D без мыши", "палец" in (touch_page.text_content("#hint") or ""))
     touch_page.click("#new")
     touch_page.click("#mobileTools")
     touch_page.click("#modeSketch")
+    check("touch: подсказка эскиза без клавиатуры", "Касайтесь" in (touch_page.text_content("#hint") or ""))
     touch_page.click('button[data-tool="rect"]')
     touch_page.click("#mobileView")
     touch_box = touch_page.locator("#viewport").bounding_box()

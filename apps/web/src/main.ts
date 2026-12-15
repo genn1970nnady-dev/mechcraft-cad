@@ -423,6 +423,13 @@ const HINT_DRAWING = "Чертёж: три вида по ГОСТ 2.305, мас�
 const HINT_SKETCH =
   "ЛКМ — выбор и создание · точки перетаскиваются · ПКМ/ESC — завершить цепочку · DEL — удалить";
 
+function modeHint(which: "model" | "sketch" | "drawing"): string {
+  if (!window.matchMedia("(pointer: coarse)").matches) return which === "model" ? HINT_MODEL : which === "drawing" ? HINT_DRAWING : HINT_SKETCH;
+  if (which === "model") return "Один палец — вращение · два пальца — масштаб и перемещение";
+  if (which === "drawing") return "Чертёж: для возврата нажмите «Инструменты» → «3D модель».";
+  return "Касайтесь для построения и выбора · «Инструменты» → мультивыбор, завершение и отмена";
+}
+
 // ---------------------------------------------------------------------------
 // Статус, дерево, панели
 // ---------------------------------------------------------------------------
@@ -1484,8 +1491,7 @@ function setMode(next: "model" | "sketch" | "drawing"): void {
   cancelPending();
   tool = "select";
   controls.enableRotate = mode === "model";
-  hintEl.textContent =
-    mode === "model" ? HINT_MODEL : mode === "drawing" ? HINT_DRAWING : HINT_SKETCH;
+  hintEl.textContent = modeHint(mode);
   renderer.domElement.classList.toggle("tool-cursor", mode === "sketch");
   drawingCanvas.style.display = mode === "drawing" ? "block" : "none";
   if (mode === "drawing") {
@@ -1493,7 +1499,7 @@ function setMode(next: "model" | "sketch" | "drawing"): void {
       setStatus("Чертёж: сначала постройте тело (выдавливание или вращение).", "error");
       mode = "model";
       drawingCanvas.style.display = "none";
-      hintEl.textContent = HINT_MODEL;
+      hintEl.textContent = modeHint("model");
       return;
     }
     const m = kernel.measure(currentMeshData);
@@ -3799,7 +3805,7 @@ document.body.dataset.occt = occtReady() ? "on" : "off";
 (window as unknown as Record<string, unknown>).__occtModule = occtModule;
 seedDemo();
 syncDepthInput();
-hintEl.textContent = HINT_MODEL;
+hintEl.textContent = modeHint("model");
 kernelInfoEl.textContent = kernel.status().message;
 controls.enableRotate = true;
 renderAll();
