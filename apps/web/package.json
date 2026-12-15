@@ -11,11 +11,12 @@
   },
   "dependencies": {
     "@mechcraft/cad-kernel": "*",
+    "@mechcraft/feature-graph": "*",
     "@mechcraft/formula": "*",
+    "@mechcraft/hlr": "*",
     "@mechcraft/project-format": "*",
     "@mechcraft/sketch-solver": "*",
-    "three": "^0.174.0",
-    "@mechcraft/feature-graph": "*"
+    "three": "^0.174.0"
   },
   "devDependencies": {
     "@types/three": "^0.174.0",

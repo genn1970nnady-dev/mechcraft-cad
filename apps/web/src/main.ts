@@ -26,6 +26,7 @@ import {
   type FeatureGraph
 } from "@mechcraft/feature-graph";
 import { parseProject, serializeProject, type ProjectDoc } from "@mechcraft/project-format";
+import { buildDrawing, type DrawingDoc, type Seg2, type ViewId } from "@mechcraft/hlr";
 import {
   addConstraint,
   arcPolyline,
@@ -69,6 +70,7 @@ app.innerHTML = `
         <button id="stl" class="primary">Экспорт STL</button>
         <button id="exportStep" title="Экспорт тела в STEP (B-rep, OCCT, мм)">Экспорт STEP</button>
         <button id="exportIges" title="Экспорт тела в IGES (B-rep, OCCT, мм)">Экспорт IGES</button>
+        <button id="drawingDxf" title="Экспорт чертежа в DXF (мм, слои VISIBLE/HIDDEN/FRAME/TITLE)" disabled>DXF чертежа</button>
         <input id="fileInput" type="file" accept=".json,application/json">
       </div>
     </header>
@@ -78,6 +80,7 @@ app.innerHTML = `
         <div class="btnrow">
           <button id="modeModel" class="active">3D модель</button>
           <button id="modeSketch">Эскиз</button>
+          <button id="modeDrawing" title="Чертёж: главный вид + вид сверху + вид слева (ГОСТ 2.305), скрытые линии штрихом, основная надпись">Чертёж</button>
         </div>
         <div class="btnrow">
           <button id="addCut" disabled>+ Вырез</button>
@@ -254,6 +257,10 @@ camera.position.set(145, -160, 125);
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 viewport.appendChild(renderer.domElement);
+const drawingCanvas = document.createElement("canvas");
+drawingCanvas.id = "drawingCanvas";
+drawingCanvas.style.cssText = "position:absolute;inset:0;display:none;z-index:5";
+viewport.appendChild(drawingCanvas);
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
 controls.target.set(30, 20, 5);
@@ -334,12 +341,13 @@ let sketchCut: Sketch | null = null;
 let sketch: Sketch = sketchBase;
 let editingCut = false;
 let graph: FeatureGraph = createFeatureGraph();
-let mode: "model" | "sketch" = "model";
+let mode: "model" | "sketch" | "drawing" = "model";
 let tool: "select" | "line" | "rect" | "circle" | "arc" | "spline" | "bspline" | "superellipse" = "select";
 const selection = new Set<string>();
 let lastSolve: SolveResult | null = null;
 let solidMesh: THREE.Mesh | null = null;
 let currentMeshData: MeshData | null = null;
+let drawingDoc: DrawingDoc | null = null;
 /** Кэш разобранного импорта: каждый rebuild заново не парсит STEP/IGES. */
 let shapeImportCache: { src: string; format: string; mesh: MeshData } | null = null;
 
@@ -392,6 +400,7 @@ function nextId(prefix: string): string {
 }
 
 const HINT_MODEL = "ЛКМ — вращение · колёсико — масштаб · ПКМ — перемещение";
+const HINT_DRAWING = "Чертёж: три вида по ГОСТ 2.305, масштаб из ряда ГОСТ, основная надпись. ESC — вернуться к модели";
 const HINT_SKETCH =
   "ЛКМ — выбор и создание · точки перетаскиваются · ПКМ/ESC — завершить цепочку · DEL — удалить";
 
@@ -938,6 +947,7 @@ function updateActionButtons(): void {
   on("#cVert", lines.length >= 1);
   on("#cCoinc", points.length === 2);
   on("#cTangent", lines.length === 1 && circles.length === 1 && selection.size === 2);
+  on("#drawingDxf", mode === "drawing" && drawingDoc !== null);
   on("#cParallel", lines.length === 2 && selection.size === 2);
   on("#cPerp", lines.length === 2 && selection.size === 2);
   on("#cSymmetric", points.length === 2 && lines.length === 1 && selection.size === 3);
@@ -949,6 +959,7 @@ function updateActionButtons(): void {
   });
   el<HTMLButtonElement>("#modeModel").classList.toggle("active", mode === "model");
   el<HTMLButtonElement>("#modeSketch").classList.toggle("active", mode === "sketch");
+  el<HTMLButtonElement>("#modeDrawing").classList.toggle("active", mode === "drawing");
   el<HTMLButtonElement>("#addCut").disabled = mode !== "model" || sketchCut !== null;
   const opHole = currentOp();
   el<HTMLButtonElement>("#addHole").disabled =
@@ -1102,6 +1113,9 @@ function resize(): void {
   renderer.setSize(width, height);
 }
 new ResizeObserver(resize).observe(viewport);
+new ResizeObserver(() => {
+  if (mode === "drawing") renderDrawingCanvas();
+}).observe(viewport);
 resize();
 
 function screenPos(e: PointerEvent | MouseEvent): { x: number; y: number } {
@@ -1277,24 +1291,46 @@ function fitSketchView(): void {
 // Режимы и инструменты
 // ---------------------------------------------------------------------------
 
-function setMode(next: "model" | "sketch"): void {
+function setMode(next: "model" | "sketch" | "drawing"): void {
   if (mode === next) return;
   mode = next;
   if (mode === "model" && editingCut) setActiveSketch(false);
   cancelPending();
   tool = "select";
   controls.enableRotate = mode === "model";
-  hintEl.textContent = mode === "model" ? HINT_MODEL : HINT_SKETCH;
+  hintEl.textContent =
+    mode === "model" ? HINT_MODEL : mode === "drawing" ? HINT_DRAWING : HINT_SKETCH;
   renderer.domElement.classList.toggle("tool-cursor", mode === "sketch");
+  drawingCanvas.style.display = mode === "drawing" ? "block" : "none";
+  if (mode === "drawing") {
+    if (!currentMeshData) {
+      setStatus("Чертёж: сначала постройте тело (выдавливание или вращение).", "error");
+      mode = "model";
+      drawingCanvas.style.display = "none";
+      hintEl.textContent = HINT_MODEL;
+      return;
+    }
+    const m = kernel.measure(currentMeshData);
+    drawingDoc = buildDrawing(currentMeshData, {
+      name: "Деталь",
+      material: MATERIALS[material]?.name ?? "",
+      massG: (m.volume / 1000) * (MATERIALS[material]?.density ?? 1),
+      author: "—",
+      date: new Date().toISOString().slice(0, 10)
+    });
+    renderDrawingCanvas();
+  }
   syncVisibility();
   if (mode === "sketch") fitSketchView();
-  else fitModelView();
+  else if (mode === "model") fitModelView();
   setStatus(
     mode === "sketch"
       ? editingCut
         ? "Эскиз выреза: нарисуйте замкнутый контур — глубина: сквозь или карман (правая панель)."
         : "Режим эскиза: рисуйте, выбирайте точки и накладывайте ограничения."
-      : "Режим 3D: изменяйте размеры справа — тело пересоберётся."
+      : mode === "drawing"
+        ? `Чертёж построен: три вида по ГОСТ 2.305, масштаб ${drawingDoc?.scaleLabel ?? "1:1"}. «DXF чертежа» — экспорт, ESC — к модели.`
+        : "Режим 3D: изменяйте размеры справа — тело пересоберётся."
   );
   renderAll();
 }
@@ -2609,6 +2645,10 @@ window.addEventListener("keydown", e => {
   }
 
   if (e.key === "Escape") {
+    if (mode === "drawing") {
+      setMode("model");
+      return;
+    }
     if (chainStartId) finishChain();
     else if ((tool === "spline" || tool === "bspline") && splinePts.length >= (splineCtl ? 4 : 3)) commitSpline();
     else cancelPending();
@@ -2894,6 +2934,101 @@ holeList.addEventListener("click", e => {
   if (delId) removeHoleById(delId);
 });
 
+// --- Режим «Чертёж»: отрисовка листа A4 и экспорт DXF ---
+
+function renderDrawingCanvas(): void {
+  if (!drawingDoc) return;
+  const dpr = window.devicePixelRatio;
+  const rect = viewport.getBoundingClientRect();
+  drawingCanvas.width = Math.max(1, Math.floor(rect.width * dpr));
+  drawingCanvas.height = Math.max(1, Math.floor(rect.height * dpr));
+  const ctx = drawingCanvas.getContext("2d");
+  if (!ctx) return;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const W = rect.width;
+  const H = rect.height;
+  ctx.fillStyle = "#1b232e";
+  ctx.fillRect(0, 0, W, H);
+  const doc = drawingDoc;
+  const k = Math.min((W - 40) / doc.sheetW, (H - 40) / doc.sheetH);
+  const ox = (W - doc.sheetW * k) / 2;
+  const oy = (H - doc.sheetH * k) / 2;
+  ctx.fillStyle = "#f7f7f2";
+  ctx.fillRect(ox, oy, doc.sheetW * k, doc.sheetH * k);
+  ctx.strokeStyle = "#b9b9b0";
+  ctx.lineWidth = 1;
+  ctx.strokeRect(ox, oy, doc.sheetW * k, doc.sheetH * k);
+  // Лист: y чертежа вверх, экранный y вниз.
+  const P = (x: number, y: number): [number, number] => [ox + x * k, oy + (doc.sheetH - y) * k];
+  const drawSegs = (segs: Seg2[], color: string, width: number, dash: number[] | null): void => {
+    if (segs.length === 0) return;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = width;
+    ctx.setLineDash(dash ?? []);
+    ctx.beginPath();
+    for (const seg of segs) {
+      const [ax, ay] = P(seg.a[0], seg.a[1]);
+      const [bx, by] = P(seg.b[0], seg.b[1]);
+      ctx.moveTo(ax, ay);
+      ctx.lineTo(bx, by);
+    }
+    ctx.stroke();
+    ctx.setLineDash([]);
+  };
+  drawSegs(doc.frame, "#151515", 1.6, null);
+  drawSegs(doc.title.lines, "#151515", 1.1, null);
+  for (const v of ["front", "top", "left"] as ViewId[]) {
+    drawSegs(doc.views[v].hidden, "#2e2e2e", 1.2, [6, 4]);
+    drawSegs(doc.views[v].visible, "#151515", 1.5, null);
+  }
+  ctx.fillStyle = "#151515";
+  for (const t of doc.title.texts) {
+    if (!t.text) continue;
+    ctx.font = `${t.size * k}px "Segoe UI", system-ui, sans-serif`;
+    ctx.textAlign = t.align === "center" ? "center" : t.align === "right" ? "right" : "left";
+    const [tx, ty] = P(t.x, t.y);
+    ctx.fillText(t.text, tx, ty);
+  }
+  ctx.textAlign = "left";
+}
+
+function exportDrawingDxf(): void {
+  if (!drawingDoc) return;
+  const num = (n: number) => (Math.round(n * 1000) / 1000).toString();
+  const out: string[] = [
+    "999",
+    "MechCraft CAD — чертёж (мм, A4 297x210)",
+    "0", "SECTION", "2", "HEADER",
+    "9", "$ACADVER", "1", "AC1009",
+    "0", "ENDSEC",
+    "0", "SECTION", "2", "ENTITIES"
+  ];
+  const line = (seg: Seg2, layer: string): void => {
+    out.push(
+      "0", "LINE", "8", layer,
+      "10", num(seg.a[0]), "20", num(seg.a[1]),
+      "11", num(seg.b[0]), "21", num(seg.b[1])
+    );
+  };
+  for (const seg of drawingDoc.frame) line(seg, "FRAME");
+  for (const seg of drawingDoc.title.lines) line(seg, "TITLE");
+  for (const v of ["front", "top", "left"] as ViewId[]) {
+    for (const seg of drawingDoc.views[v].visible) line(seg, "VISIBLE");
+    for (const seg of drawingDoc.views[v].hidden) line(seg, "HIDDEN");
+  }
+  for (const t of drawingDoc.title.texts) {
+    if (!t.text) continue;
+    out.push(
+      "0", "TEXT", "8", "TITLE",
+      "10", num(t.x), "20", num(t.y),
+      "40", num(t.size), "1", t.text
+    );
+  }
+  out.push("0", "ENDSEC", "0", "EOF");
+  download(new Blob([out.join("\r\n") + "\r\n"], { type: "application/dxf" }), "mechcraft-drawing.dxf");
+  setStatus(`Чертёж экспортирован в DXF: слои VISIBLE/HIDDEN/FRAME/TITLE, масштаб ${drawingDoc.scaleLabel}.`, "ok");
+}
+
 // --- Экспорт эскиза в DXF (R12, геометрия в мм) ---
 
 function exportDxf(): void {
@@ -3107,6 +3242,8 @@ function saveProject(): void {
 el<HTMLButtonElement>("#new").addEventListener("click", newProject);
 el<HTMLButtonElement>("#save").addEventListener("click", saveProject);
 el<HTMLButtonElement>("#exportDxf").addEventListener("click", exportDxf);
+el<HTMLButtonElement>("#modeDrawing").addEventListener("click", () => setMode("drawing"));
+el<HTMLButtonElement>("#drawingDxf").addEventListener("click", exportDrawingDxf);
 el<HTMLButtonElement>("#importDxf").addEventListener("click", () => dxfInput.click());
 dxfInput.addEventListener("change", async () => {
   const file = dxfInput.files?.[0];

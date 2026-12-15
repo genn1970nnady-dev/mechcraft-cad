@@ -23,6 +23,7 @@ import {
   hasSelfIntersection
 } from "../packages/sketch-solver/dist/index.js";
 import { createLocalKernel, initOcct, occtReady } from "../packages/cad-kernel/dist/index.js";
+import { buildDrawing } from "../packages/hlr/dist/index.js";
 import {
   createFeatureGraph,
   addFeature,
@@ -425,6 +426,7 @@ const mixArea = shoelace(mixLoops.loops[0].points) - shoelace(mixLoops.loops[1].
 check("объём плиты с отверстием = (S_внеш − S_отверстия) × 10",
   Math.abs(mMix.volume - mixArea * 10) / (mixArea * 10) < 1e-6,
   `vol ${mMix.volume.toFixed(2)}, expected ${(mixArea * 10).toFixed(2)}`);
+
 const box80x50 = kernel.extrudeProfile(
   [
     { kind: "polygon", points: [[0, 0], [80, 0], [80, 50], [0, 50]] },
@@ -646,9 +648,9 @@ check(
   `got ${vCircle}`
 );
 
-const plateHole = [...plateLoops, { kind: "circle", center: [30, 20], r: 6 }];
+const holePlateD = [...plateLoops, { kind: "circle", center: [30, 20], r: 6 }];
 const vSub = bk.measure(
-  bk.extrudeProfileWithCuts(plateHole, [{ kind: "circle", center: [30, 20], r: 10 }], 12).mesh
+  bk.extrudeProfileWithCuts(holePlateD, [{ kind: "circle", center: [30, 20], r: 10 }], 12).mesh
 ).volume;
 check(
   "вырез Ø20 перекрывает отверстие Ø12: объём (2400 − polyArea₁₀) × 12",
@@ -1859,6 +1861,92 @@ console.log("");
     JSON.stringify(holesBack.map(f => f.parameters))
   );
 }
+
+
+// ---------------------------------------------------------------------------
+console.log("7. Чертёж (HLR): виды по ГОСТ 2.305, скрытые линии, штамп");
+// ---------------------------------------------------------------------------
+const dzBox = kernel.extrudeProfile(
+  [{ kind: "polygon", points: [[0, 0], [60, 0], [60, 40], [0, 40]] }],
+  20
+);
+const dzBoxDraw = buildDrawing(dzBox.mesh, {});
+check("куб: главный вид 4 видимых линии, скрытых нет",
+  dzBoxDraw.views.front.visible.length === 4 && dzBoxDraw.views.front.hidden.length === 0,
+  `v=${dzBoxDraw.views.front.visible.length} h=${dzBoxDraw.views.front.hidden.length}`);
+check("куб: вид сверху 4/0, вид слева 4/0",
+  dzBoxDraw.views.top.visible.length === 4 && dzBoxDraw.views.top.hidden.length === 0 &&
+  dzBoxDraw.views.left.visible.length === 4 && dzBoxDraw.views.left.hidden.length === 0,
+  `top ${dzBoxDraw.views.top.visible.length}/${dzBoxDraw.views.top.hidden.length}, left ${dzBoxDraw.views.left.visible.length}/${dzBoxDraw.views.left.hidden.length}`);
+check("масштаб 60×40×20 → 1:1", dzBoxDraw.scaleLabel === "1:1", dzBoxDraw.scaleLabel);
+check("проекционная связь: вид сверху под главным, вид слева правее",
+  dzBoxDraw.views.top.cy < dzBoxDraw.views.front.cy - 1 &&
+  dzBoxDraw.views.left.cx > dzBoxDraw.views.front.cx + 1);
+
+const dzHole = kernel.extrudeProfile(
+  [
+    { kind: "polygon", points: [[0, 0], [60, 0], [60, 40], [0, 40]] },
+    { kind: "circle", center: [30, 20], r: 8 }
+  ],
+  20
+);
+const dzHoleDraw = buildDrawing(dzHole.mesh, { name: "Плита с отверстием" });
+const hf = dzHoleDraw.views.front;
+check("отверстие: главный вид 4 видимых + 2 скрытые линии",
+  hf.visible.length === 4 && hf.hidden.length === 2,
+  `v=${hf.visible.length} h=${hf.hidden.length}`);
+const hLen = hf.hidden.map(s => Math.hypot(s.b[0] - s.a[0], s.b[1] - s.a[1]));
+const hSpread = Math.abs(hf.hidden[0].a[0] - hf.hidden[1].a[0]);
+check("скрытые линии — вертикали длиной 20 мм, разнос 2r·s = 16",
+  Math.abs(hLen[0] - 20) < 0.1 && Math.abs(hLen[1] - 20) < 0.1 &&
+  Math.abs(hSpread - 16) < 0.1,
+  `len ${hLen.map(v => v.toFixed(2)).join(",")}, spread ${hSpread.toFixed(2)}`);
+check("вид сверху: окружность отверстия видима (≥60 сегментов), скрытых нет",
+  dzHoleDraw.views.top.visible.length >= 60 && dzHoleDraw.views.top.hidden.length === 0,
+  `v=${dzHoleDraw.views.top.visible.length} h=${dzHoleDraw.views.top.hidden.length}`);
+check("вид слева: 2 скрытые линии стенки отверстия",
+  dzHoleDraw.views.left.hidden.length === 2,
+  `h=${dzHoleDraw.views.left.hidden.length}`);
+
+const dzBig = kernel.extrudeProfile(
+  [{ kind: "polygon", points: [[0, 0], [400, 0], [400, 300], [0, 300]] }],
+  100
+);
+const dzBigDraw = buildDrawing(dzBig.mesh, {});
+check("крупное тело: масштаб уменьшения (≤1:2)", dzBigDraw.scale <= 0.5, dzBigDraw.scaleLabel);
+const inFrame = (doc) => {
+  const ok = (s) =>
+    s.a[0] >= 19.9 && s.a[0] <= 292.1 && s.a[1] >= 4.9 && s.a[1] <= 205.1 &&
+    s.b[0] >= 19.9 && s.b[0] <= 292.1 && s.b[1] >= 4.9 && s.b[1] <= 205.1;
+  for (const v of ["front", "top", "left"]) {
+    for (const s of doc.views[v].visible) if (!ok(s)) return false;
+    for (const s of doc.views[v].hidden) if (!ok(s)) return false;
+  }
+  return true;
+};
+check("все линии видов внутри рамки листа", inFrame(dzBigDraw), dzBigDraw.scaleLabel);
+
+const dzTiny = kernel.extrudeProfile(
+  [{ kind: "polygon", points: [[0, 0], [12, 0], [12, 8], [0, 8]] }],
+  5
+);
+check("мелкая деталь: масштаб увеличения 2:1",
+  buildDrawing(dzTiny.mesh, {}).scaleLabel === "2:1",
+  buildDrawing(dzTiny.mesh, {}).scaleLabel);
+
+const tbDraw = dzHoleDraw.title;
+const hasCorner = (x, y) =>
+  tbDraw.lines.some(s =>
+    (Math.abs(s.a[0] - x) < 1e-6 && Math.abs(s.a[1] - y) < 1e-6) ||
+    (Math.abs(s.b[0] - x) < 1e-6 && Math.abs(s.b[1] - y) < 1e-6));
+check("штамп 185×55 в правом нижнем углу: угол (292,60) и (107,5) на месте",
+  hasCorner(292, 60) && hasCorner(107, 5));
+const tOk = tbDraw.texts.every(t => t.x >= 107 - 1e-6 && t.x <= 292 + 1e-6 && t.y >= 5 - 1e-6 && t.y <= 60 + 1e-6);
+check("тексты штампа внутри 185×55 и заполнены",
+  tOk && tbDraw.texts.some(t => t.text === "Деталь" || t.text === "Плита с отверстием") &&
+  tbDraw.texts.some(t => /^\d+:\d+$/.test(t.text)),
+  JSON.stringify(tbDraw.texts.map(t => t.text)));
+
 
 console.log(`Итого: ${passed} ok, ${failed} fail`);
 if (failed > 0) process.exit(1);

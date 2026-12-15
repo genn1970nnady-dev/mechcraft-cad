@@ -1,0 +1,590 @@
+/**
+ * HLR (Hidden Line Removal) для инженерных чертежей MechCraft CAD.
+ *
+ * Вход — триангулированное тело ядра (MeshData). Конвейер:
+ * 1) extractFeatureEdges — рёбра признаков по сшитым вершинам: граничные,
+ *    с диэдральным углом выше порога и гладкие (для силуэтов кривых
+ *    поверхностей — отбираются по виду);
+ * 2) проекции ГОСТ 2.305 (первый угол): главный вид (XZ), вид сверху под
+ *    ним (XY), вид слева справа от главного (−Y→u, Z→v);
+ * 3) скрытие линий выборкой: точки вдоль ребра проверяются на перекрытие
+ *    треугольниками (барицентрическая принадлежность + глубина «к
+ *    наблюдателю»), ребро режется на видимые/невидимые участки;
+ * 4) buildDrawing — компоновка формата A4 (297×210) с рамкой (20/5/5/5),
+ *    масштабом из ряда ГОСТ и упрощённой основной надписью 185×55
+ *    (форма 1) в правом нижнем углу.
+ *
+ * Единицы: модель — мм, чертёж — мм на листе (координаты y вверх).
+ */
+
+export interface Seg2 {
+  a: [number, number];
+  b: [number, number];
+}
+
+export type Vec3 = [number, number, number];
+
+export type ViewId = "front" | "top" | "left";
+
+/** Минимальный вход: позиции и индексы треугольников (MeshData совместим). */
+export interface HlrMesh {
+  positions: Float32Array;
+  indices: Uint32Array;
+}
+
+export interface FeatureEdge {
+  a: Vec3;
+  b: Vec3;
+  /** Нормали смежных треугольников; null — нет (граница). */
+  n1: Vec3 | null;
+  n2: Vec3 | null;
+  /** true — гладкое ребро (участвует только как силуэт в конкретном виде). */
+  smooth: boolean;
+}
+
+export interface TextItem {
+  x: number;
+  y: number;
+  size: number;
+  text: string;
+  align?: "center" | "left" | "right";
+}
+
+export interface DrawingView {
+  visible: Seg2[];
+  hidden: Seg2[];
+  /** Центр вида на листе, мм; uv-центр вида. */
+  cx: number;
+  cy: number;
+  s: number;
+}
+
+export interface TitleBlockInfo {
+  designation?: string;
+  name?: string;
+  material?: string;
+  massG?: number;
+  author?: string;
+  date?: string;
+}
+
+export interface DrawingDoc {
+  sheetW: number;
+  sheetH: number;
+  scale: number;
+  scaleLabel: string;
+  frame: Seg2[];
+  title: { lines: Seg2[]; texts: TextItem[] };
+  views: Record<ViewId, DrawingView>;
+  /** Всего рёбер признаков в модели. */
+  edgeCount: number;
+}
+
+export const SHEET_W = 297;
+export const SHEET_H = 210;
+/** Рамка: поле слева 20 мм (под подшивку), остальные 5 мм. */
+export const FRAME = { left: 20, right: 5, top: 5, bottom: 5 };
+/** Основная надпись 185×55 в правом нижнем углу рамки (упрощённая форма 1). */
+export const TITLE_W = 185;
+export const TITLE_H = 55;
+
+const EPS = 1e-9;
+/** Порог диэдрального угла признакового ребра (косинус 20°). */
+const DIHEDRAL_COS = Math.cos((20 * Math.PI) / 180);
+
+const quant = (v: number): number => Math.round(v * 1e5);
+
+function faceNormal(
+  p: Float32Array,
+  i0: number,
+  i1: number,
+  i2: number
+): Vec3 | null {
+  const ax = p[i1 * 3] - p[i0 * 3];
+  const ay = p[i1 * 3 + 1] - p[i0 * 3 + 1];
+  const az = p[i1 * 3 + 2] - p[i0 * 3 + 2];
+  const bx = p[i2 * 3] - p[i0 * 3];
+  const by = p[i2 * 3 + 1] - p[i0 * 3 + 1];
+  const bz = p[i2 * 3 + 2] - p[i0 * 3 + 2];
+  const nx = ay * bz - az * by;
+  const ny = az * bx - ax * bz;
+  const nz = ax * by - ay * bx;
+  const len = Math.hypot(nx, ny, nz);
+  if (!(len > EPS)) return null;
+  return [nx / len, ny / len, nz / len];
+}
+
+/**
+ * Рёбра признаков: сшивка вершин по координатам (тесселяция дублирует
+ * вершины), граничные и «острые» (диэдральный угол > порога) рёбра.
+ * Гладкие рёбра тоже возвращаются — по виду они дают силуэты кривых
+ * поверхностей (цилиндр отверстия, тела вращения).
+ */
+export function extractFeatureEdges(
+  mesh: HlrMesh,
+  dihedralCos = DIHEDRAL_COS
+): FeatureEdge[] {
+  const p = mesh.positions;
+  const rep = new Map<string, number>();
+  const repCoord: Vec3[] = [];
+  const map = new Uint32Array(p.length / 3);
+  for (let i = 0; i < p.length / 3; i++) {
+    const key = `${quant(p[i * 3])},${quant(p[i * 3 + 1])},${quant(p[i * 3 + 2])}`;
+    let r = rep.get(key);
+    if (r === undefined) {
+      r = repCoord.length;
+      rep.set(key, r);
+      repCoord.push([p[i * 3], p[i * 3 + 1], p[i * 3 + 2]]);
+    }
+    map[i] = r;
+  }
+  interface EdgeRec {
+    tris: Vec3[];
+  }
+  const edges = new Map<string, EdgeRec>();
+  const addEdge = (ra: number, rb: number, n: Vec3): void => {
+    if (ra === rb) return;
+    const key = ra < rb ? `${ra}_${rb}` : `${rb}_${ra}`;
+    let e = edges.get(key);
+    if (!e) {
+      e = { tris: [] };
+      edges.set(key, e);
+    }
+    e.tris.push(n);
+  };
+  for (let t = 0; t + 2 < mesh.indices.length; t += 3) {
+    const i0 = mesh.indices[t];
+    const i1 = mesh.indices[t + 1];
+    const i2 = mesh.indices[t + 2];
+    const n = faceNormal(p, i0, i1, i2);
+    if (!n) continue;
+    const ra = map[i0];
+    const rb = map[i1];
+    const rc = map[i2];
+    addEdge(ra, rb, n);
+    addEdge(rb, rc, n);
+    addEdge(rc, ra, n);
+  }
+  const out: FeatureEdge[] = [];
+  for (const [key, e] of edges) {
+    const [sa, sb] = key.split("_");
+    const ia = Number(sa);
+    const ib = Number(sb);
+    const a = repCoord[ia];
+    const b = repCoord[ib];
+    if (e.tris.length === 1) {
+      out.push({ a, b, n1: e.tris[0], n2: null, smooth: false });
+    } else if (e.tris.length === 2) {
+      const dot =
+        e.tris[0][0] * e.tris[1][0] +
+        e.tris[0][1] * e.tris[1][1] +
+        e.tris[0][2] * e.tris[1][2];
+      out.push({ a, b, n1: e.tris[0], n2: e.tris[1], smooth: dot >= dihedralCos });
+    } else {
+      // Неинкапулированная сетка (три и более треугольников на ребро) —
+      // считаем признаковым всегда.
+      out.push({ a, b, n1: e.tris[0], n2: e.tris[1] ?? null, smooth: false });
+    }
+  }
+  return out;
+}
+
+/** Проекция точки вида: главный (XZ), сверху (XY), слева (−Y, Z) — первый угол. */
+function uv(view: ViewId, q: Vec3): [number, number] {
+  switch (view) {
+    case "front":
+      return [q[0], q[2]];
+    case "top":
+      return [q[0], q[1]];
+    case "left":
+      return [-q[1], q[2]];
+  }
+}
+
+/** Компонента «к наблюдателю»: чем больше, тем ближе к зрителю вида. */
+function towardViewer(view: ViewId, q: Vec3): number {
+  switch (view) {
+    case "front":
+      return q[1];
+    case "top":
+      return q[2];
+    case "left":
+      return -q[0];
+  }
+}
+
+/** Компонента нормали «к наблюдателю» того же направления. */
+function normalComponent(view: ViewId, n: Vec3): number {
+  switch (view) {
+    case "front":
+      return n[1];
+    case "top":
+      return n[2];
+    case "left":
+      return -n[0];
+  }
+}
+
+/** Рёбра данного вида: негладкие — всегда; гладкие — только силуэтные. */
+function edgesForView(view: ViewId, edges: FeatureEdge[]): FeatureEdge[] {
+  const out: FeatureEdge[] = [];
+  for (const e of edges) {
+    if (!e.smooth) {
+      out.push(e);
+      continue;
+    }
+    if (!e.n1 || !e.n2) continue;
+    const s1 = normalComponent(view, e.n1);
+    const s2 = normalComponent(view, e.n2);
+    if (Math.sign(s1) !== Math.sign(s2) && Math.abs(s1) > EPS && Math.abs(s2) > EPS)
+      out.push(e);
+  }
+  return out;
+}
+
+function distToSeg2(
+  px: number,
+  py: number,
+  s: Seg2
+): number {
+  const dx = s.b[0] - s.a[0];
+  const dy = s.b[1] - s.a[1];
+  const len2 = dx * dx + dy * dy;
+  if (len2 < EPS) return Math.hypot(px - s.a[0], py - s.a[1]);
+  let t = ((px - s.a[0]) * dx + (py - s.a[1]) * dy) / len2;
+  t = Math.max(0, Math.min(1, t));
+  return Math.hypot(px - (s.a[0] + t * dx), py - (s.a[1] + t * dy));
+}
+
+/**
+ * Разрезает рёбра вида на видимые и скрытые участки (выборка точек вдоль
+ * ребра, перекрытие треугольниками по глубине). Нулевые в проекции участки
+ * отбрасываются; скрытые, совпадающие с видимыми (штамповка дубликатов
+ * рёбер симметрии), удаляются на уровне buildDrawing.
+ */
+function hiddenLineSegments(
+  mesh: HlrMesh,
+  view: ViewId,
+  edges: FeatureEdge[],
+  diag: number,
+  samples = 9
+): { visible: Seg2[]; hidden: Seg2[] } {
+  const p = mesh.positions;
+  const eps = 1e-6 * Math.max(diag, 1);
+  // Проекция всех треугольников один раз.
+  interface Tri2 {
+    x: [number, number, number];
+    y: [number, number, number];
+    d: [number, number, number];
+  }
+  const tris: Tri2[] = [];
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (let t = 0; t + 2 < mesh.indices.length; t += 3) {
+    const q: Vec3[] = [0, 1, 2].map(k => {
+      const i = mesh.indices[t + k];
+      return [p[i * 3], p[i * 3 + 1], p[i * 3 + 2]] as Vec3;
+    });
+    const u0 = uv(view, q[0]);
+    const u1 = uv(view, q[1]);
+    const u2 = uv(view, q[2]);
+    const area =
+      (u1[0] - u0[0]) * (u2[1] - u0[1]) - (u1[1] - u0[1]) * (u2[0] - u0[0]);
+    if (Math.abs(area) < 1e-12) continue; // ребро к зрителю — не перекрывает
+    for (const qk of q) {
+      const u = uv(view, qk);
+      minX = Math.min(minX, u[0]);
+      maxX = Math.max(maxX, u[0]);
+      minY = Math.min(minY, u[1]);
+      maxY = Math.max(maxY, u[1]);
+    }
+    tris.push({
+      x: [u0[0], u1[0], u2[0]],
+      y: [u0[1], u1[1], u2[1]],
+      d: [towardViewer(view, q[0]), towardViewer(view, q[1]), towardViewer(view, q[2])]
+    });
+  }
+  const visible: Seg2[] = [];
+  const hidden: Seg2[] = [];
+  if (tris.length === 0) {
+    for (const e of edges) {
+      const a = uv(view, e.a);
+      const b = uv(view, e.b);
+      if (Math.hypot(b[0] - a[0], b[1] - a[1]) > 1e-9) visible.push({ a, b });
+    }
+    return { visible, hidden };
+  }
+  const ops = tris.length * edges.length * samples;
+  const K = ops > 2.5e7 ? 5 : samples;
+  if (tris.length * edges.length * K > 2.5e7) {
+    // Плотные импортированные сетки: скрытие не считаем, все рёбра видимы.
+    for (const e of edges) {
+      const a = uv(view, e.a);
+      const b = uv(view, e.b);
+      if (Math.hypot(b[0] - a[0], b[1] - a[1]) > 1e-9) visible.push({ a, b });
+    }
+    return { visible, hidden };
+  }
+  const occluded = (ux: number, uy: number, dSample: number): boolean => {
+    if (ux < minX - eps || ux > maxX + eps || uy < minY - eps || uy > maxY + eps)
+      return false;
+    for (const tri of tris) {
+      const d = (tri.x[1] - tri.x[0]) * (tri.y[2] - tri.y[0]) - (tri.y[1] - tri.y[0]) * (tri.x[2] - tri.x[0]);
+      if (Math.abs(d) < 1e-12) continue;
+      const b1 = ((ux - tri.x[0]) * (tri.y[2] - tri.y[0]) - (uy - tri.y[0]) * (tri.x[2] - tri.x[0])) / d;
+      const b2 = ((tri.x[1] - tri.x[0]) * (uy - tri.y[0]) - (tri.y[1] - tri.y[0]) * (ux - tri.x[0])) / d;
+      if (b1 < -1e-9 || b2 < -1e-9 || b1 + b2 > 1 + 1e-9) continue;
+      const b0 = 1 - b1 - b2;
+      const dTri = b0 * tri.d[0] + b1 * tri.d[1] + b2 * tri.d[2];
+      if (dTri > dSample + eps) return true;
+    }
+    return false;
+  };
+  for (const e of edges) {
+    const a3 = e.a;
+    const b3 = e.b;
+    const ua = uv(view, a3);
+    const ub = uv(view, b3);
+    const da = towardViewer(view, a3);
+    const db = towardViewer(view, b3);
+    const states: boolean[] = [];
+    const pts: Array<[number, number]> = [];
+    for (let k = 0; k < K; k++) {
+      const t = k / (K - 1);
+      const ux = ua[0] + (ub[0] - ua[0]) * t;
+      const uy = ua[1] + (ub[1] - ua[1]) * t;
+      pts.push([ux, uy]);
+      states.push(!occluded(ux, uy, da + (db - da) * t));
+    }
+    // Соседние участки одного состояния склеиваются в один сегмент.
+    let runStart = 0;
+    const flush = (end: number): void => {
+      const seg: Seg2 = { a: pts[runStart], b: pts[end] };
+      if (Math.hypot(seg.b[0] - seg.a[0], seg.b[1] - seg.a[1]) >= 1e-9) {
+        if (states[runStart]) visible.push(seg);
+        else hidden.push(seg);
+      }
+    };
+    for (let k = 1; k < K; k++) {
+      if (states[k] !== states[runStart]) {
+        flush(k);
+        runStart = k;
+      }
+    }
+    flush(K - 1);
+  }
+  return { visible, hidden };
+}
+
+/** Скрытые участки, совпадающие с видимыми (общие рёбра), убираем. */
+function dropCoveredHidden(v: Seg2[], h: Seg2[]): Seg2[] {
+  return h.filter(seg => {
+    const mx = (seg.a[0] + seg.b[0]) / 2;
+    const my = (seg.a[1] + seg.b[1]) / 2;
+    return !v.some(s => distToSeg2(mx, my, s) < 1e-6);
+  });
+}
+
+const SCALE_ROW = [2, 1, 0.5, 0.4, 0.25, 0.2, 0.1, 0.05, 0.04, 0.025, 0.02, 0.01];
+
+function scaleLabel(s: number): string {
+  if (s >= 1 - 1e-9) return `${Math.round(s)}:1`;
+  return `1:${Math.round(1 / s)}`;
+}
+
+/**
+ * Компоновка чертежа A4: главный вид + вид сверху под ним + вид слева
+ * справа (проекционная связь), масштаб из ряда ГОСТ, рамка и основная
+ * надпись. Сегменты видов возвращаются уже в координатах листа (мм).
+ */
+export function buildDrawing(mesh: HlrMesh, info: TitleBlockInfo = {}): DrawingDoc {
+  const edges = extractFeatureEdges(mesh);
+  let diag = 1;
+  {
+    const p = mesh.positions;
+    for (let i = 0; i + 2 < p.length; i += 3)
+      diag = Math.max(diag, Math.hypot(p[i], p[i + 1], p[i + 2]));
+    diag *= 2;
+  }
+  const raw: Record<ViewId, { visible: Seg2[]; hidden: Seg2[] }> = {
+    front: { visible: [], hidden: [] },
+    top: { visible: [], hidden: [] },
+    left: { visible: [], hidden: [] }
+  };
+  for (const view of ["front", "top", "left"] as ViewId[]) {
+    const ve = edgesForView(view, edges);
+    raw[view] = hiddenLineSegments(mesh, view, ve, diag);
+  }
+  // Габариты видов в uv (мм модели).
+  const bboxOf = (segs: Seg2[]): { w: number; h: number; cu: number; cv: number } => {
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const s of segs) {
+      minX = Math.min(minX, s.a[0], s.b[0]);
+      maxX = Math.max(maxX, s.a[0], s.b[0]);
+      minY = Math.min(minY, s.a[1], s.b[1]);
+      maxY = Math.max(maxY, s.a[1], s.b[1]);
+    }
+    if (!Number.isFinite(minX)) return { w: 0, h: 0, cu: 0, cv: 0 };
+    return { w: maxX - minX, h: maxY - minY, cu: (minX + maxX) / 2, cv: (minY + maxY) / 2 };
+  };
+  const bf = bboxOf([...raw.front.visible, ...raw.front.hidden]);
+  const bt = bboxOf([...raw.top.visible, ...raw.top.hidden]);
+  const bl = bboxOf([...raw.left.visible, ...raw.left.hidden]);
+  const GX = 25;
+  const GY = 22;
+  const totalW = bf.w + GX + bl.w;
+  const totalH = bf.h + GY + bt.h;
+  // Рабочее поле: рамка минус штамп (штамп 5..60 по y при y вверх).
+  const areaX0 = FRAME.left + 5;
+  const areaX1 = SHEET_W - FRAME.right - 5;
+  const areaY0 = TITLE_H + 11;
+  const areaY1 = SHEET_H - FRAME.top - 5;
+  const fitW = areaX1 - areaX0;
+  const fitH = areaY1 - areaY0;
+  const sFit = totalW > 0 && totalH > 0 ? Math.min(fitW / totalW, fitH / totalH) : 1;
+  let scale = SCALE_ROW[0];
+  for (const s of SCALE_ROW) {
+    if (s <= sFit + 1e-9) {
+      scale = s;
+      break;
+    }
+  }
+  if (sFit < SCALE_ROW[SCALE_ROW.length - 1]) scale = SCALE_ROW[SCALE_ROW.length - 1];
+  const usedW = totalW * scale;
+  const clusterX0 = areaX0 + (fitW - usedW) / 2;
+  const clusterTop = areaY1;
+  const cf = {
+    cx: clusterX0 + (bf.w * scale) / 2,
+    cy: clusterTop - (bf.h * scale) / 2
+  };
+  const ct = { cx: cf.cx, cy: cf.cy - (bf.h * scale) / 2 - GY - (bt.h * scale) / 2 };
+  const cl = {
+    cx: cf.cx + (bf.w * scale) / 2 + GX + (bl.w * scale) / 2,
+    cy: cf.cy
+  };
+  const place = (
+    segs: Seg2[],
+    bb: { cu: number; cv: number },
+    cx: number,
+    cy: number
+  ): Seg2[] =>
+    segs.map(s => ({
+      a: [cx + (s.a[0] - bb.cu) * scale, cy + (s.a[1] - bb.cv) * scale] as [number, number],
+      b: [cx + (s.b[0] - bb.cu) * scale, cy + (s.b[1] - bb.cv) * scale] as [number, number]
+    }));
+  const views: Record<ViewId, DrawingView> = {
+    front: {
+      visible: place(raw.front.visible, bf, cf.cx, cf.cy),
+      hidden: dropCoveredHidden(place(raw.front.visible, bf, cf.cx, cf.cy), place(raw.front.hidden, bf, cf.cx, cf.cy)),
+      cx: cf.cx,
+      cy: cf.cy,
+      s: scale
+    },
+    top: {
+      visible: place(raw.top.visible, bt, ct.cx, ct.cy),
+      hidden: dropCoveredHidden(place(raw.top.visible, bt, ct.cx, ct.cy), place(raw.top.hidden, bt, ct.cx, ct.cy)),
+      cx: ct.cx,
+      cy: ct.cy,
+      s: scale
+    },
+    left: {
+      visible: place(raw.left.visible, bl, cl.cx, cl.cy),
+      hidden: dropCoveredHidden(place(raw.left.visible, bl, cl.cx, cl.cy), place(raw.left.hidden, bl, cl.cx, cl.cy)),
+      cx: cl.cx,
+      cy: cl.cy,
+      s: scale
+    }
+  };
+  // Рамка.
+  const fx0 = FRAME.left;
+  const fy0 = FRAME.bottom;
+  const fx1 = SHEET_W - FRAME.right;
+  const fy1 = SHEET_H - FRAME.top;
+  const frame: Seg2[] = [
+    { a: [fx0, fy0], b: [fx1, fy0] },
+    { a: [fx1, fy0], b: [fx1, fy1] },
+    { a: [fx1, fy1], b: [fx0, fy1] },
+    { a: [fx0, fy1], b: [fx0, fy0] }
+  ];
+  // Основная надпись 185×55: правый нижний угол рамки.
+  const tx0 = fx1 - TITLE_W;
+  const ty0 = fy0;
+  const ty1 = fy0 + TITLE_H;
+  const tl: Seg2[] = [
+    ...frame,
+    { a: [tx0, ty0], b: [tx0, ty1] },
+    { a: [tx0, ty0], b: [fx1, ty0] },
+    { a: [fx1, ty0], b: [fx1, ty1] },
+    { a: [tx0, ty1], b: [fx1, ty1] },
+    // Левая часть (65 мм): графы разработчиков.
+    { a: [tx0 + 65, ty0], b: [tx0 + 65, ty1] },
+    { a: [tx0, ty1 - 15], b: [tx0 + 65, ty1 - 15] },
+    { a: [tx0, ty1 - 25], b: [tx0 + 65, ty1 - 25] },
+    { a: [tx0, ty1 - 35], b: [tx0 + 65, ty1 - 35] },
+    { a: [tx0, ty1 - 45], b: [tx0 + 65, ty1 - 45] },
+    { a: [tx0 + 14, ty1 - 15], b: [tx0 + 14, ty1] },
+    { a: [tx0 + 32, ty1 - 15], b: [tx0 + 32, ty1] },
+    // Правая часть: обозначение / наименование / параметры.
+    { a: [tx0 + 65, ty1 - 15], b: [fx1, ty1 - 15] },
+    { a: [tx0 + 65, ty0 + 10], b: [fx1, ty0 + 10] },
+    { a: [tx0 + 135, ty0], b: [tx0 + 135, ty0 + 10] },
+    { a: [tx0 + 160, ty0], b: [tx0 + 160, ty0 + 10] }
+  ];
+  const texts: TextItem[] = [];
+  const rowLabels: Array<[number, string]> = [
+    [ty1 - 5, "Разраб."],
+    [ty1 - 15, "Пров."],
+    [ty1 - 25, "Н.контр."],
+    [ty1 - 35, "Утв."]
+  ];
+  for (const [y, label] of rowLabels)
+    texts.push({ x: tx0 + 1, y: y - 0.8, size: 2, text: label });
+  texts.push({ x: tx0 + 15, y: ty1 - 5.8, size: 2.2, text: info.author ?? "—" });
+  texts.push({ x: tx0 + 15, y: ty1 - 15.8, size: 2.2, text: info.date ?? "" });
+  texts.push({ x: tx0 + 34, y: ty1 - 3.5, size: 2, text: "Лист 1" });
+  texts.push({ x: tx0 + 34, y: ty1 - 13.5, size: 2, text: "Листов 1" });
+  texts.push({
+    x: tx0 + 65 + 60,
+    y: ty1 - 5,
+    size: 4,
+    text: info.designation ?? "МЧ.000000",
+    align: "center"
+  });
+  texts.push({
+    x: tx0 + 65 + 60,
+    y: ty0 + 22,
+    size: 3.5,
+    text: info.name ?? "Деталь",
+    align: "center"
+  });
+  texts.push({ x: tx0 + 66, y: ty0 + 3.2, size: 2.2, text: info.material ?? "" });
+  texts.push({
+    x: tx0 + 135 + 12.5,
+    y: ty0 + 3.2,
+    size: 2.2,
+    text: scaleLabel(scale),
+    align: "center"
+  });
+  texts.push({
+    x: tx0 + 160 + 12.5,
+    y: ty0 + 3.2,
+    size: 2.2,
+    text: info.massG !== undefined ? `${info.massG.toFixed(1)} г` : "",
+    align: "center"
+  });
+  return {
+    sheetW: SHEET_W,
+    sheetH: SHEET_H,
+    scale,
+    scaleLabel: scaleLabel(scale),
+    frame,
+    title: { lines: tl, texts },
+    views,
+    edgeCount: edges.length
+  };
+}
