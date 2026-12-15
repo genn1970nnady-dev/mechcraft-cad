@@ -1134,8 +1134,8 @@ function updateActionButtons(): void {
   on("#cVert", lines.length >= 1);
   on("#cCoinc", points.length === 2);
   on("#cTangent", lines.length === 1 && circles.length === 1 && selection.size === 2);
-  on("#drawingDxf", mode === "drawing" && drawingDoc !== null);
-  on("#drawingPdf", mode === "drawing" && drawingDoc !== null);
+  el<HTMLButtonElement>("#drawingDxf").disabled = mode !== "drawing" || drawingDoc === null;
+  el<HTMLButtonElement>("#drawingPdf").disabled = mode !== "drawing" || drawingDoc === null;
   on("#cParallel", lines.length === 2 && selection.size === 2);
   on("#cPerp", lines.length === 2 && selection.size === 2);
   on("#cSymmetric", points.length === 2 && lines.length === 1 && selection.size === 3);
