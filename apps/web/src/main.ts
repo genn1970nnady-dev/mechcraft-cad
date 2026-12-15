@@ -152,6 +152,11 @@ app.innerHTML = `
         </div>
         <div class="btnrow">
           <button id="cSymmetric" disabled>Симметрия</button>
+          <button id="cEqual" title="Равенство длин двух линий или радиусов двух окружностей" disabled>Равенство</button>
+        </div>
+        <div class="btnrow">
+          <button id="cMidpoint" title="Точка в середине линии" disabled>Середина</button>
+          <button id="cAngle" title="Угол между двумя линиями (размер, градусы)" disabled>Угол</button>
         </div>
         <div class="btnrow">
           <button id="cFix" disabled>Закрепить</button>
@@ -613,6 +618,9 @@ function constraintLabel(c: SketchConstraint): string {
     case "parallel": return `Параллельность · ${entityLabel(c.targets[0])}–${entityLabel(c.targets[1])}`;
     case "perpendicular": return `Перпендикулярность · ${entityLabel(c.targets[0])}–${entityLabel(c.targets[1])}`;
     case "symmetric": return `Симметрия · ${entityLabel(c.targets[0])}–${entityLabel(c.targets[1])} отн. ${entityLabel(c.targets[2])}`;
+    case "equal": return `Равенство · ${entityLabel(c.targets[0])}–${entityLabel(c.targets[1])}`;
+    case "midpoint": return `Середина · ${entityLabel(c.targets[0])} на ${entityLabel(c.targets[1])}`;
+    case "angle": return `Угол · ${entityLabel(c.targets[0])}–${entityLabel(c.targets[1])}`;
     case "distance": return `Расстояние · ${entityLabel(c.targets[0])}–${entityLabel(c.targets[1])}`;
     case "radius": return `Радиус · ${entityLabel(c.targets[0])}`;
   }
@@ -795,7 +803,9 @@ function renderTree(): void {
 
 let dimsSignature = "";
 function renderDims(force = false): void {
-  const dims = sketch.constraints.filter(c => c.type === "distance" || c.type === "radius");
+  const dims = sketch.constraints.filter(
+    c => c.type === "distance" || c.type === "radius" || c.type === "angle"
+  );
   const signature = dims.map(d => d.id).join("|");
   if (force || signature !== dimsSignature) {
     dimsSignature = signature;
@@ -806,13 +816,19 @@ function renderDims(force = false): void {
     }
     let dCount = 0;
     let rCount = 0;
+    let aCount = 0;
     dimsEl.innerHTML = dims
       .map(d => {
-        const label = d.type === "distance" ? `D${++dCount}` : `R${++rCount}`;
+        const isAngle = d.type === "angle";
+        const label = isAngle
+          ? `∠${++aCount}`
+          : d.type === "distance"
+            ? `D${++dCount}`
+            : `R${++rCount}`;
         return `<div class="dimrow">
           <span class="dlabel">${label}</span>
-          <input type="number" step="0.1" min="0.1" value="${d.value ?? 1}" data-did="${d.id}">
-          <span class="dunit">мм</span>
+          <input type="number" step="0.1" ${isAngle ? 'min="0.1" max="359.9"' : 'min="0.1"'} value="${d.value ?? 1}" data-did="${d.id}">
+          <span class="dunit">${isAngle ? "°" : "мм"}</span>
         </div>`;
       })
       .join("");
@@ -951,6 +967,9 @@ function updateActionButtons(): void {
   on("#cParallel", lines.length === 2 && selection.size === 2);
   on("#cPerp", lines.length === 2 && selection.size === 2);
   on("#cSymmetric", points.length === 2 && lines.length === 1 && selection.size === 3);
+  on("#cEqual", (lines.length === 2 || circles.length === 2) && selection.size === 2);
+  on("#cMidpoint", points.length === 1 && lines.length === 1 && selection.size === 2);
+  on("#cAngle", lines.length === 2 && selection.size === 2);
   on("#cFix", points.length >= 1);
   on("#cDelete", selection.size >= 1);
   document.querySelectorAll<HTMLButtonElement>("button[data-tool]").forEach(btn => {
@@ -1915,6 +1934,88 @@ function actionSymmetric(): void {
   afterConstraintChange();
 }
 
+
+function actionEqual(): void {
+  const lines = selectedOf("line");
+  const circles = selectedOf("circle");
+  let targets: string[] = [];
+  let label = "";
+  if (lines.length === 2 && selection.size === 2) {
+    targets = lines;
+    label = "длин линий";
+  } else if (circles.length === 2 && selection.size === 2) {
+    targets = circles;
+    label = "радиусов окружностей";
+  } else {
+    setStatus("Равенство: выделите две линии или две окружности.", "error");
+    return;
+  }
+  const error = applyConstraint({ id: nextId("k"), type: "equal", targets });
+  if (error) {
+    setStatus(error, "error");
+    return;
+  }
+  setStatus(`Равенство ${label} наложено.`, "ok");
+  afterConstraintChange();
+}
+
+function actionMidpoint(): void {
+  const pts = selectedOf("point");
+  const lines = selectedOf("line");
+  if (pts.length !== 1 || lines.length !== 1 || selection.size !== 2) {
+    setStatus("Середина: выделите точку и линию.", "error");
+    return;
+  }
+  const error = applyConstraint({
+    id: nextId("k"),
+    type: "midpoint",
+    targets: [pts[0], lines[0]]
+  });
+  if (error) {
+    setStatus(error, "error");
+    return;
+  }
+  setStatus("Точка привязана к середине линии.", "ok");
+  afterConstraintChange(true);
+}
+
+function actionAngle(): void {
+  const lines = selectedOf("line");
+  if (lines.length !== 2 || selection.size !== 2) {
+    setStatus("Угол: выделите две линии.", "error");
+    return;
+  }
+  const l1 = findLine(sketch, lines[0]);
+  const l2 = findLine(sketch, lines[1]);
+  if (!l1 || !l2) return;
+  const pa1 = findPoint(sketch, l1.a);
+  const pb1 = findPoint(sketch, l1.b);
+  const pa2 = findPoint(sketch, l2.a);
+  const pb2 = findPoint(sketch, l2.b);
+  if (!pa1 || !pb1 || !pa2 || !pb2) return;
+  const th1 = Math.atan2(pb1.y - pa1.y, pb1.x - pa1.x);
+  const th2 = Math.atan2(pb2.y - pa2.y, pb2.x - pa2.x);
+  let deg = ((th1 - th2) * 180) / Math.PI;
+  deg = ((deg % 360) + 360) % 360;
+  deg = Math.round(deg * 10) / 10;
+  if (deg <= 0 || deg >= 360) {
+    setStatus("Линии сонаправлены — используйте «Параллельность».", "error");
+    return;
+  }
+  const error = applyConstraint({
+    id: nextId("k"),
+    type: "angle",
+    targets: lines,
+    value: deg
+  });
+  if (error) {
+    setStatus(error, "error");
+    return;
+  }
+  setStatus(`Угол задан: ${deg}° — измените значение справа.`, "ok");
+  afterConstraintChange(true);
+}
+
 function actionFix(): void {
   const pts = selectedOf("point");
   if (pts.length === 0) {
@@ -2822,6 +2923,9 @@ el<HTMLButtonElement>("#cTangent").addEventListener("click", actionTangent);
 el<HTMLButtonElement>("#cParallel").addEventListener("click", actionParallel);
 el<HTMLButtonElement>("#cPerp").addEventListener("click", actionPerpendicular);
 el<HTMLButtonElement>("#cSymmetric").addEventListener("click", actionSymmetric);
+el<HTMLButtonElement>("#cEqual").addEventListener("click", actionEqual);
+el<HTMLButtonElement>("#cMidpoint").addEventListener("click", actionMidpoint);
+el<HTMLButtonElement>("#cAngle").addEventListener("click", actionAngle);
 el<HTMLButtonElement>("#cFix").addEventListener("click", actionFix);
 el<HTMLButtonElement>("#cDelete").addEventListener("click", deleteSelection);
 

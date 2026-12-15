@@ -88,7 +88,10 @@ export type ConstraintType =
   | "radius"
   | "parallel"
   | "symmetric"
-  | "perpendicular";
+  | "perpendicular"
+  | "equal"
+  | "midpoint"
+  | "angle";
 
 export interface SketchConstraint {
   id: EntityId;
@@ -550,6 +553,34 @@ export function validateConstraint(
       if (ptCount !== 2 || lnCount !== 1) return "Симметрия требует две точки и линию-ось";
       break;
     }
+    case "equal": {
+      if (constraint.targets.length !== 2) return "Равенство требует двух объектов";
+      const [t1, t2] = constraint.targets;
+      const bothLines = lineIds.has(t1) && lineIds.has(t2);
+      const bothCircles = circleIds.has(t1) && circleIds.has(t2);
+      if (!bothLines && !bothCircles)
+        return "Равенство требует две линии или две окружности";
+      break;
+    }
+    case "midpoint":
+      if (constraint.targets.length !== 2) return "Середина требует точку и линию";
+      if (
+        !(pointIds.has(constraint.targets[0]) && lineIds.has(constraint.targets[1])) &&
+        !(lineIds.has(constraint.targets[0]) && pointIds.has(constraint.targets[1]))
+      )
+        return "Середина требует точку и линию";
+      break;
+    case "angle":
+      if (constraint.targets.length !== 2 || !constraint.targets.every(t => lineIds.has(t)))
+        return "Угол требует двух линий";
+      if (
+        constraint.value === undefined ||
+        !Number.isFinite(constraint.value) ||
+        constraint.value <= 0 ||
+        constraint.value >= 360
+      )
+        return "Угол должен быть в диапазоне (0°, 360°)";
+      break;
     case "distance":
       if (constraint.targets.length !== 2 || !constraint.targets.every(t => pointIds.has(t)))
         return "Расстояние требует двух точек";
@@ -583,7 +614,9 @@ export function addConstraint(
     constraint.type === "tangent" ||
     constraint.type === "parallel" ||
     constraint.type === "symmetric" ||
-    constraint.type === "perpendicular"
+    constraint.type === "perpendicular" ||
+    constraint.type === "equal" ||
+    constraint.type === "midpoint"
   ) {
     const duplicate = sketch.constraints.some(
       c => c.type === constraint.type &&
@@ -606,7 +639,13 @@ export function removeConstraint(sketch: Sketch, id: EntityId): boolean {
 
 export function setConstraintValue(sketch: Sketch, id: EntityId, value: number): boolean {
   const c = findConstraint(sketch, id);
-  if (!c || (c.type !== "distance" && c.type !== "radius")) return false;
+  if (!c) return false;
+  if (c.type === "angle") {
+    if (!Number.isFinite(value) || value <= 0 || value >= 360) return false;
+    c.value = value;
+    return true;
+  }
+  if (c.type !== "distance" && c.type !== "radius") return false;
   if (!Number.isFinite(value) || value <= 0) return false;
   c.value = value;
   return true;
@@ -818,6 +857,49 @@ function residuals(
           (Math.hypot(d1x, d1y) * Math.hypot(d2x, d2y) + 1e-24);
         break;
       }
+      case "equal": {
+        const [t1, t2] = c.targets;
+        const arc1 = findArc(sketch, t1);
+        if (!arc1 && !findArc(sketch, t2)) {
+          if (system.circleVars.has(t1)) {
+            const c1 = circleState(system, sketch, t1);
+            const c2 = circleState(system, sketch, t2);
+            r[o++] = c1.r - c2.r;
+          } else {
+            const l1 = lineEndpoints(system, sketch, t1);
+            const l2 = lineEndpoints(system, sketch, t2);
+            const len1 = Math.hypot(l1.b[0] - l1.a[0], l1.b[1] - l1.a[1]);
+            const len2 = Math.hypot(l2.b[0] - l2.a[0], l2.b[1] - l2.a[1]);
+            r[o++] = len1 - len2;
+          }
+        } else {
+          // Дуги в равенстве не участвуют (validate их отклоняет) —
+          // нейтральная невязка, чтобы не сорвать решатель.
+          r[o++] = 0;
+        }
+        break;
+      }
+      case "midpoint": {
+        const lineId = c.targets.find(t => findLine(sketch, t))!;
+        const pid = c.targets.find(t => t !== lineId)!;
+        const pt = pointXY(system, sketch, pid);
+        const { a, b } = lineEndpoints(system, sketch, lineId);
+        r[o++] = pt[0] - (a[0] + b[0]) / 2;
+        r[o++] = pt[1] - (a[1] + b[1]) / 2;
+        break;
+      }
+      case "angle": {
+        // Разность направлений минус заданный угол, завёрнутая в (−π, π]:
+        // atan2(sin, cos) — гладкая невязка без скачков на ±180°.
+        const l1 = lineEndpoints(system, sketch, c.targets[0]);
+        const l2 = lineEndpoints(system, sketch, c.targets[1]);
+        const th1 = Math.atan2(l1.b[1] - l1.a[1], l1.b[0] - l1.a[0]);
+        const th2 = Math.atan2(l2.b[1] - l2.a[1], l2.b[0] - l2.a[0]);
+        const target = ((c.value ?? 0) * Math.PI) / 180;
+        const diff = th1 - th2 - target;
+        r[o++] = Math.atan2(Math.sin(diff), Math.cos(diff));
+        break;
+      }
       case "symmetric": {
         // targets: две точки и линия-ось (порядок точек произвольный).
         const lineId = c.targets.find(t => findLine(sketch, t))!;
@@ -847,7 +929,8 @@ function buildSlices(sketch: Sketch): EquationSlice[] {
   const slices: EquationSlice[] = [];
   let offset = 0;
   for (const c of sketch.constraints) {
-    const count = c.type === "coincident" || c.type === "symmetric" ? 2 : 1;
+    const count =
+      c.type === "coincident" || c.type === "symmetric" || c.type === "midpoint" ? 2 : 1;
     slices.push({ constraint: c, offset, count });
     offset += count;
   }

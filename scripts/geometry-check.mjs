@@ -1948,5 +1948,105 @@ check("тексты штампа внутри 185×55 и заполнены",
   JSON.stringify(tbDraw.texts.map(t => t.text)));
 
 
+// ---------------------------------------------------------------------------
+console.log("8. Новые ограничения: equal, midpoint, angle");
+// ---------------------------------------------------------------------------
+const nzskEq = createSketch();
+const nze1 = { id: "nze1", x: 0, y: 0, fixed: true };
+const nze2 = { id: "nze2", x: 40, y: 0 };
+const nze3 = { id: "nze3", x: 10, y: 30 };
+const nze4 = { id: "nze4", x: 70, y: 30 };
+nzskEq.points.push(nze1, nze2, nze3, nze4);
+const nzeqA = { id: "nzeqA", a: "nze1", b: "nze2" };
+const nzeqB = { id: "nzeqB", a: "nze3", b: "nze4" };
+nzskEq.lines.push(nzeqA, nzeqB);
+check("validate: equal(line,line) ок, equal(несуществующий) отвергается",
+  validateConstraint(nzskEq, { id: "nzv-eq", type: "equal", targets: ["nzeqA", "nzeqB"] }) === null &&
+  validateConstraint(nzskEq, { id: "nzv-eq2", type: "equal", targets: ["nzeqA", "нет"] }) !== null,
+  "validate equal");
+const nzdupErr = addConstraint(nzskEq, { id: "nzk-eq1", type: "equal", targets: ["nzeqA", "nzeqB"] });
+check("equal принимается, дубль отклоняется",
+  nzdupErr === null &&
+  addConstraint(nzskEq, { id: "nzk-eq2", type: "equal", targets: ["nzeqA", "nzeqB"] }) !== null,
+  `first=${nzdupErr}`);
+const nzrepEq = solveSketch(nzskEq);
+const nzlen = (idA, idB) => {
+  const a = findPoint(nzskEq, idA);
+  const b = findPoint(nzskEq, idB);
+  return Math.hypot(b.x - a.x, b.y - a.y);
+};
+check("equal: решатель выравнивает длины линий (40 и 60 → равные)",
+  nzrepEq.ok && Math.abs(nzlen("nze1", "nze2") - nzlen("nze3", "nze4")) < 1e-6,
+  `len1=${nzlen("nze1", "nze2").toFixed(4)} len2=${nzlen("nze3", "nze4").toFixed(4)} ok=${nzrepEq.ok}`);
+
+const nzskMid = createSketch();
+const nzm1 = { id: "nzm1", x: 0, y: 0, fixed: true };
+const nzm2 = { id: "nzm2", x: 60, y: 20, fixed: true };
+const nzm3 = { id: "nzm3", x: 30, y: 100 };
+nzskMid.points.push(nzm1, nzm2, nzm3);
+nzskMid.lines.push({ id: "nzmLine", a: "nzm1", b: "nzm2" });
+const nzmidErr = addConstraint(nzskMid, { id: "nzk-mp", type: "midpoint", targets: ["nzm3", "nzmLine"] });
+check("midpoint: точка+линия принимается",
+  nzmidErr === null, `err=${nzmidErr}`);
+solveSketch(nzskMid);
+const nzmidX = (nzm1.x + nzm2.x) / 2;
+const nzmidY = (nzm1.y + nzm2.y) / 2;
+check("midpoint: точка легла в середину линии",
+  Math.abs(nzm3.x - nzmidX) < 1e-6 && Math.abs(nzm3.y - nzmidY) < 1e-6,
+  `pt=(${nzm3.x.toFixed(4)}, ${nzm3.y.toFixed(4)}) mid=(${nzmidX.toFixed(4)}, ${nzmidY.toFixed(4)})`);
+check("validate: midpoint(line,line) отвергается",
+  validateConstraint(nzskMid, { id: "nzv-mp", type: "midpoint", targets: ["nzmLine", "nzmLine"] }) !== null,
+  "validate midpoint");
+
+const nzskAng = createSketch();
+const nza1 = { id: "nza1", x: 0, y: 0, fixed: true };
+const nza2 = { id: "nza2", x: 40, y: 0 };
+const nza3 = { id: "nza3", x: 0, y: 10 };
+const nza4 = { id: "nza4", x: 40, y: 10 };
+nzskAng.points.push(nza1, nza2, nza3, nza4);
+nzskAng.lines.push({ id: "nzangL1", a: "nza1", b: "nza2" });
+nzskAng.lines.push({ id: "nzangL2", a: "nza3", b: "nza4" });
+addConstraint(nzskAng, { id: "nzk-ang", type: "angle", targets: ["nzangL1", "nzangL2"], value: 60 });
+const nzrepAng = solveSketch(nzskAng);
+const nzangOf = () => {
+  const t1 = Math.atan2(nza2.y - nza1.y, nza2.x - nza1.x);
+  const t2 = Math.atan2(nza4.y - nza3.y, nza4.x - nza3.x);
+  return Math.abs(((Math.atan2(Math.sin(t1 - t2), Math.cos(t1 - t2)) * 180) / Math.PI));
+};
+const nzdeg60 = nzangOf();
+check("angle: решатель выставляет 60° между линиями",
+  nzrepAng.ok && Math.abs(nzdeg60 - 60) < 1e-3,
+  `angle=${nzdeg60.toFixed(3)}° ok=${nzrepAng.ok}`);
+check("angle: setConstraintValue принимает 120° и отвергает 400°",
+  setConstraintValue(nzskAng, "nzk-ang", 120) &&
+  setConstraintValue(nzskAng, "nzk-ang", 400) === false,
+  "set angle 120 ok / 400 rejected");
+solveSketch(nzskAng);
+const nzdeg120 = nzangOf();
+check("angle: после смены на 120° угол стал 120°",
+  Math.abs(nzdeg120 - 120) < 1e-3,
+  `angle=${nzdeg120.toFixed(3)}°`);
+check("validate: angle 400° и 0° отвергаются",
+  validateConstraint(nzskAng, { id: "nzv-ang", type: "angle", targets: ["nzangL1", "nzangL2"], value: 400 }) !== null &&
+  validateConstraint(nzskAng, { id: "nzv-ang2", type: "angle", targets: ["nzangL1", "nzangL2"], value: 0 }) !== null,
+  "validate angle bounds");
+
+const nzskCirc = createSketch();
+nzskCirc.points.push(
+  { id: "nzc1c", x: 0, y: 0, fixed: true },
+  { id: "nzc2c", x: 50, y: 0, fixed: true }
+);
+nzskCirc.circles.push(
+  { id: "nzc1", center: "nzc1c", r: 10 },
+  { id: "nzc2", center: "nzc2c", r: 20 }
+);
+addConstraint(nzskCirc, { id: "nzk-ce", type: "equal", targets: ["nzc1", "nzc2"] });
+solveSketch(nzskCirc);
+const nzrr = (id) => findCircle(nzskCirc, id).r;
+check("equal: радиусы окружностей выровнены",
+  Math.abs(nzrr("nzc1") - nzrr("nzc2")) < 1e-6,
+  `r1=${nzrr("nzc1").toFixed(4)} r2=${nzrr("nzc2").toFixed(4)}`);
+
+
 console.log(`Итого: ${passed} ok, ${failed} fail`);
 if (failed > 0) process.exit(1);
