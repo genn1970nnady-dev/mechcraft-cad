@@ -434,6 +434,15 @@ function setStatus(text: string, kind: "info" | "error" | "ok" = "info"): void {
   statusEl.classList.toggle("ok", kind === "ok");
 }
 
+// Android Storage Access Framework сообщает реальный итог, а не только открытие диалога.
+window.addEventListener("mechcraft-save-result", event => {
+  const result = (event as CustomEvent<unknown>).detail;
+  if (result === "saved") setStatus("Файл сохранён на устройстве.", "ok");
+  else if (result === "cancelled") setStatus("Сохранение отменено.");
+  else if (result === "busy") setStatus("Сначала завершите предыдущее сохранение.", "error");
+  else if (result === "error") setStatus("Не удалось сохранить файл на устройстве.", "error");
+});
+
 function baseGraph(): FeatureGraph {
   let g = createFeatureGraph();
   g = addFeature(g, {

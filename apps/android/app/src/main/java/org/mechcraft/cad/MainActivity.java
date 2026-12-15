@@ -19,6 +19,8 @@ import androidx.webkit.WebViewAssetLoader;
 import java.io.ByteArrayInputStream;
 import java.io.OutputStream;
 import java.util.Objects;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /** Экспериментальная локальная оболочка; сеть приложению не разрешена. */
 public final class MainActivity extends Activity {
@@ -27,6 +29,8 @@ public final class MainActivity extends Activity {
     private WebView web;
     private ValueCallback<Uri[]> openCallback;
     private byte[] pendingFile;
+    private boolean saving;
+    private final ExecutorService fileWriter = Executors.newSingleThreadExecutor();
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -74,23 +78,34 @@ public final class MainActivity extends Activity {
 
     private void toast(String message) { runOnUiThread(() -> Toast.makeText(this, message, Toast.LENGTH_LONG).show()); }
 
+    // Только заранее заданные коды; произвольные строки не попадают в JavaScript.
+    private void saveResult(String result, String message) {
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            Toast.makeText(this, message, Toast.LENGTH_LONG).show();
+            if (web != null && (result.equals("saved") || result.equals("cancelled") || result.equals("error") || result.equals("busy"))) {
+                web.evaluateJavascript("window.dispatchEvent(new CustomEvent('mechcraft-save-result',{detail:'" + result + "'}))", null);
+            }
+        });
+    }
+
     private final class SaveBridge {
         @JavascriptInterface public void save(String filename, String mime, String encoded) {
             if (encoded == null || encoded.length() > ((MAX_BYTES + 2) / 3) * 4 || filename == null || filename.length() > 180) {
-                toast("Файл слишком большой для экспериментальной сборки (максимум 24 МиБ)"); return;
+                saveResult("error", "Файл слишком большой для экспериментальной сборки (максимум 24 МиБ)"); return;
             }
             final byte[] data;
             try { data = Base64.decode(encoded, Base64.DEFAULT); }
-            catch (IllegalArgumentException e) { toast("Не удалось подготовить файл"); return; }
-            if (data.length > MAX_BYTES) { toast("Файл слишком большой (максимум 24 МиБ)"); return; }
+            catch (IllegalArgumentException e) { saveResult("error", "Не удалось подготовить файл"); return; }
+            if (data.length > MAX_BYTES) { saveResult("error", "Файл слишком большой (максимум 24 МиБ)"); return; }
             runOnUiThread(() -> {
-                if (pendingFile != null) { toast("Сначала завершите предыдущее сохранение"); return; }
+                if (pendingFile != null || saving) { saveResult("busy", "Сначала завершите предыдущее сохранение"); return; }
                 pendingFile = data;
                 Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
                     .setType(mime != null && mime.matches("[A-Za-z0-9.+-]+/[A-Za-z0-9.+-]+") ? mime : "application/octet-stream")
                     .putExtra(Intent.EXTRA_TITLE, filename.replaceAll("[/\\\\]", "_"));
                 try { startActivityForResult(intent, SAVE); }
-                catch (ActivityNotFoundException e) { pendingFile = null; toast("Не найден диалог сохранения"); }
+                catch (ActivityNotFoundException e) { pendingFile = null; saveResult("error", "Не найден диалог сохранения"); }
             });
         }
     }
@@ -105,17 +120,30 @@ public final class MainActivity extends Activity {
         } else if (request == SAVE) {
             byte[] bytes = pendingFile;
             pendingFile = null;
-            if (result != RESULT_OK || data == null || data.getData() == null || bytes == null) { toast("Сохранение отменено"); return; }
-            try (OutputStream out = getContentResolver().openOutputStream(data.getData(), "w")) {
-                if (out == null) throw new java.io.IOException("Нет доступа к файлу");
-                out.write(bytes);
-                toast("Файл сохранён");
-            } catch (Exception e) { toast("Не удалось сохранить файл"); }
+            if (result != RESULT_OK || data == null || data.getData() == null || bytes == null) { saveResult("cancelled", "Сохранение отменено"); return; }
+            Uri destination = data.getData();
+            saving = true;
+            fileWriter.execute(() -> {
+                boolean success = false;
+                try {
+                    try (OutputStream out = getContentResolver().openOutputStream(destination, "w")) {
+                        if (out == null) throw new java.io.IOException("Нет доступа к файлу");
+                        out.write(bytes);
+                    }
+                    success = true;
+                } catch (Exception ignored) { /* Ошибка показывается пользователю без раскрытия пути. */ }
+                final boolean done = success;
+                runOnUiThread(() -> {
+                    saving = false;
+                    saveResult(done ? "saved" : "error", done ? "Файл сохранён" : "Не удалось сохранить файл");
+                });
+            });
         }
     }
     @Override protected void onDestroy() {
         if (openCallback != null) openCallback.onReceiveValue(null);
         pendingFile = null;
+        fileWriter.shutdown();
         if (web != null) { web.removeJavascriptInterface("MechCraftAndroid"); web.destroy(); }
         super.onDestroy();
     }

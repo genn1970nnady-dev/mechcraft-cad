@@ -81,9 +81,26 @@ async function clickNative(test, description) {
   }
   throw new Error('Android диалог: не найдено ' + description + ': ' + xml.slice(0, 12000));
 }
+async function waitStatus(expected) {
+  for (let i = 0; i < 30; i++) {
+    const result = await evaluate("document.querySelector('#status').textContent");
+    if (result.result.result.value.includes(expected)) return;
+    await pause(500);
+  }
+  throw new Error('Не получен статус: ' + expected);
+}
+await evaluate("document.querySelector('#save').click()");
+let cancelDialog = false;
+for (let i = 0; i < 15; i++) {
+  await pause(1000);
+  if (screen().includes('package="com.google.android.documentsui"')) { cancelDialog = true; break; }
+}
+if (!cancelDialog) throw new Error('Диалог сохранения не открылся');
+adb('shell', 'input', 'keyevent', '4');
+await waitStatus('Сохранение отменено');
 await evaluate("document.querySelector('#save').click()");
 await clickNative(node => /(?:text="(?:Save|SAVE|Сохранить)"|resource-id="[^"]*(?:button1|action_menu_save)")/.test(node) && /enabled="true"/.test(node), 'кнопка сохранения');
-await pause(3000);
+await waitStatus('Файл сохранён на устройстве');
 const filename = '/sdcard/Download/mechcraft-project.mcad.json';
 let project;
 try { project = JSON.parse(adb('shell', 'cat', filename)); }
