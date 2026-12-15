@@ -85,16 +85,50 @@ assert.ok(
   ),
   'B(0.5) = (15, 5) для Безье P0(0,0) P1(10,0) P2(20,10) P3(30,10)'
 );
-// Замкнутый контрольный сплайн: контур возвращается в старт (последняя
-// контрольная точка совпадает с первой; 6 точек + степень 3 → 10 узлов).
-const ctrlClosed = parseDxf(dxf(
-  '0\nSPLINE\n70\n9\n71\n3\n72\n10\n73\n6\n74\n0\n' +
-  '10\n0\n20\n0\n10\n10\n20\n0\n10\n10\n20\n10\n10\n0\n20\n10\n10\n0\n20\n0\n10\n0\n20\n0\n' +
-  '40\n0\n40\n1\n40\n2\n40\n3\n40\n4\n40\n5\n40\n6\n40\n7\n40\n8\n40\n9\n'
+// Незажатые узлы: истинное начало/конец кривой не обязаны быть контрольными точками.
+const uniform = parseDxf(dxf(
+  '0\nSPLINE\n70\n8\n71\n2\n' +
+  '10\n0\n20\n0\n10\n10\n20\n0\n10\n20\n20\n0\n10\n30\n20\n0\n' +
+  '40\n0\n40\n1\n40\n2\n40\n3\n40\n4\n40\n5\n40\n6\n'
 ));
-const firstSeg = ctrlClosed.lines[0];
-const anyEndAtOrigin = ctrlClosed.lines.some(l => Math.hypot(l.x2 - 0, l.y2 - 0) < 1e-9 || Math.hypot(l.x1 - 0, l.y1 - 0) < 1e-9);
-assert.ok(ctrlClosed.lines.length > 0 && firstSeg.x1 === 0 && firstSeg.y1 === 0 && anyEndAtOrigin, 'замкнутый: контур возвращается в старт');
+assert.ok(Math.abs(uniform.lines[0].x1 - 5) < 1e-9, 'незажатый: начало = 5, а не P0');
+assert.ok(Math.abs(uniform.lines.at(-1).x2 - 25) < 1e-9, 'незажатый: конец = 25');
+const closedBad = parseDxf(dxf(
+  '0\nSPLINE\n70\n9\n71\n2\n' +
+  '10\n0\n20\n0\n10\n10\n20\n0\n10\n20\n20\n0\n10\n30\n20\n0\n' +
+  '40\n0\n40\n1\n40\n2\n40\n3\n40\n4\n40\n5\n40\n6\n'
+));
+assert.ok(closedBad.skipped.includes('SPLINE(не замкнута)'), 'неверный closed не создаёт фальшивую хорду');
+assert.equal(closedBad.lines.at(-1).x2, 25);
+// Очень короткий узловой интервал должен присутствовать в аппроксимации.
+const narrow = parseDxf(dxf(
+  '0\nSPLINE\n70\n8\n71\n1\n' +
+  '10\n0\n20\n0\n10\n10\n20\n0\n10\n10\n20\n10\n10\n20\n20\n10\n' +
+  '40\n0\n40\n0\n40\n0.000001\n40\n0.999999\n40\n1\n40\n1\n'
+));
+assert.deepEqual(narrow.lines, [
+  { x1: 0, y1: 0, x2: 10, y2: 0 },
+  { x1: 10, y1: 0, x2: 10, y2: 10 },
+  { x1: 10, y1: 10, x2: 20, y2: 10 }
+]);
+// Масштаб параметра не должен влиять на кривую даже при очень малых узлах.
+const tinyKnots = parseDxf(dxf(
+  '0\nSPLINE\n71\n2\n' +
+  '10\n0\n20\n0\n10\n10\n20\n10\n10\n20\n20\n0\n' +
+  '40\n0\n40\n0\n40\n0\n40\n1e-15\n40\n1e-15\n40\n1e-15\n'
+));
+assert.ok(tinyKnots.lines.some(l => Math.abs(l.x2 - 10) < 1e-8 && Math.abs(l.y2 - 5) < 1e-8), 'малые узлы: вершина B(0.5)');
+// Кратность degree+1 задаёт разрыв, между частями не возникает лишней линии.
+const discontinuous = parseDxf(dxf(
+  '0\nSPLINE\n70\n8\n71\n1\n' +
+  '10\n0\n20\n0\n10\n1\n20\n0\n10\n10\n20\n0\n10\n11\n20\n0\n' +
+  '40\n0\n40\n0\n40\n0.5\n40\n0.5\n40\n1\n40\n1\n'
+));
+assert.equal(discontinuous.lines.length, 2);
+assert.deepEqual(discontinuous.lines.map(l => [l.x1,l.x2]), [[0,1],[10,11]]);
+const descendingKnots = parseDxf(dxf('0\nSPLINE\n71\n1\n10\n0\n20\n0\n10\n1\n20\n1\n40\n0\n40\n1\n40\n0\n40\n1\n'));
+assert.ok(descendingKnots.skipped.includes('SPLINE(данные)'));
+assert.equal(descendingKnots.lines.length, 0);
 
 // SPLINE: рациональная (weights ≠ 1) — честный пропуск, не молчаливая аппроксимация.
 const rational = parseDxf(dxf(
@@ -112,7 +146,7 @@ assert.ok(broken.skipped.includes('SPLINE(данные)'));
 // SPLINE: степень 1 (полилиния из контрольных точек) → точные отрезки.
 const deg1 = parseDxf(dxf(
   '0\nSPLINE\n70\n8\n71\n1\n72\n5\n73\n3\n74\n0\n' +
-  '10\n0\n20\n0\n10\n10\n20\n0\n10\n10\n20\n10\n40\n0\n40\n0\n40\n0\n40\n1\n40\n1\n'
+  '10\n0\n20\n0\n10\n10\n20\n0\n10\n10\n20\n10\n40\n0\n40\n0\n40\n0.5\n40\n1\n40\n1\n'
 ));
 assert.deepEqual(deg1.lines, [
   { x1: 0, y1: 0, x2: 10, y2: 0 },

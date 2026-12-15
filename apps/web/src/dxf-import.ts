@@ -3,7 +3,7 @@
  *
  * Поддержаны: LINE, CIRCLE, ARC (нативная дуга эскиза), LWPOLYLINE и 2D POLYLINE
  * (включая bulge — сегменты дуги), SPLINE (fit-точки → нативный сплайн эскиза;
- * только контрольные точки — точное вычисление de Boor в отрезки; рациональные
+ * только контрольные точки — дискретизация de Boor в отрезки; рациональные
  * пропускаются с предупреждением).
  * $INSUNITS переводится в мм; при отсутствии или нуле единицы принимаются за мм.
  */
@@ -142,7 +142,7 @@ function deBoorPoint(
     for (let j = degree; j >= r; j--) {
       const i = k - degree + j;
       const den = knots[i + degree - r + 1] - knots[i];
-      const alpha = den > 1e-12 ? (t - knots[i]) / den : 1;
+      const alpha = den > 0 ? (t - knots[i]) / den : 1;
       d[j] = {
         x: (1 - alpha) * d[j - 1].x + alpha * d[j].x,
         y: (1 - alpha) * d[j - 1].y + alpha * d[j].y
@@ -152,11 +152,9 @@ function deBoorPoint(
   return d[degree];
 }
 
-/**
- * B-сплайн по контрольным точкам → отрезки (точная геометрия с шагом по
- * хорде ~0.1 мм, как у дуг). Нерациональные только: weights ≠ 1 не допускаются.
- * Кратные узлы во внутренних областях дают alpha=1 (вырожденный шаг) —
- * это корректное поведение de Boor, сегмент не теряется.
+/** Нерациональный B-сплайн: 12 хорд на каждый непустой узловой интервал.
+ * Оцениваем края каждого интервала отдельно: при разрыве нельзя соединять
+ * левый и правый предел искусственным отрезком. Это приближение, не точная кривая.
  */
 function bsplineToSegments(
   ctrl: Array<{ x: number; y: number }>,
@@ -164,38 +162,29 @@ function bsplineToSegments(
   degree: number,
   out: DxfLine[],
   budget: { left: number }
-): void {
+): { start: { x: number; y: number }; end: { x: number; y: number } } {
   const n = ctrl.length;
-  const t0 = knots[degree];
-  const t1 = knots[n];
-  if (!Number.isFinite(t0) || !Number.isFinite(t1) || !(t1 > t0)) {
-    throw new Error("DXF SPLINE: некорректный узловой вектор");
-  }
-  // Число интервалов узлов внутри домена (кратные узлы не растягивают кривую).
-  let spans = 0;
-  for (let i = degree; i < n; i++) if (knots[i + 1] > knots[i]) spans++;
-  const steps = Math.max(spans * 12, 1);
-  if (steps > budget.left) throw new Error(`DXF слишком сложный: более ${MAX_SEGMENTS} сегментов`);
-  budget.left -= steps;
-  let px = ctrl[0].x;
-  let py = ctrl[0].y;
-  for (let s = 1; s <= steps; s++) {
-    const t = t0 + ((t1 - t0) * s) / steps;
-    let k = degree;
-    for (let i = degree; i < n; i++) {
-      if (knots[i] <= t && t < knots[i + 1]) {
-        k = i;
-        break;
+  const spans: number[] = [];
+  for (let k = degree; k < n; k++) if (knots[k + 1] > knots[k]) spans.push(k);
+  if (!spans.length) throw new Error("DXF SPLINE: некорректный узловой вектор");
+  const steps = degree === 1 ? 1 : 12;
+  if (spans.length * steps > budget.left) throw new Error(`DXF слишком сложный: более ${MAX_SEGMENTS} сегментов`);
+  budget.left -= spans.length * steps;
+  let start = deBoorPoint(ctrl, knots, degree, spans[0], knots[spans[0]]);
+  let end = start;
+  for (const k of spans) {
+    const t0 = knots[k], t1 = knots[k + 1];
+    let prev = deBoorPoint(ctrl, knots, degree, k, t0);
+    for (let s = 1; s <= steps; s++) {
+      const p = deBoorPoint(ctrl, knots, degree, k, t0 + (t1 - t0) * s / steps);
+      if (Math.hypot(p.x - prev.x, p.y - prev.y) > 1e-12) {
+        out.push({ x1: prev.x, y1: prev.y, x2: p.x, y2: p.y });
       }
+      prev = p;
     }
-    if (t >= t1) k = n - 1;
-    const p = deBoorPoint(ctrl, knots, degree, k, Math.min(t, t1));
-    if (Math.hypot(p.x - px, p.y - py) > 1e-12) {
-      out.push({ x1: px, y1: py, x2: p.x, y2: p.y });
-      px = p.x;
-      py = p.y;
-    }
+    end = prev;
   }
+  return { start, end };
 }
 
 /** Разбирает SPLINE: fit-точки → нативный сплайн, контрольные точки → de Boor. */
@@ -259,36 +248,26 @@ function parseSpline(
     return;
   }
   const ctrl = ctrlRaw.filter(p => Number.isFinite(p.x) && Number.isFinite(p.y));
+  if (ctrl.length !== ctrlRaw.length) {
+    result.skipped.push("SPLINE(данные)");
+    return;
+  }
   if (fitRaw.length === 1 && fit.length === 1) {
     result.skipped.push("SPLINE(точек)");
     return;
   }
-  const knots = (ent.codes.get(40) ?? []).map(Number).filter(Number.isFinite);
-  if (ctrl.length >= 2 && knots.length === ctrl.length + degree + 1) {
-    if (degree <= 1) {
-      const count = closed ? ctrl.length : ctrl.length - 1;
-      for (let i = 0; i < count; i++) {
-        const a = ctrl[i];
-        const b = ctrl[(i + 1) % ctrl.length];
-        if (budget.left < 1) throw new Error(`DXF слишком сложный: более ${MAX_SEGMENTS} сегментов`);
-        budget.left--;
-        result.lines.push({ x1: a.x, y1: a.y, x2: b.x, y2: b.y });
-      }
-      return;
+  const knots = (ent.codes.get(40) ?? []).map(Number);
+  const valid = degree >= 1 && degree <= 5 && ctrl.length > degree &&
+    knots.length === ctrl.length + degree + 1 && knots.every(Number.isFinite) &&
+    knots.every((k, i) => i === 0 || k >= knots[i - 1]) && knots[ctrl.length] > knots[degree];
+  if (valid) {
+    const { start, end } = bsplineToSegments(ctrl, knots, degree, result.lines, budget);
+    // Признак closed не разрешает выдумывать замыкающий отрезок: повреждённый
+    // или непериодический файл сообщаем пользователю без изменения геометрии.
+    if (closed && Math.hypot(start.x - end.x, start.y - end.y) > 1e-9) {
+      result.skipped.push("SPLINE(не замкнута)");
     }
-    if (ctrl.length > degree && degree >= 2 && degree <= 5) {
-      bsplineToSegments(ctrl, knots, degree, result.lines, budget);
-      if (closed) {
-        const a = ctrl[ctrl.length - 1];
-        const b = ctrl[0];
-        if (Math.hypot(a.x - b.x, a.y - b.y) > 1e-9) {
-          if (budget.left < 1) throw new Error(`DXF слишком сложный: более ${MAX_SEGMENTS} сегментов`);
-          budget.left--;
-          result.lines.push({ x1: a.x, y1: a.y, x2: b.x, y2: b.y });
-        }
-      }
-      return;
-    }
+    return;
   }
   result.skipped.push("SPLINE(данные)");
 }
