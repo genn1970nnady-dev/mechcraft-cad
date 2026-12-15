@@ -285,4 +285,18 @@ for (const l of hugeBulge.lines) {
   assert.ok(1000000 - midRadius <= 0.100001, 'отклонение хорды bulge ≤ 0,1 мм');
 }
 assert.throws(() => parseDxf(dxf('0\nLWPOLYLINE\n90\n2\n10\n-1000000000000\n20\n0\n42\n1\n10\n1000000000000\n20\n0\n')), /слишком сложный/);
+// Явно пустые числовые поля не должны превращаться в координату 0.
+for (const [body, skipped] of [
+  ['0\nLWPOLYLINE\n70\n\n10\n0\n20\n0\n10\n1\n20\n1\n', 'LWPOLYLINE(флаги)'],
+  ['0\nSPLINE\n71\n\n11\n0\n21\n0\n11\n1\n21\n1\n', 'SPLINE(данные)'],
+  ['0\nLINE\n10\n\n20\n1\n11\n2\n21\n3\n', 'LINE(координаты)'],
+  ['0\nCIRCLE\n10\n\n20\n1\n40\n2\n', 'CIRCLE(радиус)'],
+  ['0\nLWPOLYLINE\n10\n\n20\n0\n10\n1\n20\n1\n', 'LWPOLYLINE(вершины)'],
+  ['0\nLWPOLYLINE\n10\n0\n20\n0\n42\n\n10\n1\n20\n1\n', 'LWPOLYLINE(вершины)'],
+  ['0\nSPLINE\n71\n1\n10\n\n20\n0\n10\n1\n20\n1\n40\n0\n40\n0\n40\n1\n40\n1\n', 'SPLINE(данные)'],
+]) {
+  const malformed = parseDxf(dxf(body));
+  assert.ok(malformed.skipped.includes(skipped), skipped);
+  assert.equal(malformed.lines.length + malformed.circles.length + malformed.arcs.length + malformed.splines.length, 0);
+}
 console.log('DXF checks: passed');

@@ -67,6 +67,9 @@ const UNITS: Record<number, [string, number]> = {
   24: ["геодезические мили США", 6336000 / 3937 * 1000]
 };
 
+// Пустая строка DXF не является числом: Number("") ошибочно даёт ноль.
+const dxfNumber = (value: string): number => value.trim() === "" ? NaN : Number(value);
+
 const MAX_ENTITIES = 20000;
 const MAX_SEGMENTS = 60000;
 
@@ -198,14 +201,18 @@ function parseSpline(
   result: DxfParseResult,
   budget: { left: number }
 ): void {
-  const flagsRaw = first(70);
-  const flags = Number.isFinite(flagsRaw) ? Math.round(flagsRaw) : 0;
+  const flagsRaw = ent.codes.has(70) ? first(70) : 0;
+  const degreeRaw = ent.codes.has(71) ? first(71) : 3;
+  if (!Number.isInteger(flagsRaw) || !Number.isInteger(degreeRaw)) {
+    result.skipped.push("SPLINE(данные)");
+    return;
+  }
+  const flags = flagsRaw;
   const closed = (flags & 1) !== 0;
-  const degreeRaw = first(71);
-  const degree = Number.isFinite(degreeRaw) ? Math.round(degreeRaw) : 3;
+  const degree = degreeRaw;
 
   // Веса: нерациональные только (weights ≠ 1 меняют геометрию — не аппроксимируем).
-  const weights = ent.codes.get(41)?.map(Number) ?? [];
+  const weights = ent.codes.get(41)?.map(dxfNumber) ?? [];
   if (((flags & 4) !== 0 && weights.length === 0) || weights.some(w => !Number.isFinite(w) || Math.abs(w - 1) > 1e-9)) {
     result.skipped.push("SPLINE(рациональная)");
     return;
@@ -217,12 +224,12 @@ function parseSpline(
     let cur: { x: number; y: number; z: number } | null = null;
     for (const [code, value] of ent.pairs) {
       if (code === xCode) {
-        cur = { x: Number(value), y: NaN, z: 0 };
+        cur = { x: dxfNumber(value), y: NaN, z: 0 };
         pts.push(cur);
       } else if (code === yCode && cur) {
-        cur.y = Number(value);
+        cur.y = dxfNumber(value);
       } else if (code === zCode && cur) {
-        cur.z = Number(value);
+        cur.z = dxfNumber(value);
       }
     }
     return pts;
@@ -239,7 +246,7 @@ function parseSpline(
       return;
     }
     const ctrl = ctrlRaw;
-    const knots = (ent.codes.get(40) ?? []).map(Number);
+    const knots = (ent.codes.get(40) ?? []).map(dxfNumber);
     const valid = degree >= 1 && degree <= 5 && ctrl.length > degree &&
       knots.length === ctrl.length + degree + 1 && knots.every(Number.isFinite) &&
       knots.every((k, i) => i === 0 || k >= knots[i - 1]) && knots[ctrl.length] > knots[degree] &&
@@ -309,7 +316,7 @@ function flushEntity(
   result.entities++;
   const first = (code: number): number => {
     const v = ent.codes.get(code)?.[0];
-    return v === undefined ? NaN : Number(v);
+    return v === undefined ? NaN : dxfNumber(v);
   };
 
   const zCodes: Record<string, number[]> = {
@@ -399,12 +406,16 @@ function flushEntity(
     }
     const vertices: Array<{ x: number; y: number; bulge: number }> = [];
     for (const [code, value] of ent.pairs) {
-      if (code === 10) vertices.push({ x: Number(value), y: NaN, bulge: 0 });
-      else if (code === 20 && vertices.length) vertices[vertices.length - 1].y = Number(value);
-      else if (code === 42 && vertices.length) vertices[vertices.length - 1].bulge = Number(value);
+      if (code === 10) vertices.push({ x: dxfNumber(value), y: NaN, bulge: 0 });
+      else if (code === 20 && vertices.length) vertices[vertices.length - 1].y = dxfNumber(value);
+      else if (code === 42 && vertices.length) vertices[vertices.length - 1].bulge = dxfNumber(value);
     }
-    const flags = first(70);
-    const closed = Number.isFinite(flags) && (Math.round(flags) & 1) === 1;
+    const flags = ent.codes.has(70) ? first(70) : 0;
+    if (!Number.isInteger(flags)) {
+      result.skipped.push("LWPOLYLINE(флаги)");
+      return;
+    }
+    const closed = (flags & 1) === 1;
     if (vertices.length >= 2 && vertices.every(v => [v.x, v.y, v.bulge].every(Number.isFinite))) {
       const count = closed ? vertices.length : vertices.length - 1;
       for (let i = 0; i < count; i++) {
@@ -437,7 +448,7 @@ export function parseDxf(text: string): DxfParseResult {
     if (!header) continue;
     if (code === 9) { if (unitsPending) throw new Error("DXF: отсутствует значение $INSUNITS"); unitsPending = value === "$INSUNITS"; continue; }
     if (unitsPending && code === 70) {
-      const parsed = Number(value);
+      const parsed = dxfNumber(value);
       if (!value || !Number.isInteger(parsed) || !Object.hasOwn(UNITS, parsed)) throw new Error(`DXF: неизвестные единицы $INSUNITS: ${value}`);
       if (unitsCode !== null && unitsCode !== parsed) throw new Error("DXF: противоречивые значения $INSUNITS");
       unitsCode = parsed;
@@ -469,13 +480,13 @@ export function parseDxf(text: string): DxfParseResult {
     if (!inEntities) return;
     if (current?.type === "POLYLINE") {
       finishPolyline(false);
-      const flags = Number(current.codes.get(70)?.[0] ?? 0);
+      const flags = dxfNumber(current.codes.get(70)?.[0] ?? "0");
       polyline = { flags, vertices: [], invalid: !Number.isInteger(flags) || (flags & (2 | 4 | 8 | 16 | 32 | 64)) !== 0 || !planarEntity(current, [30, 38]) || !zeroCodes(current, [40, 41]) };
       result.entities++;
     } else if (current?.type === "VERTEX" && polyline) {
-      const flags = Number(current.codes.get(70)?.[0] ?? 0);
+      const flags = dxfNumber(current.codes.get(70)?.[0] ?? "0");
       const x = current.codes.get(10)?.[0], y = current.codes.get(20)?.[0];
-      const z = Number(current.codes.get(30)?.[0] ?? 0);
+      const z = dxfNumber(current.codes.get(30)?.[0] ?? "0");
       if (!Number.isInteger(flags) || (flags & (1 | 2 | 8 | 16 | 32 | 64 | 128)) !== 0 || !Number.isFinite(z) || z !== 0 || x === undefined || y === undefined || !zeroCodes(current, [40, 41])) polyline.invalid = true;
       else {
         polyline.vertices.push([10, x], [20, y]);
@@ -535,7 +546,7 @@ export function parseDxf(text: string): DxfParseResult {
         (code === 40 && current.type !== "ELLIPSE" && current.type !== "SPLINE");
       let stored = value;
       if (dimensional && scale !== 1 && value !== "") {
-        const number = Number(value);
+        const number = dxfNumber(value);
         if (Number.isFinite(number)) {
           const converted = number * scale;
           if (!Number.isFinite(converted)) throw new Error("DXF: координаты слишком велики после пересчёта в миллиметры");
