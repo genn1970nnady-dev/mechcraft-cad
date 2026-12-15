@@ -166,6 +166,15 @@ await waitStatus('Импорт DXF:');
 const dxfTree = await evaluate("document.querySelector('#tree').textContent");
 if (!dxfTree.result.result.value.includes('4 лин')) throw new Error('Импортированный DXF не содержит 4 линии');
 
+// Векторный PDF чертежа через системный диалог и проверка заголовка файла.
+await evaluate("document.querySelector('#modeDrawing').click()");
+await waitStatus('Чертёж построен');
+await evaluate("document.querySelector('#drawingPdf').click()");
+await clickNative(node => /(?:text="(?:Save|SAVE|Сохранить)"|resource-id="[^"]*(?:button1|action_menu_save)")/.test(node) && /enabled="true"/.test(node), 'сохранение PDF');
+await waitStatus('Файл сохранён на устройстве');
+const pdfHeader = adb('shell', 'head', '-c', '8', '/sdcard/Download/mechcraft-drawing.pdf');
+if (!pdfHeader.startsWith('%PDF-')) throw new Error('Экспорт чертежа не является PDF');
+
 // Аппаратная кнопка Back показывает подтверждение и позволяет остаться в проекте.
 adb('shell', 'input', 'keyevent', '4');
 await clickNative(node => /resource-id="android:id\/button2"/.test(node) && /enabled="true"/.test(node), 'кнопка «Остаться»');
@@ -173,4 +182,4 @@ await pause(500);
 const afterBack = await evaluate("document.querySelector('#tree').textContent");
 ws.close();
 if (!afterBack.result.result.value.includes('4 лин')) throw new Error('Модель потеряна после отмены выхода');
-console.log('Android emulator: модель, OCCT, touch, проект, DXF и подтверждение выхода — ok');
+console.log('Android emulator: модель, OCCT, touch, проект, DXF, PDF и подтверждение выхода — ok');

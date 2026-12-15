@@ -52,7 +52,7 @@ h2:first-child { margin-top: 0; }
 .rowfield { display: flex; justify-content: space-between; align-items: center; gap: 8px; background: #0e1825; border: 1px solid #2a3a4e; border-radius: 7px; padding: 7px 9px; font-size: 12px; color: #c7d5e5; }
 .rowfield input { width: 96px; background: #0d1723; color: #e8eef7; border: 1px solid #34485e; border-radius: 6px; padding: 6px 7px; font: inherit; font-size: 12px; }
 .rowfield select { width: 158px; background: #0d1723; color: #e8eef7; border: 1px solid #34485e; border-radius: 6px; padding: 6px 7px; font: inherit; font-size: 12px; }
-.viewport-hint { position: absolute; bottom: 12px; left: 12px; background: #0b1420d9; color: #9fb3c9; padding: 8px 10px; border-radius: 7px; font-size: 11px; pointer-events: none; }
+.viewport-hint { position: absolute; z-index: 2; bottom: 12px; left: 12px; background: #0b1420d9; color: #9fb3c9; padding: 8px 10px; border-radius: 7px; font-size: 11px; pointer-events: none; }
 
 input[type=file] { display: none; }
 
@@ -74,7 +74,7 @@ input[type=file] { display: none; }
   .workspace[data-mobile-panel="properties"] .panel.right { display: block; }
   .mobile-sketch-actions { display: flex; }
   .mobile-sketch-actions button[aria-pressed="true"] { background: #176ba9; border-color: #61baff; }
-  .mobile-status { display: block; position: absolute; top: 8px; left: 8px; right: 8px; z-index: 1; max-height: 4.5em; overflow: hidden; padding: 6px 8px; border-radius: 6px; background: #0b1420e8; color: #8ed1ff; font-size: 11px; pointer-events: none; }
+  .mobile-status { display: block; position: absolute; top: 8px; left: 8px; right: 8px; z-index: 2; max-height: 4.5em; overflow: hidden; padding: 6px 8px; border-radius: 6px; background: #0b1420e8; color: #8ed1ff; font-size: 11px; pointer-events: none; }
   .mobile-status.error { color: #ff9d9d; }
   .mobile-status.ok { color: #9ce3bf; }
   .mobile-tabs { display: flex; min-width: 0; gap: 6px; padding: 6px 8px max(6px, env(safe-area-inset-bottom)); background: #111b28; border-top: 1px solid #2a394b; }

@@ -278,7 +278,7 @@ renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 viewport.appendChild(renderer.domElement);
 const drawingCanvas = document.createElement("canvas");
 drawingCanvas.id = "drawingCanvas";
-drawingCanvas.style.cssText = "position:absolute;inset:0;display:none;z-index:5";
+drawingCanvas.style.cssText = "position:absolute;inset:0;display:none;z-index:1";
 viewport.appendChild(drawingCanvas);
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
