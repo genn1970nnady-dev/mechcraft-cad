@@ -180,6 +180,7 @@ app.innerHTML = `
         <div class="dimlist" id="dims"></div>
         <h2>Операция</h2>
         <div class="rowfield" id="depthField">Глубина, мм <input id="depth" type="number" min="0.1" step="0.5" value="12"></div>
+        <div class="rowfield" id="taperField" title="Конусность: боковые грани наклоняются внутрь на угол (draft); верхний контур смещается внутрь на глубина·tan(угла). Не совместима со скруглением/фаской и вырезами.">Конусность, ° <input id="taper" type="number" min="0" max="80" step="1" value="0"></div>
         <div class="rowfield" id="revolveField" hidden>Ось <select id="revolveAxis" aria-label="Ось вращения"><option value="y">Y</option><option value="x">X</option></select> Угол, ° <input id="revolveAngle" type="number" min="1" max="360" step="5" value="360"></div>
         <div class="rowfield" id="filletField" hidden title="Скругление всех рёбер (OCCT)">Скругление, мм <input id="fillet" type="number" min="0" step="0.5" value="0"></div>
         <div class="rowfield" id="chamferField" hidden title="Фаска всех рёбер (OCCT); взаимоисключительно со скруглением">Фаска, мм <input id="chamfer" type="number" min="0" step="0.5" value="0"></div>
@@ -227,6 +228,8 @@ const constraintsEl = el<HTMLElement>("#constraints");
 const readoutEl = el<HTMLElement>("#readout");
 const kernelInfoEl = el<HTMLElement>("#kernelInfo");
 const depthInput = el<HTMLInputElement>("#depth");
+const taperInput = el<HTMLInputElement>("#taper");
+const taperField = el<HTMLDivElement>("#taperField");
 const depthField = el<HTMLDivElement>("#depthField");
 const revolveField = el<HTMLDivElement>("#revolveField");
 const revolveAxis = el<HTMLSelectElement>("#revolveAxis");
@@ -474,6 +477,13 @@ function filletParam(): number {
   const node = graph.nodes.find(n => n.kind === "extrude" || n.kind === "body");
   const raw = Number(node?.parameters.fillet ?? 0);
   return Number.isFinite(raw) && raw > 0 ? raw : 0;
+}
+
+/** Конусность из узла выдавливания: 0 — вертикальные стенки (0..80°). */
+function taperParam(): number {
+  const node = graph.nodes.find(n => n.kind === "extrude" || n.kind === "body");
+  const raw = Number(node?.parameters.taper ?? 0);
+  return Number.isFinite(raw) && raw > 0 ? Math.min(80, raw) : 0;
 }
 
 /** Фаска из узла выдавливания: 0 — без фаски (взаимоисключительно со скруглением). */
@@ -1088,6 +1098,10 @@ function syncOpControls(): void {
   if (document.activeElement !== cutDepthInput) {
     const cd = cutDepthParam();
     cutDepthInput.value = cd > 0 ? String(cd) : "";
+  }
+  taperField.hidden = !inModel || op !== "prism" || hasCut;
+  if (document.activeElement !== taperInput) {
+    taperInput.value = String(taperParam());
   }
   const holeRefs = graph.nodes.filter(n => n.kind === "hole");
   const holeOp = op === "prism" || op === "revolve";
@@ -2438,7 +2452,11 @@ function rebuildCore(): void {
         chamfer: chamferParam(),
       });
     } else {
-      result = kernel.extrudeProfile(loops, depth, { fillet: filletParam(), chamfer: chamferParam() });
+      result = kernel.extrudeProfile(loops, depth, {
+        fillet: filletParam(),
+        chamfer: chamferParam(),
+        taperDeg: taperParam()
+      });
     }
     applyMesh(result.mesh);
     syncVisibility();
@@ -3120,6 +3138,14 @@ depthInput.addEventListener("input", () => {
   const node = graph.nodes.find(n => n.kind === "extrude" || n.kind === "body");
   if (!node) return;
   graph = updateParameters(graph, node.id, { depth: value });
+  rebuild();
+});
+taperInput.addEventListener("input", () => {
+  const value = Number(taperInput.value);
+  if (!Number.isFinite(value) || value < 0 || value > 80) return;
+  const node = graph.nodes.find(n => n.kind === "extrude" || n.kind === "body");
+  if (!node) return;
+  graph = updateParameters(graph, node.id, { taper: value });
   rebuild();
 });
 

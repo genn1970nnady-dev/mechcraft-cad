@@ -2202,5 +2202,86 @@ check("массив: count=1 нормализуется в 2, мусор в skip
   ptNorm.count === 2 && ptNorm.skip.length === 0,
   `count=${ptNorm.count} skip=${JSON.stringify(ptNorm.skip)}`);
 
+// ---------------------------------------------------------------------------
+console.log("11. Конусность выдавливания (taperDeg, draft-угол)");
+// ---------------------------------------------------------------------------
+await initOcct();
+const tpKernel = kernel;
+const tpSquare = { kind: "polygon", points: [[0, 0], [20, 0], [20, 20], [0, 20]] };
+
+// Квадрат 20×20, глубина 10, конусность 30°: верх = 20−2·10·tan30°,
+// точный объём усечённой пирамиды h/3·(A1+A2+√(A1·A2))
+const tpT30 = Math.tan(Math.PI / 6);
+const tpSide2 = 20 - 2 * 10 * tpT30;
+const tpA1 = 400, tpA2 = tpSide2 * tpSide2;
+const tpExp = (10 / 3) * (tpA1 + tpA2 + Math.sqrt(tpA1 * tpA2));
+const tpR = tpKernel.extrudeProfile([tpSquare], 10, { taperDeg: 30 });
+const tpVol = tpKernel.measure(tpR.mesh).volume;
+check("конусность 30° квадрат 20×20×10: объём усечённой пирамиды",
+  Math.abs(tpVol - tpExp) < 0.01 && tpR.warnings.length === 0,
+  `vol=${tpVol.toFixed(4)} exp=${tpExp.toFixed(4)}`);
+
+// Конусность 0 — прежний путь без изменений
+const tpPlain = tpKernel.extrudeProfile([tpSquare], 10);
+check("конусность 0 → объём призмы 4000",
+  Math.abs(tpKernel.measure(tpPlain.mesh).volume - 4000) < 1e-6, "regression");
+
+// Окружность Ø20 (64-угольник), глубина 12, конусность 30°: апофема
+// смещённого контура a−δ, описанный радиус R=(a−δ)/cos(π/n); площадь
+// квадратична по δ → правило Симпсона точно
+{
+  const tpN = 64, tpR0 = 10, tpH = 12, tpD = tpH * tpT30;
+  const tpAreaOf = (delta) => {
+    const R = (tpR0 * Math.cos(Math.PI / tpN) - delta) / Math.cos(Math.PI / tpN);
+    return 0.5 * tpN * R * R * Math.sin((2 * Math.PI) / tpN);
+  };
+  const tpA0 = tpAreaOf(0), tpAm = tpAreaOf(tpD / 2), tpAe = tpAreaOf(tpD);
+  const tpExpC = (tpH / 6) * (tpA0 + 4 * tpAm + tpAe);
+  const tpRc = tpKernel.extrudeProfile([{ kind: "circle", center: [0, 0], r: tpR0 }], tpH, { taperDeg: 30 });
+  const tpVolC = tpKernel.measure(tpRc.mesh).volume;
+  check("конусность 30° круг Ø20×12: Симпсон по смещённым 64-угольникам",
+    Math.abs(tpVolC - tpExpC) < 0.05,
+    `vol=${tpVolC.toFixed(4)} exp=${tpExpC.toFixed(4)}`);
+}
+
+// Вырождение: 80° на глубине 10 (смещение 56.7 мм > апофемы 10 мм)
+let tpThrew = false;
+try {
+  tpKernel.extrudeProfile([tpSquare], 10, { taperDeg: 80 });
+} catch {
+  tpThrew = true;
+}
+check("конусность 80° глубина 10 → отказ о вырождении контура", tpThrew, "throw");
+
+// Конфликты: со скруглением и с вырезами — явные отказы
+tpThrew = false;
+try {
+  tpKernel.extrudeProfile([tpSquare], 10, { taperDeg: 5, fillet: 2 });
+} catch {
+  tpThrew = true;
+}
+check("конусность + скругление → отказ", tpThrew, "throw");
+tpThrew = false;
+try {
+  tpKernel.extrudeProfileWithCutSpecs(
+    [tpSquare],
+    [{ loop: { kind: "circle", center: [10, 10], r: 2 }, depth: 0 }],
+    10,
+    { taperDeg: 5 }
+  );
+} catch {
+  tpThrew = true;
+}
+check("конусность + вырез → отказ", tpThrew, "throw");
+
+// Вне диапазона: 90° → отказ валидации
+tpThrew = false;
+try {
+  tpKernel.extrudeProfile([tpSquare], 10, { taperDeg: 90 });
+} catch {
+  tpThrew = true;
+}
+check("конусность 90° → отказ диапазона", tpThrew, "throw");
+
 console.log(`Итого: ${passed} ok, ${failed} fail`);
 if (failed > 0) process.exit(1);

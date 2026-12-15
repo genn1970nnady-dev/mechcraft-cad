@@ -84,6 +84,12 @@ export interface ExtrudeOptions {
   cutDepth?: number;
   /** Фаска всех рёбер, мм (OCCT). 0/undefined — без фаски; взаимоисключительно с fillet. */
   chamfer?: number;
+  /**
+   * Угол конусности, градусы (0..80). Каждая боковая грань наклоняется внутрь
+   * на этот угол: верхний контур — исходный, смещённый внутрь на
+   * depth·tan(θ) (draft-угол). Несовместима с fillet/chamfer и вырезами.
+   */
+  taperDeg?: number;
 }
 
 /**
@@ -380,6 +386,98 @@ function toRegions(geom: MultiPolygon, warnings: string[]): Region[] {
  * Общий построитель призмы из регионов: крышки (earcut по региону)
  * + боковые стенки. Для одного региона даёт байт-в-байт прежний результат.
  */
+// --- Конусность (draft-угол): смещение контура внутрь на depth·tan(θ) ---
+
+/** Центроид кольца (шуслейс; при вырожденной площади — среднее вершин). */
+function polygonCentroid(ring: Array<[number, number]>): [number, number] {
+  let a = 0, cx = 0, cy = 0;
+  for (let i = 0; i < ring.length; i++) {
+    const [x1, y1] = ring[i];
+    const [x2, y2] = ring[(i + 1) % ring.length];
+    const cross = x1 * y2 - x2 * y1;
+    a += cross;
+    cx += (x1 + x2) * cross;
+    cy += (y1 + y2) * cross;
+  }
+  a *= 0.5;
+  if (Math.abs(a) < 1e-12) {
+    const n = ring.length || 1;
+    return [
+      ring.reduce((acc, q) => acc + q[0], 0) / n,
+      ring.reduce((acc, q) => acc + q[1], 0) / n
+    ];
+  }
+  return [cx / (6 * a), cy / (6 * a)];
+}
+
+/** Нормаль ребра, направленная к центроиду кольца (любая ориентация). */
+function edgeInwardNormal(
+  a: [number, number],
+  b: [number, number],
+  c: [number, number]
+): [number, number] {
+  const dx = b[0] - a[0];
+  const dy = b[1] - a[1];
+  const len = Math.hypot(dx, dy);
+  if (len < 1e-12) return [0, 0];
+  let nx = -dy / len;
+  let ny = dx / len;
+  if ((c[0] - a[0]) * nx + (c[1] - a[1]) * ny < 0) {
+    nx = -nx;
+    ny = -ny;
+  }
+  return [nx, ny];
+}
+
+/**
+ * Минимальный «апофем»: наименьшее расстояние от центроида до линий рёбер
+ * (положительно, если центроид внутри всех полуплоскостей — выпуклый случай).
+ */
+function ringMinApothem(ring: Array<[number, number]>, c: [number, number]): number {
+  let m = Infinity;
+  for (let i = 0; i < ring.length; i++) {
+    const a = ring[i];
+    const b = ring[(i + 1) % ring.length];
+    const [nx, ny] = edgeInwardNormal(a, b, c);
+    m = Math.min(m, (c[0] - a[0]) * nx + (c[1] - a[1]) * ny);
+  }
+  return m;
+}
+
+/**
+ * Смещает кольцо к его центроиду на delta (отрицательный — наружу, дырки
+ * растут). Вершина i результата — пересечение смещённых рёбер (i-1, i),
+ * порядок и число вершин сохраняются.
+ */
+function offsetRingToward(
+  ring: Array<[number, number]>,
+  delta: number
+): Array<[number, number]> {
+  const c = polygonCentroid(ring);
+  const n = ring.length;
+  const lines: Array<{ px: number; py: number; dx: number; dy: number }> = [];
+  for (let i = 0; i < n; i++) {
+    const a = ring[i];
+    const b = ring[(i + 1) % n];
+    const [nx, ny] = edgeInwardNormal(a, b, c);
+    lines.push({ px: a[0] + nx * delta, py: a[1] + ny * delta, dx: b[0] - a[0], dy: b[1] - a[1] });
+  }
+  const out: Array<[number, number]> = [];
+  for (let i = 0; i < n; i++) {
+    const l1 = lines[(i - 1 + n) % n];
+    const l2 = lines[i];
+    const denom = l1.dx * l2.dy - l1.dy * l2.dx;
+    if (Math.abs(denom) < 1e-12) {
+      // параллельные смежные рёбра — вершина на смещённом ребре
+      out.push([l2.px, l2.py]);
+      continue;
+    }
+    const t = ((l2.px - l1.px) * l2.dy - (l2.py - l1.py) * l2.dx) / denom;
+    out.push([l1.px + t * l1.dx, l1.py + t * l1.dy]);
+  }
+  return out;
+}
+
 /** Сдвиг меша по Z (для верхней половины карманного выреза). */
 function shiftMeshZ(mesh: MeshData, dz: number): MeshData {
   if (dz === 0) return mesh;
@@ -405,9 +503,45 @@ function concatMeshes(a: MeshData, b: MeshData): MeshData {
   return { positions, normals, indices };
 }
 
-function buildPrism(regions: Region[], depth: number, warnings: string[]): ExtrudeResult {
+function buildPrism(
+  regions: Region[],
+  depth: number,
+  warnings: string[],
+  taperDeg = 0
+): ExtrudeResult {
   if (regions.length === 0) {
     throw new Error("Нет замкнутого контура для выдавливания");
+  }
+
+  // --- Конусность: смещение верхнего контура внутрь на depth·tan(θ) ---
+  const taperDelta = taperDeg > 0 ? depth * Math.tan((taperDeg * Math.PI) / 180) : 0;
+  let topFlat2d: number[] | null = null;
+  if (taperDelta > 0) {
+    topFlat2d = [];
+    for (const region of regions) {
+      const c = polygonCentroid(region.exterior);
+      const apothem = ringMinApothem(region.exterior, c);
+      if (apothem > 0 && taperDelta > apothem * 0.98) {
+        throw new Error(
+          `Конусность ${taperDeg}° на глубине ${depth} мм вырождает контур (апофема ${apothem.toFixed(2)} мм)`
+        );
+      }
+      for (const h of region.holes) {
+        const hc = polygonCentroid(h);
+        const hap = ringMinApothem(h, hc);
+        if (hap > 0 && taperDelta > hap * 0.98) {
+          throw new Error(
+            `Конусность ${taperDeg}° на глубине ${depth} мм вырождает отверстие (апофема ${hap.toFixed(2)} мм)`
+          );
+        }
+      }
+      const ext = offsetRingToward(region.exterior, taperDelta);
+      for (const [x, y] of ext) topFlat2d.push(x, y);
+      for (const h of region.holes) {
+        const grown = offsetRingToward(h, -taperDelta);
+        for (const [x, y] of grown) topFlat2d.push(x, y);
+      }
+    }
   }
 
   // --- Крышки: по региону свой earcut, глобальные индексы ---
@@ -485,8 +619,9 @@ function buildPrism(regions: Region[], depth: number, warnings: string[]): Extru
     normals.push(0, 0, -1);
   }
   const topOffset = vertexCount;
+  const capTop = topFlat2d ?? flat2d;
   for (let i = 0; i < vertexCount; i++) {
-    positions.push(flat2d[i * 2], flat2d[i * 2 + 1], depth);
+    positions.push(capTop[i * 2], capTop[i * 2 + 1], depth);
     normals.push(0, 0, 1);
   }
   // нижняя крышка — CW сверху (нормаль -Z), верхняя — CCW
@@ -498,23 +633,46 @@ function buildPrism(regions: Region[], depth: number, warnings: string[]): Extru
 
   // --- Боковые стенки: плоские грани, 4 уникальные вершины на ребро ---
   let holeCount = 0;
+  let topRingBase = 0;
   for (const region of regions) {
     holeCount += region.holes.length;
     for (const poly of [region.exterior, ...region.holes]) {
       for (let i = 0; i < poly.length; i++) {
+        const i2 = (i + 1) % poly.length;
         const [x1, y1] = poly[i];
-        const [x2, y2] = poly[(i + 1) % poly.length];
+        const [x2, y2] = poly[i2];
         const dx = x2 - x1;
         const dy = y2 - y1;
         const len = Math.hypot(dx, dy);
         if (len < 1e-12) continue;
-        const nx = dy / len;
-        const ny = -dx / len;
+        let nx = dy / len;
+        let ny = -dx / len;
+        let nz = 0;
+        let tx1 = x1, ty1 = y1, tx2 = x2, ty2 = y2;
+        if (topFlat2d) {
+          tx1 = topFlat2d[(topRingBase + i) * 2];
+          ty1 = topFlat2d[(topRingBase + i) * 2 + 1];
+          tx2 = topFlat2d[(topRingBase + i2) * 2];
+          ty2 = topFlat2d[(topRingBase + i2) * 2 + 1];
+          // нормаль скошенной грани: cross(нижнее ребро, боковое ребро)
+          const e1x = dx, e1y = dy, e1z = 0;
+          const e2x = tx1 - x1, e2y = ty1 - y1, e2z = depth;
+          const cx2 = e1y * e2z - e1z * e2y;
+          const cy2 = e1z * e2x - e1x * e2z;
+          const cz2 = e1x * e2y - e1y * e2x;
+          const nlen = Math.hypot(cx2, cy2, cz2);
+          if (nlen > 1e-12) {
+            nx = cx2 / nlen;
+            ny = cy2 / nlen;
+            nz = cz2 / nlen;
+          }
+        }
         const base = positions.length / 3;
-        positions.push(x1, y1, 0, x2, y2, 0, x2, y2, depth, x1, y1, depth);
-        for (let k = 0; k < 4; k++) normals.push(nx, ny, 0);
+        positions.push(x1, y1, 0, x2, y2, 0, tx2, ty2, depth, tx1, ty1, depth);
+        for (let k = 0; k < 4; k++) normals.push(nx, ny, nz);
         indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
       }
+      topRingBase += poly.length;
     }
   }
 
@@ -538,6 +696,11 @@ function runExport(
   options: ExportStepOptions | undefined,
   kind: "step" | "iges"
 ): string {
+      if (Number(options?.taperDeg ?? 0) > 0) {
+        throw new Error(
+          `${kind.toUpperCase()}-экспорт при конусности не поддерживается — экспортируйте без сужения`
+        );
+      }
       if (!occtReady()) {
         throw new Error(
           kind === "step"
@@ -648,6 +811,9 @@ function buildWithCutSpecs(
   options?: ExtrudeOptions
 ): ExtrudeResult {
   const warnings: string[] = [];
+  if (Number(options?.taperDeg ?? 0) > 0) {
+    throw new Error("Конусность не поддерживается вместе с вырезами/отверстиями — снимите одно из двух");
+  }
   assertDepth(depth);
   const prepared = prepareLoops(baseLoops, warnings);
   if (prepared.length === 0) {
@@ -745,6 +911,13 @@ export function createLocalKernel(): CadKernel {
       }
       const fillet = Number(options?.fillet ?? 0);
       const chamfer = Number(options?.chamfer ?? 0);
+      const taperDeg = Number(options?.taperDeg ?? 0);
+      if (!Number.isFinite(taperDeg) || taperDeg < 0 || taperDeg > 80) {
+        throw new Error("Конусность: от 0 до 80° (0 — вертикальные стенки)");
+      }
+      if (taperDeg > 0 && (fillet !== 0 || chamfer !== 0)) {
+        throw new Error("Конусность несовместима со скруглением/фаской");
+      }
       if (chamfer !== 0 && (!Number.isFinite(chamfer) || chamfer <= 0 || chamfer > 1e4)) {
         throw new Error("Фаска: от 0.1 до 10000 мм");
       }
@@ -762,7 +935,7 @@ export function createLocalKernel(): CadKernel {
         const mesh = occtBuildSolid([region.exterior, ...region.holes], depth, null, fillet, 0, chamfer);
         return { mesh, outlineCount: 1, holeCount: region.holes.length, warnings };
       }
-      return buildPrism([preparedToRegion(prepared)], depth, warnings);
+      return buildPrism([preparedToRegion(prepared)], depth, warnings, taperDeg);
     },
 
     extrudeProfileWithCuts(
