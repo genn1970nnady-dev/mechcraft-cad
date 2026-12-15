@@ -1366,6 +1366,18 @@ with sync_playwright() as p:
     check("DXF: широкая полилиния отклонена с причиной", "LWPOLYLINE(ширина)" in (page.text_content("#status") or ""))
     check("DXF: отказ широкой полилинии сохраняет тело", abs((volume_of(page.text_content("#readout") or "") or 0) - arc_volume) < 0.01)
 
+    # Нативный DXF ELLIPSE импортируется замкнутым полигоном с предупреждением.
+    page.click("#new")
+    ellipse_path = os.path.join(tempfile.gettempdir(), "mc-ellipse.dxf")
+    with open(ellipse_path, "w", encoding="ascii") as fh:
+        fh.write("0\nSECTION\n2\nENTITIES\n0\nELLIPSE\n10\n0\n20\n0\n11\n20\n21\n0\n40\n0.5\n41\n0\n42\n6.283185307179586\n0\nENDSEC\n0\nEOF\n")
+    page.set_input_files("#dxfInput", ellipse_path)
+    page.wait_for_timeout(1500)
+    ellipse_status = page.text_content("#status") or ""
+    check("DXF: ELLIPSE импортирован с предупреждением об отрезках", "Импорт DXF:" in ellipse_status and "ELLIPSE импортирован отрезками" in ellipse_status, ellipse_status)
+    ellipse_volume = volume_of(page.text_content("#readout") or "")
+    check("DXF: эллипс 20×10 × 12 образует тело", ellipse_volume is not None and abs(ellipse_volume - 7539.82) < 20, str(ellipse_volume))
+
     # Политика «без облака»: приложение не ходит никуда, кроме локального сервера
     check(
         "офлайн-политика: внешних запросов нет",

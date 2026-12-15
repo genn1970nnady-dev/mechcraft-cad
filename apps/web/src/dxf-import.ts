@@ -1,7 +1,7 @@
 /**
  * Импорт DXF (ASCII, R12-совместимый) → сущности эскиза.
  *
- * Поддержаны: LINE, CIRCLE, ARC (нативная дуга эскиза), LWPOLYLINE и 2D POLYLINE
+ * Поддержаны: LINE, CIRCLE, ARC (нативная дуга эскиза), ELLIPSE (отрезки), LWPOLYLINE и 2D POLYLINE
  * (включая bulge — сегменты дуги), SPLINE (fit-точки → нативный сплайн эскиза;
  * только контрольные точки — дискретизация de Boor в отрезки; рациональные
  * пропускаются с предупреждением).
@@ -311,7 +311,7 @@ function flushEntity(
   };
 
   const zCodes: Record<string, number[]> = {
-    LINE: [30, 31], CIRCLE: [30], ARC: [30], LWPOLYLINE: [38], SPLINE: []
+    LINE: [30, 31], CIRCLE: [30], ARC: [30], ELLIPSE: [30, 31], LWPOLYLINE: [38], SPLINE: []
   };
   if (Object.hasOwn(zCodes, ent.type) && !planarEntity(ent, zCodes[ent.type])) {
     result.skipped.push(`${ent.type}(3D/OCS)`);
@@ -356,6 +356,37 @@ function flushEntity(
     } else {
       result.skipped.push("ARC(данные)");
     }
+  } else if (ent.type === "ELLIPSE") {
+    const cx = first(10), cy = first(20), ax = first(11), ay = first(21), ratio = first(40);
+    const startRaw = ent.codes.has(41) ? first(41) : 0;
+    const endRaw = ent.codes.has(42) ? first(42) : Math.PI * 2;
+    const major = Math.hypot(ax, ay);
+    if (![cx, cy, ax, ay, ratio, startRaw, endRaw, major].every(Number.isFinite) || major <= 0 || ratio <= 0 || ratio > 1) {
+      result.skipped.push("ELLIPSE(данные)");
+      return;
+    }
+    const tau = Math.PI * 2;
+    const norm = (angle: number) => ((angle % tau) + tau) % tau;
+    const start = norm(startRaw), end = norm(endRaw);
+    let sweep = (end - start + tau) % tau;
+    const full = sweep < 1e-12;
+    if (full) sweep = tau;
+    // Для параметрической эллиптической дуги ||P''(t)|| ≤ major. Оценка
+    // отклонения от хорды ≤ major*step²/8, плюс угловой шаг ≤5°.
+    const step = Math.min(Math.PI / 36, Math.sqrt(0.8 / major));
+    const n = Math.max(1, Math.ceil(sweep / step));
+    if (!Number.isFinite(n) || n > segmentBudget.left) throw new Error(`DXF слишком сложный: более ${MAX_SEGMENTS} сегментов`);
+    segmentBudget.left -= n;
+    const point = (t: number) => ({ x: cx + ax * Math.cos(t) - ay * ratio * Math.sin(t), y: cy + ay * Math.cos(t) + ax * ratio * Math.sin(t) });
+    const firstPoint = point(start);
+    let prev = firstPoint;
+    for (let i = 1; i <= n; i++) {
+      const next = full && i === n ? firstPoint : point(start + sweep * i / n);
+      if (![prev.x, prev.y, next.x, next.y].every(Number.isFinite)) throw new Error("DXF ELLIPSE: координаты слишком велики");
+      result.lines.push({ x1: prev.x, y1: prev.y, x2: next.x, y2: next.y });
+      prev = next;
+    }
+    result.warnings.push("ELLIPSE импортирован отрезками с допуском 0,1 мм");
   } else if (ent.type === "SPLINE") {
     parseSpline(ent, first, result, segmentBudget);
   } else if (ent.type === "LWPOLYLINE") {
@@ -498,7 +529,8 @@ export function parseDxf(text: string): DxfParseResult {
     awaitingSectionName = false;
     if (inEntities && current) {
       // Bulge (42) и углы (50/51) безразмерны; координаты и радиус масштабируются.
-      const dimensional = (code >= 10 && code <= 18) || (code >= 20 && code <= 28) || (code >= 30 && code <= 38) || code === 40;
+      const dimensional = (code >= 10 && code <= 18) || (code >= 20 && code <= 28) || (code >= 30 && code <= 38) ||
+        (code === 40 && current.type !== "ELLIPSE" && current.type !== "SPLINE");
       let stored = value;
       if (dimensional && scale !== 1 && value !== "") {
         const number = Number(value);

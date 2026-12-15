@@ -119,6 +119,28 @@ assert.equal(parseDxf(withUnits(0, '0\nCIRCLE\n10\n0\n20\n0\n40\n1\n')).units, n
 assert.throws(() => parseDxf(withUnits(99, '0\nLINE\n10\n0\n20\n0\n11\n1\n21\n1\n')), /неизвестные единицы/);
 assert.throws(() => parseDxf(`0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n0\nENDSEC\n${dxf('0\nLINE\n10\n0\n20\n0\n11\n1\n21\n1\n')}`), /отсутствует значение/);
 
+// ELLIPSE: полная кривая, поворот оси, неполный участок и перевод единиц.
+const ellipseBody = '0\nELLIPSE\n10\n0\n20\n0\n11\n20\n21\n0\n40\n0.5\n41\n0\n42\n6.283185307179586\n';
+const ellipse = parseDxf(dxf(ellipseBody));
+assert.ok(ellipse.lines.length >= 72 && ellipse.warnings.some(x => x.includes('ELLIPSE')));
+assert.deepEqual(ellipse.lines[0], {x1:20, y1:0, x2:ellipse.lines[0].x2, y2:ellipse.lines[0].y2});
+assert.deepEqual([ellipse.lines.at(-1).x2, ellipse.lines.at(-1).y2], [20, 0]);
+const area = Math.abs(ellipse.lines.reduce((sum, l) => sum + l.x1 * l.y2 - l.y1 * l.x2, 0) / 2);
+assert.ok(Math.abs(area - Math.PI * 20 * 10) < 1);
+const ellipseInch = parseDxf(withUnits(1, ellipseBody));
+assert.ok(Math.abs(ellipseInch.lines[0].x1 - 508) < 1e-9);
+assert.ok(Math.abs(Math.max(...ellipseInch.lines.map(l => l.y1)) - 254) < 0.1);
+const quarter = parseDxf(dxf('0\nELLIPSE\n10\n2\n20\n3\n11\n0\n21\n10\n40\n0.5\n41\n0\n42\n1.5707963267948966\n'));
+assert.ok(Math.hypot(quarter.lines[0].x1 - 2, quarter.lines[0].y1 - 13) < 1e-9);
+assert.ok(Math.hypot(quarter.lines.at(-1).x2 + 3, quarter.lines.at(-1).y2 - 3) < 1e-9);
+assert.ok(parseDxf(dxf('0\nELLIPSE\n10\n0\n20\n0\n11\n10\n21\n0\n40\n2\n')).skipped.includes('ELLIPSE(данные)'));
+assert.ok(parseDxf(dxf('0\nELLIPSE\n10\n0\n20\n0\n11\n10\n21\n0\n31\n1\n40\n0.5\n')).skipped.includes('ELLIPSE(3D/OCS)'));
+assert.throws(() => parseDxf(dxf('0\nELLIPSE\n10\n0\n20\n0\n11\n1e12\n21\n0\n40\n0.5\n')), /слишком сложный/);
+// Узлы B-сплайна безразмерны и не масштабируются вместе с координатами.
+const splineInches = parseDxf(withUnits(1, '0\nSPLINE\n71\n1\n10\n0\n20\n0\n10\n1\n20\n0\n40\n1e307\n40\n1e307\n40\n2e307\n40\n2e307\n'));
+assert.equal(splineInches.lines.length, 1);
+assert.ok(Math.abs(splineInches.lines[0].x2 - 25.4) < 1e-9);
+
 // SPLINE: fit-точки → нативная сущность; закрытый флаг; единицы.
 const splineFit = parseDxf(dxf(
   '0\nSPLINE\n70\n8\n71\n3\n72\n0\n73\n0\n74\n3\n' +
