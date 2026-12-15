@@ -59,17 +59,29 @@ if (panelsResult.result.result.value !== 'ok') throw new Error('Мобильны
 
 // Настоящий Android Storage Access Framework: создать файл и открыть его обратно.
 const adb = (...args) => execFileSync('adb', args, {encoding: 'utf8', timeout: 30000}).trim();
-function screen() {
-  // На части Android 35 раннеров uiautomator завершается 137 уже после успешной записи XML.
-  // Удаляем старый файл и допускаем только явно подтверждённую запись нового.
-  adb('shell', 'rm', '-f', '/sdcard/mc-ui.xml');
-  try { adb('shell', 'uiautomator', 'dump', '/sdcard/mc-ui.xml'); }
-  catch (error) {
-    if (error.status !== 137 || !String(error.stdout).includes('UI hierchary dumped to:')) throw error;
+async function screen() {
+  // UiAutomator иногда возвращает успех без XML, пока окно перестраивается.
+  // Повторяем только получение свежего снимка: старый файл удалён перед каждой
+  // попыткой, а кнопки и содержимое по-прежнему проверяются отдельно.
+  let detail = '';
+  for (let attempt = 0; attempt < 4; attempt++) {
+    adb('shell', 'rm', '-f', '/sdcard/mc-ui.xml');
+    let output = '';
+    try { output = adb('shell', 'uiautomator', 'dump', '/sdcard/mc-ui.xml'); }
+    catch (error) {
+      if (error.status !== 137 || !String(error.stdout).includes('UI hierchary dumped to:')) throw error;
+      output = String(error.stdout);
+    }
+    try {
+      const xml = adb('shell', 'cat', '/sdcard/mc-ui.xml');
+      if (xml.includes('<hierarchy') && xml.includes('</hierarchy>')) return xml;
+      detail = 'некорректный XML';
+    } catch (error) {
+      detail = `нет файла UI dump; uiautomator: ${output.slice(0, 500)}`;
+    }
+    await pause(1500);
   }
-  const xml = adb('shell', 'cat', '/sdcard/mc-ui.xml');
-  if (!xml.includes('<hierarchy') || !xml.includes('</hierarchy>')) throw new Error('Некорректный UI dump');
-  return xml;
+  throw new Error(`Не удалось получить свежий UI dump после 4 попыток: ${detail}`);
 }
 function findButton(xml, test) {
   for (const node of xml.match(/<node\b[^>]*>/g) ?? []) {
@@ -83,7 +95,7 @@ async function clickNative(test, description) {
   let xml = '';
   for (let i = 0; i < 15; i++) {
     await pause(1500);
-    xml = screen();
+    xml = await screen();
     const point = findButton(xml, test);
     if (point) { adb('shell', 'input', 'tap', String(point[0]), String(point[1])); return; }
   }
@@ -101,7 +113,7 @@ await evaluate("document.querySelector('#save').click()");
 let cancelDialog = false;
 for (let i = 0; i < 15; i++) {
   await pause(1000);
-  if (screen().includes('package="com.google.android.documentsui"')) { cancelDialog = true; break; }
+  if ((await screen()).includes('package="com.google.android.documentsui"')) { cancelDialog = true; break; }
 }
 if (!cancelDialog) throw new Error('Диалог сохранения не открылся');
 adb('shell', 'input', 'keyevent', '4');
@@ -118,7 +130,7 @@ await evaluate("document.querySelector('#new').click()");
 await evaluate("document.querySelector('#open').click()");
 await clickNative(node => node.includes('text="mechcraft-project.mcad.json"') && /bounds=/.test(node), 'сохранённый проект');
 await pause(1500);
-const pickerAfterSelection = screen();
+const pickerAfterSelection = await screen();
 const openButton = findButton(pickerAfterSelection, node => /(?:text="(?:Open|OPEN|Открыть)"|resource-id="[^"]*(?:button1|action_menu_open)")/.test(node) && /enabled="true"/.test(node));
 if (pickerAfterSelection.includes('package="com.google.android.documentsui"') && openButton) adb('shell', 'input', 'tap', String(openButton[0]), String(openButton[1]));
 let opened;
@@ -128,7 +140,7 @@ for (let i = 0; i < 30; i++) {
   if (opened?.status?.includes('Проект открыт')) break;
   await pause(1000);
 }
-if (!opened?.status?.includes('Проект открыт')) throw new Error('Проект не открыт: ' + JSON.stringify(opened) + ' UI: ' + screen().slice(0, 20000) + ' logs: ' + adb('logcat', '-d', '-s', 'MechCraft:I', 'chromium:E').slice(-6000));
+if (!opened?.status?.includes('Проект открыт')) throw new Error('Проект не открыт: ' + JSON.stringify(opened) + ' UI: ' + (await screen()).slice(0, 20000) + ' logs: ' + adb('logcat', '-d', '-s', 'MechCraft:I', 'chromium:E').slice(-6000));
 const restored = Number(opened.readout.match(/Объём:\s*([\d.]+)/)?.[1]);
 if (!(Math.abs(restored - volume) < 1)) throw new Error(`Объём после открытия: ${restored}, ожидался ${volume}`);
 // Два настоящих касания эмулятора по холсту после выбора инструмента.
@@ -159,7 +171,7 @@ if (!dxf.includes('ENTITIES') || (dxf.match(/\nLINE\n/g) || []).length !== 4) th
 await evaluate("document.querySelector('#new').click(); document.querySelector('#importDxf').click()");
 await clickNative(node => node.includes('text="mechcraft-sketch.dxf"') && /bounds=/.test(node), 'файл DXF');
 await pause(1500);
-const dxfPicker = screen();
+const dxfPicker = await screen();
 const dxfOpen = findButton(dxfPicker, node => /(?:text="(?:Open|OPEN|Открыть)"|resource-id="[^"]*(?:button1|action_menu_open)")/.test(node) && /enabled="true"/.test(node));
 if (dxfPicker.includes('package="com.google.android.documentsui"') && dxfOpen) adb('shell', 'input', 'tap', String(dxfOpen[0]), String(dxfOpen[1]));
 await waitStatus('Импорт DXF:');
