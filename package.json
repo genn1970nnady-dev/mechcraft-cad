@@ -4,6 +4,7 @@
   "license": "MPL-2.0",
   "version": "1.2.0-parametric",
   "description": "Open-core cross-platform parametric CAD foundation",
+  "desktopName": "mechcraft-cad",
   "workspaces": [
     "apps/*",
     "packages/*"
@@ -47,7 +48,8 @@
         "deb"
       ],
       "category": "Graphics",
-      "maintainer": "MechCraft CAD contributors"
+      "maintainer": "MechCraft CAD contributors",
+      "syncDesktopName": true
     },
     "win": {
       "target": [
