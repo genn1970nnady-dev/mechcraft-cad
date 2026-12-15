@@ -11,6 +11,7 @@ import {
   addConstraint,
   validateConstraint,
   solveSketch,
+  superellipsePolyline,
   extractProfileLoops,
   findPoint,
   findCircle,
@@ -283,6 +284,104 @@ check("perpendicular переживает roundtrip v2",
   JSON.stringify(rtPerp.doc.sketches[0].constraints.map(c => c.type)));
 
 // ---------------------------------------------------------------------------
+console.log("4d. Суперэллипс");
+// ---------------------------------------------------------------------------
+// Гамма-функция (Ланцош, g=7): аналитическая площадь |x/a|ⁿ+|y/b|ⁿ=1 —
+// 4ab·Γ(1+1/n)²/Γ(1+2/n).
+const gammaFn = z => {
+  const C = [0.99999999999980993, 676.5203681218851, -1259.1392167224028,
+    771.32342877765313, -176.61502916214059, 12.507343278686905,
+    -0.13857109526572012, 9.9843695780195716e-6, 1.5056327351493116e-7];
+  if (z < 0.5) return Math.PI / (Math.sin(Math.PI * z) * gammaFn(1 - z));
+  z -= 1;
+  let x = C[0];
+  for (let i = 1; i < 9; i++) x += C[i] / (z + i);
+  const t = z + 7.5;
+  return Math.sqrt(2 * Math.PI) * Math.pow(t, z + 0.5) * Math.exp(-t) * x;
+};
+const sePoly = superellipsePolyline(0, 0, 10, 6, 4);
+check("полилиния построена (128 сегментов + замыкание)", sePoly !== null && sePoly.length === 129, `len=${sePoly?.length}`);
+check("замыкание: конец = начало", near(sePoly[0][0], sePoly[128][0], 1e-12) && near(sePoly[0][1], sePoly[128][1], 1e-12));
+check("вершины точно в углах (±a,0), (0,±b)",
+  near(sePoly[0][0], 10, 1e-12) && near(sePoly[32][1], 6, 1e-12) &&
+  near(sePoly[64][0], -10, 1e-12) && near(sePoly[96][1], -6, 1e-12));
+const seMaxDev = Math.max(...sePoly.map(([x, y]) =>
+  Math.abs(Math.pow(Math.abs(x / 10), 4) + Math.pow(Math.abs(y / 6), 4) - 1)));
+check("все точки на кривой |x/a|ⁿ+|y/b|ⁿ=1", seMaxDev < 1e-9, `max dev ${seMaxDev}`);
+const seCircle = superellipsePolyline(0, 0, 10, 10, 2);
+check("n=2 — окружность радиуса 10",
+  Math.max(...seCircle.map(([x, y]) => Math.abs(Math.hypot(x, y) - 10))) < 1e-9);
+check("вырожденные параметры → null",
+  superellipsePolyline(0, 0, 0, 6, 4) === null &&
+  superellipsePolyline(0, 0, 10, 6, 0) === null &&
+  superellipsePolyline(0, 0, NaN, 6, 4) === null);
+
+const seSketch = createSketch();
+seSketch.points.push({ id: "sec", x: 30, y: 25, fixed: true });
+seSketch.superellipses ??= [];
+seSketch.superellipses.push({ id: "se1", center: "sec", a: 10, b: 6, n: 4 });
+const seLoops = extractProfileLoops(seSketch);
+check("найден 1 контур без замечаний",
+  seLoops.loops.length === 1 && seLoops.issues.length === 0, JSON.stringify(seLoops.issues));
+const seLoop = seLoops.loops[0];
+check("контур — полигон из 128 вершин",
+  seLoop.kind === "polygon" && seLoop.points.length === 128,
+  `kind=${seLoop.kind} n=${seLoop.points?.length}`);
+
+const shoelace = pts => {
+  let s = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const [x1, y1] = pts[i];
+    const [x2, y2] = pts[(i + 1) % pts.length];
+    s += x1 * y2 - x2 * y1;
+  }
+  return Math.abs(s) / 2;
+};
+const gammaArea = (a, b, n) =>
+  (4 * a * b * Math.pow(gammaFn(1 + 1 / n), 2)) / gammaFn(1 + 2 / n);
+const sePolyArea = shoelace(seLoop.points);
+const seAnalytic = gammaArea(10, 6, 4);
+const seAreaErr = (seAnalytic - sePolyArea) / seAnalytic;
+check("площадь полигона ≤ аналитической, в пределах 0.3%",
+  seAreaErr >= 0 && seAreaErr < 0.003,
+  `poly ${sePolyArea.toFixed(3)}, analytic ${seAnalytic.toFixed(3)}, err ${(seAreaErr * 100).toFixed(4)}%`);
+// Экструзия суперэллипса — в блоке 6, после инициализации ядра.
+
+const seConcave = superellipsePolyline(0, 0, 10, 10, 1.5);
+const seConcaveRing = seConcave.slice(0, -1);
+check("вогнутый контур (n=1.5) без самопересечений", !hasSelfIntersection(seConcaveRing));
+
+const mixSketch = createSketch();
+mixSketch.points.push(
+  { id: "m0", x: 0, y: 0, fixed: true }, { id: "m1", x: 80, y: 0 },
+  { id: "m2", x: 80, y: 50 }, { id: "m3", x: 0, y: 50 },
+  { id: "mc", x: 40, y: 25 }
+);
+mixSketch.lines.push(
+  { id: "ml0", a: "m0", b: "m1" }, { id: "ml1", a: "m1", b: "m2" },
+  { id: "ml2", a: "m2", b: "m3" }, { id: "ml3", a: "m3", b: "m0" }
+);
+mixSketch.superellipses ??= [];
+mixSketch.superellipses.push({ id: "mse", center: "mc", a: 12, b: 8, n: 4 });
+const mixLoops = extractProfileLoops(mixSketch);
+check("прямоугольник + суперэллипс = 2 полигона",
+  mixLoops.loops.filter(l => l.kind === "polygon").length === 2 && mixLoops.issues.length === 0,
+  JSON.stringify(mixLoops.issues));
+
+const docSe = {
+  schema: "mechcraft.project",
+  schemaVersion: 2,
+  units: "mm",
+  document: { name: "Суперэллипс", createdWith: "check" },
+  sketches: [{ id: "sketch-1", name: "Эскиз 1", ...seSketch }],
+  features: []
+};
+const rtSe = parseProject(serializeProject(docSe));
+check("superellipse переживает roundtrip v2",
+  (rtSe.doc.sketches[0].superellipses ?? []).some(s => s.id === "se1" && s.n === 4),
+  JSON.stringify((rtSe.doc.sketches[0].superellipses ?? []).map(s => s.id)));
+
+// ---------------------------------------------------------------------------
 console.log("5. Контуры профиля");
 // ---------------------------------------------------------------------------
 const loops = extractProfileLoops(sketch);
@@ -305,6 +404,27 @@ console.log("6. Ядро: экструзия, объём, измерения");
 // ---------------------------------------------------------------------------
 const kernel = createLocalKernel();
 check("ядро доступно", kernel.status().available);
+
+// --- Суперэллипс: экструзия (контуры из блока 4d) ---
+const seExtrude = kernel.extrudeProfile([{ kind: "polygon", points: seLoop.points }], 12);
+const mSe = kernel.measure(seExtrude.mesh);
+check("суперэллипс: объём = площадь полигона × 12",
+  Math.abs(mSe.volume - sePolyArea * 12) / (sePolyArea * 12) < 1e-6,
+  `vol ${mSe.volume.toFixed(2)}, expected ${(sePolyArea * 12).toFixed(2)}`);
+const ccExtrude = kernel.extrudeProfile([{ kind: "polygon", points: seConcaveRing }], 5);
+const mCc = kernel.measure(ccExtrude.mesh);
+const ccArea = shoelace(seConcaveRing);
+check("вогнутое тело (n=1.5): объём согласован",
+  Math.abs(mCc.volume - ccArea * 5) / (ccArea * 5) < 1e-6,
+  `vol ${mCc.volume.toFixed(2)}, expected ${(ccArea * 5).toFixed(2)}`);
+const mixExtrude = kernel.extrudeProfile(
+  mixLoops.loops.map(l => ({ kind: "polygon", points: l.points })), 10);
+check("отверстие-суперэллипс учтено ядром", mixExtrude.holeCount === 1, `holes=${mixExtrude.holeCount}`);
+const mMix = kernel.measure(mixExtrude.mesh);
+const mixArea = shoelace(mixLoops.loops[0].points) - shoelace(mixLoops.loops[1].points);
+check("объём плиты с отверстием = (S_внеш − S_отверстия) × 10",
+  Math.abs(mMix.volume - mixArea * 10) / (mixArea * 10) < 1e-6,
+  `vol ${mMix.volume.toFixed(2)}, expected ${(mixArea * 10).toFixed(2)}`);
 const box80x50 = kernel.extrudeProfile(
   [
     { kind: "polygon", points: [[0, 0], [80, 0], [80, 50], [0, 50]] },

@@ -60,6 +60,25 @@ export interface SketchSpline {
   mode?: "fit" | "control";
 }
 
+/**
+ * Суперэллипс |x/a|ⁿ + |y/b|ⁿ = 1 с центром в точке решателя: n=2 —
+ * эллипс, n=1 — ромб, n→∞ — прямоугольник; n≥2 — выпуклый, 1≤n<2 —
+ * вогнутый (контур остаётся простым: радиус однозначен по полярному
+ * углу). Полуоси a, b и показатель n — параметры объекта (не переменные
+ * решателя); центр — обычная точка: перетаскивается и участвует в
+ * ограничениях. В контуры и DXF входит полилинейной аппроксимацией.
+ */
+export interface SketchSuperellipse {
+  id: EntityId;
+  center: PointId;
+  /** Полуось по X, мм (> 0). */
+  a: number;
+  /** Полуось по Y, мм (> 0). */
+  b: number;
+  /** Показатель формы (> 0; практичный диапазон 1…20). */
+  n: number;
+}
+
 export type ConstraintType =
   | "coincident"
   | "horizontal"
@@ -86,6 +105,7 @@ export interface Sketch {
   circles: SketchCircle[];
   arcs: SketchArc[];
   splines?: SketchSpline[];
+  superellipses?: SketchSuperellipse[];
   constraints: SketchConstraint[];
 }
 
@@ -118,7 +138,7 @@ const DEFAULT_TOL = 1e-9;
 export const CONFLICT_TOL = 1e-6;
 
 export function createSketch(): Sketch {
-  return { points: [], lines: [], circles: [], arcs: [], splines: [], constraints: [] };
+  return { points: [], lines: [], circles: [], arcs: [], splines: [], superellipses: [], constraints: [] };
 }
 
 export function cloneSketch(sketch: Sketch): Sketch {
@@ -128,6 +148,7 @@ export function cloneSketch(sketch: Sketch): Sketch {
     circles: sketch.circles.map(c => ({ ...c })),
     arcs: (sketch.arcs ?? []).map(a => ({ ...a })),
     splines: (sketch.splines ?? []).map(s => ({ ...s, points: [...s.points] })),
+    superellipses: (sketch.superellipses ?? []).map(s => ({ ...s })),
     constraints: sketch.constraints.map(c => ({ ...c, targets: [...c.targets] }))
   };
 }
@@ -150,6 +171,10 @@ export function findArc(sketch: Sketch, id: EntityId): SketchArc | undefined {
 
 export function findSpline(sketch: Sketch, id: EntityId): SketchSpline | undefined {
   return (sketch.splines ?? []).find(s => s.id === id);
+}
+
+export function findSuperellipse(sketch: Sketch, id: EntityId): SketchSuperellipse | undefined {
+  return (sketch.superellipses ?? []).find(s => s.id === id);
 }
 
 /** Описанная окружность через три точки; null — коллинеарные/вырожденные. */
@@ -288,6 +313,36 @@ export function clampedKnots(m: number, degree: number): number[] {
   for (let i = 1; i <= inner; i++) knots.push(i / (inner + 1));
   for (let i = 0; i < degree + 1; i++) knots.push(1);
   return knots;
+}
+
+/**
+ * Полилиния суперэллипса |x/a|ⁿ + |y/b|ⁿ = 1: равномерный шаг по полярному
+ * углу θ, радиус r(θ) = (|cosθ/a|ⁿ + |sinθ/b|ⁿ)^(−1/n) — каждая точка лежит
+ * на кривой точно, вершины ровно в углах (±a,0), (0,±b) (segments кратен 4),
+ * контур звездообразен относительно центра → самопересечений нет ни при
+ * каком n. Последняя точка совпадает с первой (явное замыкание, как у дуг).
+ * null — a, b, n не конечны/неположительны или segments < 8.
+ */
+export function superellipsePolyline(
+  cx: number,
+  cy: number,
+  a: number,
+  b: number,
+  n: number,
+  segments = 128
+): Array<[number, number]> | null {
+  if (!Number.isFinite(a) || !Number.isFinite(b) || !Number.isFinite(n)) return null;
+  if (a <= 0 || b <= 0 || n <= 0 || segments < 8) return null;
+  const out: Array<[number, number]> = [];
+  for (let i = 0; i <= segments; i++) {
+    const t = (i / segments) * Math.PI * 2;
+    const c = Math.abs(Math.cos(t));
+    const s = Math.abs(Math.sin(t));
+    const den = Math.pow(c / a, n) + Math.pow(s / b, n);
+    const r = Math.pow(den, -1 / n);
+    out.push([cx + r * Math.cos(t), cy + r * Math.sin(t)]);
+  }
+  return out;
 }
 
 /**
@@ -1124,6 +1179,26 @@ export function extractProfileLoops(sketch: Sketch): LoopExtractionResult {
           ? "Сплайн вырожден (нужно минимум 4 различных контрольных точки)"
           : "Сплайн вырожден (меньше 3 различных точек)"
       );
+      continue;
+    }
+    for (let i = 0; i + 1 < poly.length; i++) {
+      const [x1, y1] = poly[i];
+      const [x2, y2] = poly[i + 1];
+      if (Math.hypot(x2 - x1, y2 - y1) < ENDPOINT_EPS) continue;
+      segments.push({ a: [x1, y1], b: [x2, y2], used: false });
+    }
+  }
+  // Суперэллипсы — замкнутая полилиния по полярному углу; самостоятельный
+  // контур (граница не проходит через точки решателя, стыков с линиями нет).
+  for (const se of sketch.superellipses ?? []) {
+    const center = findPoint(sketch, se.center);
+    if (!center) {
+      issues.push("Суперэллипс ссылается на несуществующую точку центра");
+      continue;
+    }
+    const poly = superellipsePolyline(center.x, center.y, se.a, se.b, se.n);
+    if (!poly) {
+      issues.push("Суперэллипс вырожден (a, b, n должны быть положительными)");
       continue;
     }
     for (let i = 0; i + 1 < poly.length; i++) {

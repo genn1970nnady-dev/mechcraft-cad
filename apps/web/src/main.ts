@@ -42,6 +42,7 @@ import {
   clampedKnots,
   splineControlPolyline,
   splinePolyline,
+  superellipsePolyline,
   type Sketch,
   type SketchConstraint,
   type SolveResult
@@ -98,6 +99,8 @@ app.innerHTML = `
           <button data-tool="spline" title="Сплайн через точки: клики добавляют точки, Enter/двойной клик — завершить">Сплайн</button>
           <button data-tool="bspline" title="B-сплайн по контрольным точкам: кривая скользит по полигону (de Boor), проходит через первую и последнюю точки; Enter/двойной клик — завершить">B-сплайн</button>
           <label title="При завершении (Enter / двойной клик / правая кнопка) кривая замыкается в первую точку и образует контур"><input id="splineClosed" type="checkbox"> замкнуть</label>
+          <button data-tool="superellipse" title="Суперэллипс |x/a|ⁿ+|y/b|ⁿ=1: первый клик — центр, второй — угол габарита; n=2 эллипс, n больше — к прямоугольнику">Суперэллипс</button>
+          <label title="Показатель суперэллипса: 2 — эллипс, 4…8 — «скруглённый прямоугольник», 1 — ромб"><input id="seExponent" type="number" step="0.5" min="1" max="20" value="4" style="width:4.5em"> n</label>
           <button id="exportDxf" title="Экспорт активного эскиза в DXF (R12, мм)">DXF</button>
           <button id="importDxf" title="Импорт DXF в активный эскиз с переводом единиц в мм">Импорт DXF</button>
           <input id="dxfInput" type="file" accept=".dxf,application/dxf,image/vnd.dxf">
@@ -301,15 +304,18 @@ const previewRect = new THREE.Line(bufferGeometry(5), previewMaterial);
 const previewCircle = new THREE.LineLoop(bufferGeometry(64), previewMaterial);
 const previewArc = new THREE.Line(bufferGeometry(64), previewMaterial);
 const previewSpline = new THREE.Line(bufferGeometry(1024), previewMaterial);
+const previewSuperellipse = new THREE.Line(bufferGeometry(256), previewMaterial);
 previewLine.renderOrder = 20;
 previewRect.renderOrder = 20;
 previewCircle.renderOrder = 20;
 previewSpline.renderOrder = 20;
+previewSuperellipse.renderOrder = 20;
 previewLine.visible = false;
 previewRect.visible = false;
 previewCircle.visible = false;
 previewSpline.visible = false;
-sketchGroup.add(previewLine, previewRect, previewCircle, previewArc, previewSpline);
+previewSuperellipse.visible = false;
+sketchGroup.add(previewLine, previewRect, previewCircle, previewArc, previewSpline, previewSuperellipse);
 
 function bufferGeometry(count: number): THREE.BufferGeometry {
   const geo = new THREE.BufferGeometry();
@@ -329,7 +335,7 @@ let sketch: Sketch = sketchBase;
 let editingCut = false;
 let graph: FeatureGraph = createFeatureGraph();
 let mode: "model" | "sketch" = "model";
-let tool: "select" | "line" | "rect" | "circle" | "arc" | "spline" | "bspline" = "select";
+let tool: "select" | "line" | "rect" | "circle" | "arc" | "spline" | "bspline" | "superellipse" = "select";
 const selection = new Set<string>();
 let lastSolve: SolveResult | null = null;
 let solidMesh: THREE.Mesh | null = null;
@@ -364,6 +370,8 @@ let rectFirst: { id: string; x: number; y: number } | null = null;
 let circleCenterId: string | null = null;
 let arcStartId: string | null = null;
 let arcEndId: string | null = null;
+/** Центр незавершённого суперэллипса (первый клик инструмента). */
+let seCenterId: string | null = null;
 /** Точки незавершённого сплайна (инструмент «Сплайн»). */
 let splinePts: string[] = [];
 /** true, пока активен инструмент «B-сплайн» — точки кликов считаются контрольными. */
@@ -582,6 +590,8 @@ function entityLabel(id: string): string {
   if (ai >= 0) return `Дуга ${ai + 1}`;
   const si = (sketch.splines ?? []).findIndex(s => s.id === id);
   if (si >= 0) return `Сплайн ${si + 1}`;
+  const sei = (sketch.superellipses ?? []).findIndex(s => s.id === id);
+  if (sei >= 0) return `Суперэллипс ${sei + 1}`;
   return id;
 }
 
@@ -606,12 +616,14 @@ function renderTree(): void {
   const baseCircles = sketchBase.circles.length;
   const baseArcs = (sketchBase.arcs ?? []).length;
   const baseSplines = (sketchBase.splines ?? []).length;
+  const baseSes = (sketchBase.superellipses ?? []).length;
   const cutLines = sketchCut?.lines.length ?? 0;
   const cutCircles = sketchCut?.circles.length ?? 0;
   const cutArcs = (sketchCut?.arcs ?? []).length;
   const cutSplines = (sketchCut?.splines ?? []).length;
-  const sketchSummary = (lines: number, circles: number, arcs: number, splines: number): string =>
-    `${lines} лин · ${circles} окр${arcs ? ` · ${arcs} дуг` : ""}${splines ? ` · ${splines} ${pluralRu(splines, "сплайн", "сплайна", "сплайнов")}` : ""}`;
+  const cutSes = (sketchCut?.superellipses ?? []).length;
+  const sketchSummary = (lines: number, circles: number, arcs: number, splines: number, ses = 0): string =>
+    `${lines} лин · ${circles} окр${arcs ? ` · ${arcs} дуг` : ""}${splines ? ` · ${splines} ${pluralRu(splines, "сплайн", "сплайна", "сплайнов")}` : ""}${ses ? ` · ${ses} ${pluralRu(ses, "суперэллипс", "суперэллипса", "суперэллипсов")}` : ""}`;
   const hasSolid = currentMeshData !== null;
   const moveButtons = (id: string): string => `
       <button class="treemove" data-move="${id}:-1" title="Поднять шаг выше по истории">↑</button>
@@ -635,7 +647,7 @@ function renderTree(): void {
         return `
     <div class="treeitem ${mode === "sketch" && editingCut ? "active" : ""}" data-node="sketch-cut">
       <span>✏️ Эскиз 2 · вырез</span>
-      <span class="muted">${sketchSummary(cutLines, cutCircles, cutArcs, cutSplines)}</span>
+      <span class="muted">${sketchSummary(cutLines, cutCircles, cutArcs, cutSplines, cutSes)}</span>
     </div>
     <div class="treeitem${n.suppressed ? " muted" : ""}" data-node="cut">
       <span>✂️ ${n.label}${(() => {
@@ -669,7 +681,7 @@ function renderTree(): void {
   treeEl.innerHTML = `
     <div class="treeitem ${mode === "sketch" && !editingCut ? "active" : ""}" data-node="sketch">
       <span>✏️ Эскиз 1</span>
-      <span class="muted">${sketchSummary(baseLines, baseCircles, baseArcs, baseSplines)}</span>
+      <span class="muted">${sketchSummary(baseLines, baseCircles, baseArcs, baseSplines, baseSes)}</span>
     </div>${stepRows}`;
   treeEl.querySelectorAll<HTMLElement>(".treeitem").forEach(item => {
     item.addEventListener("click", () => {
@@ -1054,6 +1066,16 @@ function updateOverlay(): void {
       segs.push({ a: poly[i], b: poly[i + 1], color });
     }
   }
+  for (const se of sketch.superellipses ?? []) {
+    const center = findPoint(sketch, se.center);
+    if (!center || !(se.a > 0) || !(se.b > 0) || !(se.n > 0)) continue;
+    const poly = superellipsePolyline(center.x, center.y, se.a, se.b, se.n);
+    if (!poly) continue;
+    const color = colorOf(se.id, [0.45, 0.85, 0.95]);
+    for (let i = 0; i + 1 < poly.length; i++) {
+      segs.push({ a: poly[i], b: poly[i + 1], color });
+    }
+  }
   const ePos = new Float32Array(segs.length * 6);
   const eCol = new Float32Array(segs.length * 6);
   segs.forEach((s, i) => {
@@ -1198,6 +1220,17 @@ function pickEntity(sx: number, sy: number): string | null {
       if (distToSegment(sx, sy, a1.x, a1.y, b1.x, b1.y) < PICK_EDGE_PX) return spline.id;
     }
   }
+  for (const se of sketch.superellipses ?? []) {
+    const center = findPoint(sketch, se.center);
+    if (!center || !(se.a > 0) || !(se.b > 0) || !(se.n > 0)) continue;
+    const poly = superellipsePolyline(center.x, center.y, se.a, se.b, se.n);
+    if (!poly) continue;
+    for (let i = 0; i + 1 < poly.length; i++) {
+      const a1 = projectToScreen(poly[i][0], poly[i][1]);
+      const b1 = projectToScreen(poly[i + 1][0], poly[i + 1][1]);
+      if (distToSegment(sx, sy, a1.x, a1.y, b1.x, b1.y) < PICK_EDGE_PX) return se.id;
+    }
+  }
   return null;
 }
 
@@ -1281,7 +1314,7 @@ function syncVisibility(): void {
   document.body.dataset.cutref = ghost ? "on" : "off";
 }
 
-function setTool(next: "select" | "line" | "rect" | "circle" | "arc" | "spline" | "bspline"): void {
+function setTool(next: "select" | "line" | "rect" | "circle" | "arc" | "spline" | "bspline" | "superellipse"): void {
   cancelPending();
   tool = next;
   splineCtl = next === "bspline";
@@ -1295,12 +1328,14 @@ function cancelPending(): void {
   circleCenterId = null;
   arcStartId = null;
   arcEndId = null;
+  seCenterId = null;
   splinePts = [];
   previewLine.visible = false;
   previewRect.visible = false;
   previewCircle.visible = false;
   previewArc.visible = false;
   previewSpline.visible = false;
+  previewSuperellipse.visible = false;
 }
 
 // ---------------------------------------------------------------------------
@@ -1445,6 +1480,33 @@ function handleToolClick(sx: number, sy: number, world: THREE.Vector3, shiftKey:
     sketch.circles.push({ id: nextId("c"), center: circleCenterId, r });
     circleCenterId = null;
     setStatus("Окружность построена. Наложите радиус, чтобы закрепить размер.", "ok");
+    rebuild();
+  }
+
+  if (tool === "superellipse") {
+    if (!seCenterId) {
+      seCenterId = ensurePoint(sx, sy, world);
+      setStatus("Суперэллипс: укажите угол габарита (полуоси a и b по X и Y).");
+      return;
+    }
+    const center = findPoint(sketch, seCenterId);
+    if (!center) {
+      seCenterId = null;
+      return;
+    }
+    const a = Math.abs(world.x - center.x);
+    const b = Math.abs(world.y - center.y);
+    if (a < 0.5 || b < 0.5) {
+      setStatus("Полуоси слишком малы — укажите угол дальше от центра по обеим осям.", "error");
+      return;
+    }
+    const rawN = Number(el<HTMLInputElement>("#seExponent").value);
+    const n = Number.isFinite(rawN) && rawN >= 1 ? Math.min(rawN, 20) : 4;
+    sketch.superellipses ??= [];
+    sketch.superellipses.push({ id: nextId("se"), center: seCenterId, a, b, n });
+    seCenterId = null;
+    previewSuperellipse.visible = false;
+    setStatus(`Суперэллипс построен (n=${n}). Контур замкнут — готов к выдавливанию.`, "ok");
     rebuild();
   }
 
@@ -1848,7 +1910,10 @@ function deleteSelection(): void {
     const usedBySpline = (sketch.splines ?? []).some(
       s => s.points.includes(pid) && !selection.has(s.id)
     );
-    if (usedByLine || usedByCircle || usedByArc || usedBySpline) {
+    const usedBySuperellipse = (sketch.superellipses ?? []).some(
+      s => s.center === pid && !selection.has(s.id)
+    );
+    if (usedByLine || usedByCircle || usedByArc || usedBySpline || usedBySuperellipse) {
       setStatus(`Нельзя удалить ${entityLabel(pid)}: к ней привязаны другие объекты.`, "error");
       return;
     }
@@ -1857,11 +1922,13 @@ function deleteSelection(): void {
   sketch.circles = sketch.circles.filter(c => !selection.has(c.id));
   if (sketch.arcs) sketch.arcs = sketch.arcs.filter(a => !selection.has(a.id));
   if (sketch.splines) sketch.splines = sketch.splines.filter(s => !selection.has(s.id));
+  if (sketch.superellipses) sketch.superellipses = sketch.superellipses.filter(s => !selection.has(s.id));
   sketch.points = sketch.points.filter(p => !selection.has(p.id));
   const alive = (id: string) =>
     findPoint(sketch, id) || findLine(sketch, id) || findCircle(sketch, id) ||
     (sketch.arcs ?? []).some(a => a.id === id) ||
-    (sketch.splines ?? []).some(s => s.id === id);
+    (sketch.splines ?? []).some(s => s.id === id) ||
+    (sketch.superellipses ?? []).some(s => s.id === id);
   sketch.constraints = sketch.constraints.filter(c => c.targets.every(alive));
   selection.clear();
   setStatus("Объекты удалены.", "ok");
@@ -2216,6 +2283,7 @@ function applyProject(doc: ProjectDoc, migratedFrom?: number): void {
         circles: sketchDoc.circles.map(c => ({ ...c })),
         arcs: (sketchDoc.arcs ?? []).map(a => ({ ...a })),
         splines: (sketchDoc.splines ?? []).map(s => ({ ...s, points: [...s.points] })),
+        superellipses: (sketchDoc.superellipses ?? []).map(s => ({ ...s })),
         constraints: sketchDoc.constraints.map(c => ({ ...c, targets: [...c.targets] }))
       }
     : createSketch();
@@ -2227,6 +2295,7 @@ function applyProject(doc: ProjectDoc, migratedFrom?: number): void {
         circles: cutDoc.circles.map(c => ({ ...c })),
         arcs: (cutDoc.arcs ?? []).map(a => ({ ...a })),
         splines: (cutDoc.splines ?? []).map(s => ({ ...s, points: [...s.points] })),
+        superellipses: (cutDoc.superellipses ?? []).map(s => ({ ...s })),
         constraints: cutDoc.constraints.map(c => ({ ...c, targets: [...c.targets] }))
       }
     : null;
@@ -2354,6 +2423,25 @@ function updatePreview(): void {
       if (poly) {
         setPositions(previewArc, poly.map(([x, y]) => [x, y, 0] as [number, number, number]));
         previewArc.visible = true;
+      }
+    }
+  }
+  if (tool === "superellipse" && seCenterId) {
+    const center = findPoint(sketch, seCenterId);
+    if (center) {
+      const rawN = Number(el<HTMLInputElement>("#seExponent").value);
+      const n = Number.isFinite(rawN) && rawN >= 1 ? Math.min(rawN, 20) : 4;
+      const poly = superellipsePolyline(
+        center.x,
+        center.y,
+        Math.max(Math.abs(w.x - center.x), 0.5),
+        Math.max(Math.abs(w.y - center.y), 0.5),
+        n,
+        96
+      );
+      if (poly) {
+        setPositions(previewSuperellipse, poly.map(([x, y]) => [x, y, 0] as [number, number, number]));
+        previewSuperellipse.visible = true;
       }
     }
   }
@@ -2814,7 +2902,8 @@ function exportDxf(): void {
   const circles = sketch?.circles ?? [];
   const arcs = sketch?.arcs ?? [];
   const splines = sketch?.splines ?? [];
-  if (lines.length === 0 && circles.length === 0 && arcs.length === 0 && splines.length === 0) {
+  const ses = sketch?.superellipses ?? [];
+  if (lines.length === 0 && circles.length === 0 && arcs.length === 0 && splines.length === 0 && ses.length === 0) {
     setStatus("Нечего экспортировать: активный эскиз пуст.", "error");
     return;
   }
@@ -2907,11 +2996,22 @@ function exportDxf(): void {
       out.push("11", num(c.x), "21", num(c.y), "31", "0.0");
     }
   }
+  // Суперэллипсы: замкнутая LWPOLYLINE по полярной аппроксимации — наш
+  // импорт читает вершины, современные CAD сохраняют форму без сглаживания.
+  for (const se of ses) {
+    const center = pts.find(p => p.id === se.center);
+    if (!center || !(se.a > 0) || !(se.b > 0) || !(se.n > 0)) continue;
+    const poly = superellipsePolyline(center.x, center.y, se.a, se.b, se.n);
+    if (!poly) continue;
+    const ring = poly.slice(0, -1); // последняя точка дублирует первую
+    out.push("0", "LWPOLYLINE", "8", "SKETCH", "90", String(ring.length), "70", "1");
+    for (const v of ring) out.push("10", num(v[0]), "20", num(v[1]));
+  }
   out.push("0", "ENDSEC", "0", "EOF");
   const blob = new Blob([out.join("\r\n") + "\r\n"], { type: "application/dxf" });
   download(blob, "mechcraft-sketch.dxf");
   setStatus(
-    `DXF экспортирован: ${lines.length} линий, ${circles.length} окружностей, ${arcs.length} дуг, ${splines.length} сплайнов.`,
+    `DXF экспортирован: ${lines.length} линий, ${circles.length} окружностей, ${arcs.length} дуг, ${splines.length} сплайнов, ${ses.length} суперэллипсов.`,
     "ok"
   );
 }
