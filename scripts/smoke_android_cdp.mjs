@@ -144,7 +144,7 @@ const tree = await evaluate("document.querySelector('#tree').textContent");
 if (!tree.result.result.value.includes('4 лин')) throw new Error('Touch-рисование не создало прямоугольник: ' + tree.result.result.value);
 // Аппаратная кнопка Back показывает подтверждение и позволяет остаться в проекте.
 adb('shell', 'input', 'keyevent', '4');
-await clickNative(node => /text="Остаться"/.test(node) && /enabled="true"/.test(node), 'кнопка «Остаться»');
+await clickNative(node => /resource-id="android:id\/button2"/.test(node) && /enabled="true"/.test(node), 'кнопка «Остаться»');
 await pause(500);
 const afterBack = await evaluate("document.querySelector('#tree').textContent");
 ws.close();
