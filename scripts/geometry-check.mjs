@@ -17,7 +17,8 @@ import {
   circumCircle,
   arcPolyline,
   splinePolyline,
-  splineControlPolyline
+  splineControlPolyline,
+  hasSelfIntersection
 } from "../packages/sketch-solver/dist/index.js";
 import { createLocalKernel, initOcct, occtReady } from "../packages/cad-kernel/dist/index.js";
 import {
@@ -1259,6 +1260,72 @@ console.log("");
     resB.loops.length === 1 && resB.loops[0].kind === "polygon" && resB.issues.length === 0,
     `contours=${resB.loops.length} kind=${resB.loops[0]?.kind} issues=${resB.issues.join(";")}`
   );
+
+  // Самопересечения: периодическая кривая по 4 вершинам прямоугольника
+  // проваливается внутрь и цепляет соседний сегмент — контур невалиден,
+  // тело не строится с понятной диагностикой (обе ориентации).
+  check(
+    "детектор: квадрат чист, «бабочка» ловится",
+    !hasSelfIntersection([[0, 0], [10, 0], [10, 10], [0, 10]]) &&
+      hasSelfIntersection([[0, 0], [10, 10], [10, 0], [0, 10]]),
+    "квадрат ok, бабочка ok"
+  );
+  const mkSelf = (pts) => {
+    const sk = createSketch();
+    sk.points.push(...pts.map(([x, y], i) => ({ id: `x${i}`, x, y, fixed: i === 0 || undefined })));
+    sk.splines?.push({ id: "sx", points: pts.map((_, i) => `x${i}`), closed: true, mode: "control" });
+    return sk;
+  };
+  const rect4 = [[0, 0], [60, 0], [60, 40], [0, 40]];
+  const resSCW = extractProfileLoops(mkSelf(rect4));
+  const resSCCW = extractProfileLoops(mkSelf([...rect4].reverse()));
+  check(
+    "B-сплайн: 4-вершинный замкнутый → самопересечение, 0 контуров (CW)",
+    resSCW.loops.length === 0 && resSCW.issues.some(i => i.includes("самопересекается")),
+    `loops=${resSCW.loops.length} issues=${resSCW.issues.join(";")}`
+  );
+  check(
+    "B-сплайн: 4-вершинный замкнутый → самопересечение (CCW)",
+    resSCCW.loops.length === 0 && resSCCW.issues.some(i => i.includes("самопересекается")),
+    `loops=${resSCCW.loops.length}`
+  );
+  // Вогнутый контур из линий (Г-образный) — прост, должен строиться как и раньше.
+  const skL = createSketch();
+  const Lpts = [[0, 0], [60, 0], [60, 40], [30, 40], [30, 20], [0, 20]];
+  skL.points.push(...Lpts.map(([x, y], i) => ({ id: `g${i}`, x, y, fixed: i === 0 || undefined })));
+  for (let i = 0; i < Lpts.length; i++) {
+    skL.lines.push({ id: `gl${i}`, a: `g${i}`, b: `g${(i + 1) % Lpts.length}` });
+  }
+  const resL = extractProfileLoops(skL);
+  check(
+    "вогнутый Г-образный контур строится без предупреждений",
+    resL.loops.length === 1 && resL.issues.length === 0,
+    `loops=${resL.loops.length} issues=${resL.issues.join(";")}`
+  );
+  if (occtReady) {
+    // Второй рубеж в ядре: прямая передача самопересечённой полилинии
+    // (мимо sketch-детектора) даёт warning с процентом расхождения.
+    const selfPoly = splineControlPolyline(
+      [[8.905, 53.322], [71.095, 53.322], [71.095, 6.678], [8.905, 6.678]],
+      true
+    ).slice(0, -1);
+    const k = createLocalKernel();
+    const resW = k.extrudeProfile([{ kind: "polygon", points: selfPoly }], 12);
+    check(
+      "ядро: warning о недостоверном объёме на самопересечённом контуре",
+      resW.warnings.some(w => w.includes("самопересекается") && w.includes("%")),
+      resW.warnings.join(" | ") || "нет предупреждений"
+    );
+    const oct8 = [[0, 0], [30, 0], [60, 0], [60, 20], [60, 40], [30, 40], [0, 40], [0, 20]];
+    const resOk = k.extrudeProfile([{ kind: "polygon", points: oct8 }], 12);
+    check(
+      "ядро: валидный контур без триангуляционных предупреждений",
+      resOk.warnings.length === 0,
+      resOk.warnings.join(" | ") || "чисто"
+    );
+  } else {
+    check("ядро: warning о самопересечении (OCCT)", false, "OCCT не инициализирован");
+  }
   if (occtReady && resB.loops.length === 1 && resB.loops[0].kind === "polygon") {
     const k = createLocalKernel();
     const vol = k.measure(k.extrudeProfile(resB.loops, 12).mesh).volume;

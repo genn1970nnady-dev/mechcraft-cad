@@ -428,6 +428,29 @@ function buildPrism(regions: Region[], depth: number, warnings: string[]): Extru
       offset += ring.length;
     });
     const local = earcut(vertices, holeStarts, 2);
+    // Сверка: площадь триангуляции должна совпасть с геометрической площадью
+    // региона (шоулейс внешнего минус дырки). Расхождение — признак
+    // самопересекающегося контура (earcut не гарантирует покрытие), объём
+    // такого тела недостоверен — предупреждаем, тело всё равно строим.
+    const triArea = (() => {
+      let s = 0;
+      for (let t = 0; t + 2 < local.length; t += 3) {
+        const ax = vertices[local[t] * 2], ay = vertices[local[t] * 2 + 1];
+        const bx = vertices[local[t + 1] * 2], by = vertices[local[t + 1] * 2 + 1];
+        const cx = vertices[local[t + 2] * 2], cy = vertices[local[t + 2] * 2 + 1];
+        s += Math.abs(0.5 * ((bx - ax) * (cy - ay) - (by - ay) * (cx - ax)));
+      }
+      return s;
+    })();
+    const geomArea =
+      Math.abs(signedArea(region.exterior)) -
+      region.holes.reduce((acc, h) => acc + Math.abs(signedArea(h)), 0);
+    if (geomArea > 1e-9 && Math.abs(triArea - geomArea) > geomArea * 0.002) {
+      const pct = (Math.abs(triArea - geomArea) / geomArea * 100).toFixed(1);
+      warnings.push(
+        `Контур триангулирован с расхождением ${pct}% — вероятно, он самопересекается; объём недостоверен`
+      );
+    }
     // Нормализуем ориентацию: верхняя крышка — CCW (нормаль +Z).
     let ccw = true;
     for (let t = 0; t + 2 < local.length; t += 3) {

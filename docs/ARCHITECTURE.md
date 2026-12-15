@@ -58,7 +58,7 @@ opencascade.js, LGPL-2.1) уже подключён для скруглений 
 перестраивается `moveFeature` (↑/↓ в дереве; независимые шаги меняются свободно,
 связанные зависимостью прямо/транзитивно — отказ с причиной) и `insertFeature`
 (вставка нового шага после якоря), а DXF-экспорт/импорт (R12;
-парсер `apps/web/src/dxf-import.ts` — LINE/CIRCLE/ARC/LWPOLYLINE/2D POLYLINE/SPLINE; кривые по формуле — пакет `@mechcraft/formula` (парсер выражений рекурсивным спуском, без eval; сэмплы → сплайн эскиза); B-сплайн по контрольным точкам — `splineControlPolyline`/`deBoorXY`/`clampedKnots` в sketch-solver (clamped для открытых, периодический unclamped 0..n+p для замкнутых, DXF-экспорт тех же узлов); $INSUNITS переводится в мм, отсутствие означает мм;
+парсер `apps/web/src/dxf-import.ts` — LINE/CIRCLE/ARC/LWPOLYLINE/2D POLYLINE/SPLINE; кривые по формуле — пакет `@mechcraft/formula` (парсер выражений рекурсивным спуском, без eval; сэмплы → сплайн эскиза); B-сплайн по контрольным точкам — `splineControlPolyline`/`deBoorXY`/`clampedKnots` в sketch-solver (clamped для открытых, периодический unclamped 0..n+p для замкнутых, DXF-экспорт тех же узлов); самопересечения контуров — `hasSelfIntersection` (bbox-отсекание, до 6000 узлов) с отказом тела и диагностикой; $INSUNITS переводится в мм, отсутствие означает мм;
 ARC импортируется как нативная дуга эскиза `SketchArc {a, m, b}` и экспортируется
 обратно в ARC с CCW-направлением по серединной точке; SPLINE с fit-точками
 импортируется как нативный `SketchSpline` (замкнутость сохраняется), без fit-точек —

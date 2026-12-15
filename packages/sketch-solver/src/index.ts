@@ -288,6 +288,51 @@ export function clampedKnots(m: number, degree: number): number[] {
 }
 
 /**
+ * Проверяет замкнутый полигон на самопересечения (O(n²) с bbox-отсеканием:
+ * полилинии сплайнов ≤ ~1000 узлов проходят за миллисекунды; свыше 6000
+ * узлов проверка пропускается — тела таких контуров не строятся в эскизе).
+ * Сегменты с общей вершиной (соседние, включая замыкание) и касания в узле
+ * не считаются; настоящий транзитный перекрёст — пересечение.
+ */
+export function hasSelfIntersection(points: Array<[number, number]>): boolean {
+  const n = points.length;
+  if (n < 4 || n > 6000) return false;
+  const bboxes: Array<[number, number, number, number]> = [];
+  for (let i = 0; i < n; i++) {
+    const a = points[i];
+    const b = points[(i + 1) % n];
+    bboxes.push([
+      Math.min(a[0], b[0]),
+      Math.min(a[1], b[1]),
+      Math.max(a[0], b[0]),
+      Math.max(a[1], b[1])
+    ]);
+  }
+  const EPS = 1e-9;
+  const strictCross = (i: number, j: number): boolean => {
+    const p1 = points[i];
+    const p2 = points[(i + 1) % n];
+    const p3 = points[j];
+    const p4 = points[(j + 1) % n];
+    const d = (p2[0] - p1[0]) * (p4[1] - p3[1]) - (p2[1] - p1[1]) * (p4[0] - p3[0]);
+    if (Math.abs(d) < 1e-12) return false;
+    const t = ((p3[0] - p1[0]) * (p4[1] - p3[1]) - (p3[1] - p1[1]) * (p4[0] - p3[0])) / d;
+    const u = ((p3[0] - p1[0]) * (p2[1] - p1[1]) - (p3[1] - p1[1]) * (p2[0] - p1[0])) / d;
+    return t > EPS && t < 1 - EPS && u > EPS && u < 1 - EPS;
+  };
+  for (let i = 0; i < n; i++) {
+    const bi = bboxes[i];
+    for (let j = i + 2; j < n; j++) {
+      if (i === 0 && j === n - 1) continue; // соседние по замыканию
+      const bj = bboxes[j];
+      if (bi[0] > bj[2] || bj[0] > bi[2] || bi[1] > bj[3] || bj[1] > bi[3]) continue;
+      if (strictCross(i, j)) return true;
+    }
+  }
+  return false;
+}
+
+/**
  * Полилиния B-сплайна по контрольным точкам (degree ≤ 3, шаг 24 узла на
  * спан — как у Catmull–Rom). Открытая кривая — clamped: проходит через
  * первую и последнюю контрольные точки. Замкнутая — периодическая
@@ -1061,10 +1106,16 @@ export function extractProfileLoops(sketch: Sketch): LoopExtractionResult {
     if (closed) {
       // убрать последнюю точку, совпадающую с первой
       if (points.length > 1 && near(points[points.length - 1], points[0])) points.pop();
-      if (points.length >= 3) {
-        loops.push({ kind: "polygon", points });
-      } else {
+      if (points.length < 3) {
         issues.push("Контур вырожден (меньше 3 точек)");
+      } else if (hasSelfIntersection(points)) {
+        // Самопересечение чаще всего у периодического B-сплайна по редким
+        // контрольным точкам (например, по 4 вершинам прямоугольника):
+        // кривая проваливается внутрь и цепляет соседний сегмент. Триангуляция
+        // и объём такого контура недостоверны — не строим, сообщаем.
+        issues.push("Контур самопересекается — тело не строится (добавьте промежуточные контрольные точки B-сплайна)");
+      } else {
+        loops.push({ kind: "polygon", points });
       }
     } else {
       issues.push("Незамкнутый контур: соедините концы линий");
