@@ -1462,6 +1462,35 @@ with sync_playwright() as p:
         multi_export = fh.read()
     check("DXF: исходный эскиз с обеими деталями экспортируется", multi_export.count("\nLINE\n") == 8)
 
+    # Синтетический STEP с тремя отдельными телами (панель и две стойки).
+    # Проверяется суммарная геометрия, не структура сборки и не материалы.
+    page.click("#new")
+    page.set_input_files("#stepInput", os.path.abspath("fixtures/door-three-solids-test.step"))
+    page.wait_for_timeout(1500)
+    multi_step_status = page.text_content("#status") or ""
+    multi_step_readout = page.text_content("#readout") or ""
+    multi_step_volume = volume_of(multi_step_readout)
+    check("STEP три тела: все тела дают ожидаемый объём", multi_step_volume is not None and abs(multi_step_volume - 10000000) < 1, str(multi_step_volume))
+    check("STEP три тела: габарит 1000×2000×40", "1000.0 × 2000.0 × 40.0" in multi_step_readout, multi_step_readout)
+    check("STEP три тела: ограничения структуры явно показаны", "структура и материалы сборки не редактируются" in multi_step_status, multi_step_status)
+    check("STEP три тела: масса помечена условной", "Масса условная" in multi_step_readout, multi_step_readout)
+    with page.expect_download(timeout=120000) as dl:
+        page.click("#save")
+    step_project_path = dl.value.path()
+    with page.expect_download(timeout=120000) as dl:
+        page.click("#exportStep")
+    three_solids_roundtrip = dl.value.path()
+    page.click("#new")
+    page.set_input_files("#fileInput", step_project_path)
+    page.wait_for_timeout(1500)
+    reopened_step = volume_of(page.text_content("#readout") or "")
+    check("STEP три тела: проект повторно открывается", reopened_step is not None and abs(reopened_step - 10000000) < 1, str(reopened_step))
+    page.click("#new")
+    page.set_input_files("#stepInput", three_solids_roundtrip)
+    page.wait_for_timeout(1500)
+    exported_step = volume_of(page.text_content("#readout") or "")
+    check("STEP три тела: повторный экспорт и импорт сохраняют объём", exported_step is not None and abs(exported_step - 10000000) < 1, str(exported_step))
+
     # Политика «без облака»: приложение не ходит никуда, кроме локального сервера
     check(
         "офлайн-политика: внешних запросов нет",

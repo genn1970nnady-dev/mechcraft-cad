@@ -6,6 +6,8 @@
  * измерения, STL, граф операций, миграцию формата проекта.
  */
 
+import { readFileSync } from "node:fs";
+
 import {
   createSketch,
   addConstraint,
@@ -1186,6 +1188,17 @@ console.log("");
   const rect = (x0, y0, x1, y1) => ({ kind: "polygon", points: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]] });
   const base = [rect(0, 0, 60, 40)];
   const volOf = (res) => k.measure(res.mesh).volume;
+
+  // Независимые корни STEP: геометрия трёх простых тел сохраняется, но
+  // это не проверка структуры XCAF, цветов, материалов или редактирования сборки.
+  const syntheticDoorStep = readFileSync("fixtures/door-three-solids-test.step", "utf8");
+  const door3 = k.importShapeText(syntheticDoorStep, "step");
+  const doorMeasure = k.measure(door3.mesh);
+  check("STEP три тела: объём 10000000", Math.abs(doorMeasure.volume - 10000000) < 1, String(doorMeasure.volume));
+  check("STEP три тела: габариты 1000×2000×40", doorMeasure.bbox.min[0] === -50 && doorMeasure.bbox.max[0] === 950 && doorMeasure.bbox.max[1] === 2000 && doorMeasure.bbox.max[2] === 40, JSON.stringify(doorMeasure.bbox));
+  const doorRoundtrip = k.importShapeText(k.exportImported(syntheticDoorStep, "step", "step"), "step");
+  const roundtripMeasure = k.measure(doorRoundtrip.mesh);
+  check("STEP три тела: re-export сохраняет объём и габариты", Math.abs(roundtripMeasure.volume - 10000000) < 1 && roundtripMeasure.bbox.min[0] === -50 && roundtripMeasure.bbox.max[0] === 950, JSON.stringify(roundtripMeasure));
 
   // STEP roundtrip: экспорт → импорт → точный объём
   const stepText = k.exportStep(base, [], 12, {});

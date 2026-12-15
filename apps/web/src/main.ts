@@ -1054,6 +1054,9 @@ function renderReadout(): void {
     lines.push(`Объём: ${m.volume.toFixed(1)} мм³`);
     const mat = MATERIALS[material] ?? MATERIALS.PLA;
     lines.push(`Масса (${mat.name}): ${((m.volume / 1000) * mat.density).toFixed(2)} г`);
+    if (graph.nodes.some(n => n.kind === "import" && !n.suppressed)) {
+      lines.push("⚠ Масса условная: один материал для всей импортированной геометрии.");
+    }
     lines.push(`Площадь: ${m.area.toFixed(1)} мм²`);
   } else {
     lines.push("Тело не построено.");
@@ -2411,7 +2414,7 @@ function rebuildCore(): void {
       syncVisibility();
       const kb = Math.max(1, Math.round(src.length / 1024));
       setStatus(
-        `Импорт ${fmt.toUpperCase()}: тело из файла (${kb} КБ) — эскиз и вырезы не применяются.`,
+        `Импорт ${fmt.toUpperCase()}: геометрия файла (${kb} КБ) как один объект; структура и материалы сборки не редактируются. Эскиз и вырезы не применяются.`,
         "ok"
       );
     } catch (err) {
@@ -3688,6 +3691,7 @@ async function handleShapeImport(input: HTMLInputElement, format: "step" | "iges
     }
     setMode("model");
     rebuild();
+    if (currentMeshData) fitModelView();
   } catch (err) {
     setStatus(err instanceof Error ? err.message : "Ошибка чтения файла", "error");
   }
