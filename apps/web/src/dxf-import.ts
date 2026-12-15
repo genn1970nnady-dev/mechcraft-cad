@@ -514,6 +514,7 @@ export function parseDxf(text: string): DxfParseResult {
 
     if (code === 0) {
       if (value === "SECTION") {
+        if (inEntities) throw new Error("DXF: секция ENTITIES не завершена");
         awaitingSectionName = true;
         continue;
       }
@@ -523,7 +524,10 @@ export function parseDxf(text: string): DxfParseResult {
         inEntities = false;
         continue;
       }
-      if (value === "EOF") break;
+      if (value === "EOF") {
+        if (inEntities) throw new Error("DXF: секция ENTITIES не завершена");
+        break;
+      }
       if (awaitingSectionName) continue; // имя секции приходит кодом 2
       if (inEntities) {
         flush();
@@ -559,6 +563,7 @@ export function parseDxf(text: string): DxfParseResult {
       else current.codes.set(code, [stored]);
     }
   }
+  if (inEntities) throw new Error("DXF: секция ENTITIES не завершена");
   flush();
   finishPolyline(false);
 

@@ -299,4 +299,10 @@ for (const [body, skipped] of [
   assert.ok(malformed.skipped.includes(skipped), skipped);
   assert.equal(malformed.lines.length + malformed.circles.length + malformed.arcs.length + malformed.splines.length, 0);
 }
+// Повреждённый или усечённый ENTITIES не должен выдаваться за полный эскиз.
+const truncatedBody = '0\nSECTION\n2\nENTITIES\n0\nLINE\n10\n0\n20\n0\n11\n1\n21\n1\n';
+assert.throws(() => parseDxf(truncatedBody), /ENTITIES не завершена/);
+assert.throws(() => parseDxf(truncatedBody + '0\nEOF\n'), /ENTITIES не завершена/);
+assert.throws(() => parseDxf(truncatedBody + '0\nSECTION\n2\nHEADER\n0\nENDSEC\n0\nEOF\n'), /ENTITIES не завершена/);
+assert.equal(parseDxf(dxf('0\nLINE\n10\n0\n20\n0\n11\n1\n21\n1\n')).lines.length, 1);
 console.log('DXF checks: passed');
