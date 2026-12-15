@@ -70,7 +70,7 @@ const UNITS: Record<number, [string, number]> = {
 const MAX_ENTITIES = 20000;
 const MAX_SEGMENTS = 60000;
 
-/** Разбиение дуги на отрезки: шаг по углу ≤5°, хорда не больше ~0.1 мм. */
+/** Разбиение дуги: шаг ≤5°, отклонение от хорды не более 0,1 мм. */
 function arcToSegments(
   cx: number,
   cy: number,
@@ -81,10 +81,11 @@ function arcToSegments(
   budget: { left: number }
 ): void {
   const absR = Math.abs(r);
-  const tolStep = absR > 0 ? 2 * Math.acos(Math.max(-1, Math.min(1, 1 - 0.1 / absR))) : 0.1;
-  const step = Math.max(Math.min(tolStep, Math.PI / 36), 1e-3);
+  // r * step² / 8 ограничивает стрелу прогиба; формула устойчива
+  // к потере точности при огромном радиусе, в отличие от acos(1 - 0.1/r).
+  const step = Math.min(Math.PI / 36, Math.sqrt(0.8 / absR));
   const n = Math.max(1, Math.ceil(Math.abs(sweepRad) / step));
-  if (n > budget.left) throw new Error(`DXF слишком сложный: более ${MAX_SEGMENTS} сегментов`);
+  if (!Number.isFinite(n) || n > budget.left) throw new Error(`DXF слишком сложный: более ${MAX_SEGMENTS} сегментов`);
   budget.left -= n;
   let px = cx + r * Math.cos(startRad);
   let py = cy + r * Math.sin(startRad);
@@ -92,6 +93,7 @@ function arcToSegments(
     const a = startRad + (sweepRad * i) / n;
     const qx = cx + r * Math.cos(a);
     const qy = cy + r * Math.sin(a);
+    if (![px, py, qx, qy].every(Number.isFinite)) throw new Error("DXF: координаты дуги слишком велики");
     out.push({ x1: px, y1: py, x2: qx, y2: qy });
     px = qx;
     py = qy;

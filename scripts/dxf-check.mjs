@@ -277,4 +277,12 @@ assert.deepEqual(deg1.lines, [
   { x1: 0, y1: 0, x2: 10, y2: 0 },
   { x1: 10, y1: 0, x2: 10, y2: 10 }
 ], 'степень 1 → прямые отрезки');
+// Большие bulge-дуги не должны молча превышать допуск из-за минимального шага.
+const hugeBulge = parseDxf(dxf('0\nLWPOLYLINE\n90\n2\n10\n-1000000\n20\n0\n42\n1\n10\n1000000\n20\n0\n'));
+assert.ok(hugeBulge.lines.length > 3000);
+for (const l of hugeBulge.lines) {
+  const midRadius = Math.hypot((l.x1 + l.x2) / 2, (l.y1 + l.y2) / 2);
+  assert.ok(1000000 - midRadius <= 0.100001, 'отклонение хорды bulge ≤ 0,1 мм');
+}
+assert.throws(() => parseDxf(dxf('0\nLWPOLYLINE\n90\n2\n10\n-1000000000000\n20\n0\n42\n1\n10\n1000000000000\n20\n0\n')), /слишком сложный/);
 console.log('DXF checks: passed');
