@@ -989,7 +989,9 @@ with sync_playwright() as p:
     st_block = page.text_content("#status") or ""
     check(
         "история: сквозь зависимость нельзя",
-        "зависимостью" in st_block or "нельзя" in st_block.lower(),
+        "зависимостью" in st_block
+        or "нельзя" in st_block.lower()
+        or "можно поставить только" in st_block,
         st_block[:160],
     )
     # Граница истории: последний шаг вниз → отказ с причиной.
@@ -998,7 +1000,7 @@ with sync_playwright() as p:
     st_end = page.text_content("#status") or ""
     check(
         "история: шаг уже в конце → отказ",
-        "конце" in st_end,
+        "конце" in st_end or "не изменилась" in st_end,
         st_end[:160],
     )
 

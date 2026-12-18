@@ -164,6 +164,153 @@ export function moveFeature(
  * либо не найден). Новый узел добавляется без проверки зависимостей —
  * их корректность (отсутствие циклов) контролирует evaluateFeatureGraph.
  */
+export interface MoveToResult {
+  graph: FeatureGraph;
+  moved: boolean;
+  newIndex?: number;
+  reason?: string;
+}
+
+/**
+ * Свободная перестройка: перемещает узел на произвольную позицию истории.
+ * Вычисляется окно допустимых позиций — после всех транзитивных зависимостей
+ * узла и до всех транзитивных зависимых от него. Запрос вне окна отклоняется
+ * с указанием доступного диапазона (1-позиции истории).
+ */
+export function moveFeatureTo(
+  graph: FeatureGraph,
+  id: string,
+  targetIndex: number
+): MoveToResult {
+  const idx = graph.nodes.findIndex(n => n.id === id);
+  if (idx < 0) {
+    return { graph, moved: false, reason: `Операция ${id} не найдена` };
+  }
+  const rest = graph.nodes.filter(n => n.id !== id);
+  let p = Math.trunc(targetIndex);
+  if (!Number.isFinite(p)) {
+    return { graph, moved: false, reason: "Некорректная позиция" };
+  }
+  p = Math.max(0, Math.min(rest.length, p));
+  if (p === idx) {
+    return { graph, moved: false, reason: "Позиция не изменилась" };
+  }
+  // Окно: зависимости раньше, зависимые позже
+  let minP = 0;
+  let maxP = rest.length - 1;
+  const depLabels: string[] = [];
+  const outLabels: string[] = [];
+  // isReachable(from, to) === «to — транзитивная зависимость from»:
+  // if id depends on other → id строго позже other (minP);
+  // if other depends on id → id строго раньше other (maxP).
+  for (let i = 0; i < rest.length; i++) {
+    const other = rest[i];
+    if (isReachable(graph, id, other.id)) {
+      minP = Math.max(minP, i + 1);
+      depLabels.push(other.label);
+    }
+    if (isReachable(graph, other.id, id)) {
+      maxP = Math.min(maxP, i - 1);
+      outLabels.push(other.label);
+    }
+  }
+  if (minP > maxP) {
+    return {
+      graph,
+      moved: false,
+      reason: `Цикл зависимостей вокруг «${graph.nodes[idx].label}» — перестановка невозможна`
+    };
+  }
+  if (p < minP || p > maxP) {
+    const where =
+      depLabels.length > 0
+        ? `после «${depLabels.join("», «")}»`
+        : "с начала истории";
+    const whereOut =
+      outLabels.length > 0
+        ? ` и до «${outLabels.join("», «")}»`
+        : "";
+    return {
+      graph,
+      moved: false,
+      reason: `«${graph.nodes[idx].label}» можно поставить только ${where}${whereOut} (позиции ${minP + 1}–${maxP + 1})`
+    };
+  }
+  const nodes = [...rest];
+  nodes.splice(p, 0, { ...graph.nodes[idx], dependsOn: [...graph.nodes[idx].dependsOn] });
+  return { graph: { nodes }, moved: true, newIndex: p };
+}
+
+export interface ReorderResult {
+  graph: FeatureGraph;
+  applied: boolean;
+  order: string[];
+  issues: string[];
+}
+
+/**
+ * Свободная перестройка произвольных цепочек: пользователь задаёт
+ * предпочтительный порядок операций; строится ближайший допустимый порядок —
+ * топологическая сортировка, среди готовых шагов на каждом раунде выбирается
+ * тот, что стоит раньше в предпочтении. Неизвестные/дублирующиеся id
+ * пропускаются с пометкой; цикл в графе отменяет перестройку.
+ */
+export function reorderChain(
+  graph: FeatureGraph,
+  preferredOrder: string[]
+): ReorderResult {
+  const issues: string[] = [];
+  const known = new Set(graph.nodes.map(n => n.id));
+  const pref: string[] = [];
+  for (const id of preferredOrder) {
+    if (!known.has(id)) {
+      issues.push(`Неизвестная операция ${id} — пропущена`);
+      continue;
+    }
+    if (!pref.includes(id)) pref.push(id);
+  }
+  for (const n of graph.nodes) {
+    if (!pref.includes(n.id)) pref.push(n.id);
+  }
+  const pos = new Map(pref.map((id, i) => [id, i]));
+  const depsOf = new Map<string, string[]>();
+  for (const n of graph.nodes) {
+    const deps = n.dependsOn.filter(d => known.has(d) && d !== n.id);
+    depsOf.set(n.id, [...new Set(deps)]);
+  }
+  const done = new Set<string>();
+  const order: string[] = [];
+  while (order.length < graph.nodes.length) {
+    let pick: string | null = null;
+    let pickPos = Infinity;
+    for (const n of graph.nodes) {
+      if (done.has(n.id)) continue;
+      if (!depsOf.get(n.id)?.every(d => done.has(d))) continue;
+      const p = pos.get(n.id) ?? Infinity;
+      if (p < pickPos) {
+        pick = n.id;
+        pickPos = p;
+      }
+    }
+    if (pick === null) {
+      issues.unshift("В графе операций цикл — порядок не изменён");
+      return { graph, applied: false, order: graph.nodes.map(n => n.id), issues };
+    }
+    done.add(pick);
+    order.push(pick);
+  }
+  const current = graph.nodes.map(n => n.id);
+  const changed = order.some((id, i) => id !== current[i]);
+  if (!changed) {
+    return { graph, applied: false, order, issues };
+  }
+  const nodes = order.map(id => {
+    const n = graph.nodes.find(q => q.id === id) as FeatureNode;
+    return { ...n, dependsOn: [...n.dependsOn] };
+  });
+  return { graph: { nodes }, applied: true, order, issues };
+}
+
 export function insertFeature(
   graph: FeatureGraph,
   node: FeatureNode,

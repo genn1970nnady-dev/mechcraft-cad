@@ -22,7 +22,7 @@ import {
   patternParamsOf,
   evaluateFeatureGraph,
   insertFeature,
-  moveFeature,
+  moveFeatureTo,
   removeFeature,
   suppressFeature,
   updateParameters,
@@ -957,7 +957,8 @@ function renderTree(): void {
       const sep = moveRaw.lastIndexOf(":");
       const id = sep >= 0 ? moveRaw.slice(0, sep) : moveRaw;
       const offset = moveRaw.slice(sep + 1) === "1" ? 1 : -1;
-      const res = moveFeature(graph, id, offset === 1 ? 1 : -1);
+      const curIdx = graph.nodes.findIndex(n => n.id === id);
+      const res = moveFeatureTo(graph, id, curIdx + offset);
       if (!res.moved) {
         setStatus(res.reason ?? "Шаг нельзя переставить.", "error");
         return;

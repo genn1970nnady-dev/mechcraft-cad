@@ -33,6 +33,8 @@ import {
   addFeature,
   insertFeature,
   moveFeature,
+  moveFeatureTo,
+  reorderChain,
   removeFeature,
   evaluateFeatureGraph,
   suppressFeature
@@ -2377,6 +2379,75 @@ try {
   lfThrew = true;
 }
 check("лофт: вырожденный контур → отказ", lfThrew, "throw");
+
+// ---------------------------------------------------------------------------
+console.log("13. Свободная перестройка цепочек (moveFeatureTo, reorderChain)");
+// ---------------------------------------------------------------------------
+{
+  const mkChain = () => {
+    let g = createFeatureGraph();
+    g = addFeature(g, { id: "sketch-1", kind: "sketch", label: "Эскиз 1", parameters: {}, dependsOn: [], suppressed: false });
+    g = addFeature(g, { id: "extrude-1", kind: "extrude", label: "Выдавливание", parameters: { depth: 12 }, dependsOn: ["sketch-1"], suppressed: false });
+    g = addFeature(g, { id: "hole-1", kind: "hole", label: "Отверстие", parameters: { d: 5, depth: 0 }, dependsOn: ["sketch-1"], suppressed: false });
+    g = addFeature(g, { id: "fillet-1", kind: "fillet", label: "Скругление", parameters: { r: 2 }, dependsOn: ["extrude-1"], suppressed: false });
+    return g;
+  };
+  // Цепь: sketch-1 → extrude-1 → fillet-1, hole-1 зависит только от sketch-1
+
+  // 1. Дальний прыжок независимого шага: hole-1 (позиция 2) → позиция 1
+  const mcR = moveFeatureTo(mkChain(), "hole-1", 1);
+  check("moveFeatureTo: независимый шаг перемещается через несколько позиций",
+    mcR.moved && mcR.newIndex === 1 && mcR.graph.nodes[1].id === "hole-1",
+    `newIndex=${mcR.newIndex}`);
+
+  // 2. Нарушение зависимости: extrude-1 нельзя поставить перед sketch-1
+  const mcD = moveFeatureTo(mkChain(), "extrude-1", 0);
+  check("moveFeatureTo: шаг не ставится перед своей зависимостью — отказ с диапазоном",
+    !mcD.moved && (mcD.reason ?? "").includes("Эскиз 1") && (mcD.reason ?? "").includes("позиции 2–2"),
+    (mcD.reason ?? "").slice(0, 90));
+
+  // 3. Пересечение с зависимым: fillet-1 нельзя поставить в конец перед... он и так
+  // последний; вместо этого sketch-1 нельзя двинуть никуда кроме позиции 0
+  const mcS = moveFeatureTo(mkChain(), "sketch-1", 2);
+  check("moveFeatureTo: базовый эскиз закреплён зависимыми шагами",
+    !mcS.moved && (mcS.reason ?? "").includes("Цикл зависимостей"),
+    (mcS.reason ?? "").slice(0, 80));
+
+  // 4. reorderChain: конфликтное предпочтение [hole, fillet, extrude, sketch]
+  //    → допустимый порядок [sketch, hole, extrude, fillet]
+  const rcR = reorderChain(mkChain(), ["hole-1", "fillet-1", "extrude-1", "sketch-1"]);
+  check("reorderChain: предпочтение уважается внутри зависимостей",
+    rcR.applied &&
+      rcR.order.join(",") === "sketch-1,hole-1,extrude-1,fillet-1" &&
+      rcR.graph.nodes[1].id === "hole-1",
+    rcR.order.join(","));
+
+  // 5. reorderChain: предпочтение совпадает с текущим порядком → identity
+  const g5 = mkChain();
+  const rcS = reorderChain(g5, ["sketch-1", "extrude-1", "hole-1", "fillet-1"]);
+  check("reorderChain: предпочтение = текущий порядок → граф не меняется",
+    !rcS.applied && rcS.issues.length === 0 && rcS.graph === g5, "identity");
+
+  // 6. reorderChain: неизвестный id → пометка, остальные применяются
+  const rcU = reorderChain(mkChain(), ["sketch-1", "ghost-9", "hole-1"]);
+  check("reorderChain: неизвестный id пропускается с пометкой",
+    rcU.applied && rcU.issues.some(m => m.includes("ghost-9")) &&
+      rcU.order.join(",") === "sketch-1,hole-1,extrude-1,fillet-1",
+    `${rcU.order.join(",")}; ${rcU.issues[0] ?? ""}`);
+
+  // 7. Цикл → перестройка отменяется
+  const g7 = mkChain();
+  g7.nodes[0].dependsOn = ["fillet-1"]; // sketch → fillet → extrude → sketch
+  const rcC = reorderChain(g7, ["sketch-1", "extrude-1", "hole-1", "fillet-1"]);
+  check("reorderChain: цикл → applied:false + пометка о цикле",
+    !rcC.applied && rcC.issues.some(m => m.includes("цикл")), "cycle");
+
+  // 8. moveFeatureTo: некорректный индекс зажимается в диапазон истории
+  const mcC = moveFeatureTo(mkChain(), "hole-1", 99);
+  check("moveFeatureTo: позиция вне окна → отказ с диапазоном 2–3",
+    !mcC.moved && (mcC.reason ?? "").includes("позиции 2–3"),
+    (mcC.reason ?? "").slice(0, 90));
+}
 
 console.log(`Итого: ${passed} ok, ${failed} fail`);
 if (failed > 0) process.exit(1);
