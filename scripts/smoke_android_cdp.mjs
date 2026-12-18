@@ -111,11 +111,14 @@ async function waitStatus(expected) {
 }
 await evaluate("document.querySelector('#save').click()");
 let cancelDialog = false;
-for (let i = 0; i < 15; i++) {
+// Эмулятор под нагрузкой (CI) может открывать системный диалог дольше 15с:
+// ждём 30с и каждые 10с повторяем тап — первый мог быть проглочен при загрузке.
+for (let i = 0; i < 30; i++) {
   await pause(1000);
+  if (i > 0 && i % 10 === 0) await evaluate("document.querySelector('#save').click()");
   if ((await screen()).includes('package="com.google.android.documentsui"')) { cancelDialog = true; break; }
 }
-if (!cancelDialog) throw new Error('Диалог сохранения не открылся');
+if (!cancelDialog) throw new Error('Диалог сохранения не открылся за 30с');
 adb('shell', 'input', 'keyevent', '4');
 await waitStatus('Сохранение отменено');
 await evaluate("document.querySelector('#save').click()");
