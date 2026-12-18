@@ -2380,6 +2380,58 @@ try {
 }
 check("лофт: вырожденный контур → отказ", lfThrew, "throw");
 
+// STEP-экспорт лофта (OCCT ThruSections) и обратный импорт: объём сохраняется
+{
+  await initOcct();
+  const lfSq20s = { kind: "polygon", points: [[0, 0], [20, 0], [20, 20], [0, 20]] };
+  const lfSq10s = { kind: "polygon", points: [[5, 5], [15, 5], [15, 15], [5, 15]] };
+  const lfStep = lfKernel.exportStep([], [], 10, { loft: { bottom: lfSq20s, top: lfSq10s } });
+  const lfImp = lfKernel.importShapeText(lfStep, "step");
+  const lfVolS = lfKernel.measure(lfImp.mesh).volume;
+  check("лофт STEP roundtrip: объём ≈ 2333.33",
+    lfStep.includes("ISO-10303-21") && Math.abs(lfVolS - lfExp) / lfExp < 0.01,
+    `vol=${lfVolS.toFixed(2)} size=${lfStep.length}`);
+
+  const lfStepC = lfKernel.exportStep([], [], 12, {
+    loft: {
+      bottom: { kind: "circle", center: [0, 0], r: 10 },
+      top: { kind: "circle", center: [0, 0], r: 5 }
+    }
+  });
+  const lfImpC = lfKernel.importShapeText(lfStepC, "step");
+  const lfVolC = lfKernel.measure(lfImpC.mesh).volume;
+  check("лофт STEP круг Ø20→Ø10: объём ≈ 2195.58",
+    Math.abs(lfVolC - 2195.584) / 2195.584 < 0.01,
+    `vol=${lfVolC.toFixed(2)}`);
+
+  const lfIges = lfKernel.exportIges([], [], 10, { loft: { bottom: lfSq20s, top: lfSq10s } });
+  const lfImpI = lfKernel.importShapeText(lfIges, "iges");
+  const lfVolI = lfKernel.measure(lfImpI.mesh).volume;
+  check("лофт IGES roundtrip: объём ≈ 2333.33",
+    Math.abs(lfVolI - lfExp) / lfExp < 0.01,
+    `vol=${lfVolI.toFixed(2)} size=${lfIges.length}`);
+
+  lfThrew = false;
+  try {
+    lfKernel.exportStep([], [], 10, { loft: { bottom: lfSq20s, top: lfSq10s }, taperDeg: 5 });
+  } catch {
+    lfThrew = true;
+  }
+  check("лофт STEP + конусность → отказ", lfThrew, "throw");
+  lfThrew = false;
+  try {
+    lfKernel.exportStep(
+      [lfSq20s],
+      [{ loop: { kind: "circle", center: [10, 10], r: 2 }, depth: 0 }],
+      10,
+      { loft: { bottom: lfSq20s, top: lfSq10s } }
+    );
+  } catch {
+    lfThrew = true;
+  }
+  check("лофт STEP с вырезами → отказ", lfThrew, "throw");
+}
+
 // ---------------------------------------------------------------------------
 console.log("13. Свободная перестройка цепочек (moveFeatureTo, reorderChain)");
 // ---------------------------------------------------------------------------

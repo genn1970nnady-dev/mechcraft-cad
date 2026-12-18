@@ -3800,13 +3800,25 @@ el<HTMLButtonElement>("#exportStep").addEventListener("click", () => {
       setStatus(`STEP экспортирован (из импорта): ${kb} КБ.`, "ok");
       return;
     }
-    if (currentOp() === "loft") {
-      setStatus("STEP-экспорт лофта не поддерживается — переключитесь на выдавливание или вращение.", "error");
-      return;
-    }
     const { loops } = extractProfileLoops(sketchBase);
     if (loops.length === 0) {
       setStatus("Нет контура для STEP-экспорта.", "error");
+      return;
+    }
+    if (currentOp() === "loft") {
+      if (!sketchCut) {
+        throw new Error("Для экспорта лофта нужен верхний профиль — нарисуйте контур в Эскизе 2");
+      }
+      const { loops: loftTop } = extractProfileLoops(sketchCut);
+      if (loftTop.length === 0) {
+        throw new Error("Верхний профиль лофта пуст — нарисуйте замкнутый контур в Эскизе 2");
+      }
+      const step = kernel.exportStep([], [], extrudeDepth(), {
+        loft: { bottom: loops[0], top: loftTop[0] }
+      });
+      download(new Blob([step], { type: "application/step" }), "mechcraft-loft.step");
+      const kb = Math.max(1, Math.round(step.length / 1024));
+      setStatus(`STEP лофт экспортирован (OCCT ThruSections): ${kb} КБ.`, "ok");
       return;
     }
     const { specs: cutSpecs, loops: cutLoops } = currentCuts();
@@ -3838,13 +3850,25 @@ el<HTMLButtonElement>("#exportIges").addEventListener("click", () => {
       setStatus(`IGES экспортирован (из импорта): ${kb} КБ.`, "ok");
       return;
     }
-    if (currentOp() === "loft") {
-      setStatus("IGES-экспорт лофта не поддерживается — переключитесь на выдавливание или вращение.", "error");
-      return;
-    }
     const { loops } = extractProfileLoops(sketchBase);
     if (loops.length === 0) {
       setStatus("Нет контура для IGES-экспорта.", "error");
+      return;
+    }
+    if (currentOp() === "loft") {
+      if (!sketchCut) {
+        throw new Error("Для экспорта лофта нужен верхний профиль — нарисуйте контур в Эскизе 2");
+      }
+      const { loops: loftTop } = extractProfileLoops(sketchCut);
+      if (loftTop.length === 0) {
+        throw new Error("Верхний профиль лофта пуст — нарисуйте замкнутый контур в Эскизе 2");
+      }
+      const iges = kernel.exportIges([], [], extrudeDepth(), {
+        loft: { bottom: loops[0], top: loftTop[0] }
+      });
+      download(new Blob([iges], { type: "application/iges" }), "mechcraft-loft.iges");
+      const kb = Math.max(1, Math.round(iges.length / 1024));
+      setStatus(`IGES лофт экспортирован (OCCT ThruSections): ${kb} КБ.`, "ok");
       return;
     }
     const { specs: cutSpecs, loops: cutLoops } = currentCuts();

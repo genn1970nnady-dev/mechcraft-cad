@@ -28,6 +28,8 @@ import {
   occtBuildSolid,
   occtBuildStep,
   occtBuildIges,
+  occtBuildLoftStep,
+  occtBuildLoftIges,
   occtBuildRevolveSolid,
   occtBuildRevolveStep,
   occtBuildRevolveIges,
@@ -116,6 +118,12 @@ export interface RevolveOptions {
 export interface ExportStepOptions extends ExtrudeOptions {
   /** Режим вращения: тело строится вращением профиля, а не призмой. */
   revolve?: { axis: "x" | "y"; angleDeg: number };
+  /**
+   * Режим лофта: экспортируется переход между двумя контурами (OCCT
+   * BRepOffsetAPI_ThruSections, ruled). bottom/top — нижний и верхний
+   * профили; baseLoops/cutLoops при этом игнорируются.
+   */
+  loft?: { bottom: ProfileLoop; top: ProfileLoop };
   /**
    * Вырезы/отверстия со своими глубинами (приоритет над cutLoops+cutDepth):
    * при экспорте каждый контур становится инструментом своей глубины.
@@ -750,6 +758,26 @@ function runExport(
             ? "STEP-экспорт требует OCCT-движок — OCCT не загружен"
             : "IGES-экспорт требует OCCT-движок — OCCT не загружен"
         );
+      }
+      const loftSpec = options?.loft;
+      if (loftSpec) {
+        if (cutLoops.length > 0) {
+          throw new Error(`${kind.toUpperCase()}-экспорт лофта с вырезами не поддерживается`);
+        }
+        // Те же преобразования, что в loftProfile: CCW + ресемпл до общего M
+        const toCcw = (ring: Array<[number, number]>): Array<[number, number]> =>
+          signedArea(ring) < 0 ? ring.slice().reverse() : ring;
+        const rawA = toCcw(loopToRing(loftSpec.bottom));
+        const rawB = toCcw(loopToRing(loftSpec.top));
+        if (Math.abs(signedArea(rawA)) < 1e-9 || Math.abs(signedArea(rawB)) < 1e-9) {
+          throw new Error("Лофт: оба профиля должны быть замкнутыми ненулевыми контурами");
+        }
+        const m = Math.max(rawA.length, rawB.length);
+        const bottom = resampleLoop(rawA, m);
+        const top = resampleLoop(rawB, m);
+        return kind === "step"
+          ? occtBuildLoftStep(bottom, top, depth)
+          : occtBuildLoftIges(bottom, top, depth);
       }
       const warnings: string[] = [];
       const prepared = prepareLoops(baseLoops, warnings);

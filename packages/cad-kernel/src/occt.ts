@@ -82,7 +82,8 @@ function signedArea(ring: Ring): number {
  */
 type BodySpec =
   | { kind: "prism"; rings: Ring[]; depth: number; cutDepth?: number; cutDepths?: number[] }
-  | { kind: "revolve"; rings: Ring[]; axis: "x" | "y"; angleDeg: number };
+  | { kind: "revolve"; rings: Ring[]; axis: "x" | "y"; angleDeg: number }
+  | { kind: "loft"; bottom: Ring; top: Ring; depth: number };
 
 /**
  * Общий конвейер: строит OCCT-форму (базовое тело [−] вырезы [+] скругление
@@ -229,6 +230,24 @@ function occtBuildWith<R>(
   };
 
   try {
+    //1а. Лофт: переход между двумя проволоками (ThruSections, ruled)
+    if (spec.kind === "loft") {
+      if (!(spec.depth > 0)) throw new Error("Глубина должна быть больше нуля");
+      const w1 = makeWire(spec.bottom, 0);
+      const w2 = makeWire(spec.top, spec.depth);
+      const loft = T(new O.BRepOffsetAPI_ThruSections(true, true, 1e-6));
+      loft.AddWire(w1);
+      loft.AddWire(w2);
+      loft.Build();
+      if (typeof loft.IsDone === "function" && !loft.IsDone()) {
+        throw new Error("Лофт: OCCT не смог построить переход между контурами");
+      }
+      // Shape() — результат (solid); FirstShape() в этой сборке отдаёт
+      // мусорную обёртку (проверено: ShapeType() → ctor-объект)
+      const base = T(loft.Shape());
+      // Тесселяция прямо в callback (вырезы/скругления для лофта не применяются)
+      return fn(O, T, base);
+    }
     //1. Базовое тело из профиля в z=0
     const rings = spec.rings;
     const outer = rings[0];
@@ -582,6 +601,24 @@ export function occtBuildRevolveStep(
   chamfer = 0
 ): string {
   return occtBuildWith({ kind: "revolve", rings, axis, angleDeg }, cutRings, fillet, chamfer, occtWriteStep);
+}
+
+/** Лофт → текст STEP через ThruSections + STEPControl_Writer. */
+export function occtBuildLoftStep(
+  bottom: Ring,
+  top: Ring,
+  depth: number
+): string {
+  return occtBuildWith({ kind: "loft", bottom, top, depth }, null, 0, 0, occtWriteStep);
+}
+
+/** Лофт → текст IGES через ThruSections + IGESControl_Writer. */
+export function occtBuildLoftIges(
+  bottom: Ring,
+  top: Ring,
+  depth: number
+): string {
+  return occtBuildWith({ kind: "loft", bottom, top, depth }, null, 0, 0, occtWriteIges);
 }
 
 function occtWriteStep(O: Occt, T: TrashFn, shape: any): string {
