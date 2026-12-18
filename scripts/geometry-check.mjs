@@ -2432,6 +2432,75 @@ check("лофт: вырожденный контур → отказ", lfThrew, "
   check("лофт STEP с вырезами → отказ", lfThrew, "throw");
 }
 
+// Многосекционный лофт: N сечений с z-позициями
+{
+  const sqH = (h) => ({
+    kind: "polygon",
+    points: [[10 - h, 10 - h], [10 + h, 10 - h], [10 + h, 10 + h], [10 - h, 10 + h]]
+  });
+  // 3 квадрата 20→14→8, z 0/5/10: сумма двух усечённых пирамид = 2080
+  const A1 = 400, A2 = 196, A3 = 64;
+  const exp3 = (5 / 3) * (A1 + A2 + Math.sqrt(A1 * A2)) + (5 / 3) * (A2 + A3 + Math.sqrt(A2 * A3));
+  const r3 = lfKernel.loftProfileSections([sqH(10), sqH(7), sqH(4)], [0, 5, 10]);
+  const v3 = lfKernel.measure(r3.mesh).volume;
+  check("мульти-лофт 3 квадрата 20→14→8: точная сумма пирамид",
+    Math.abs(v3 - exp3) < 0.01 && r3.warnings.length === 0,
+    `vol=${v3.toFixed(4)} exp=${exp3.toFixed(4)}`);
+
+  // 3 окружности r=10/7/4, z 0/6/12: Симпсон по сегментам (64-угольники)
+  const N64 = 64;
+  const areaOf = (R) => 0.5 * N64 * R * R * Math.sin((2 * Math.PI) / N64);
+  const expC3 = (areaOf(10) + 4 * areaOf(8.5) + areaOf(7)) + (areaOf(7) + 4 * areaOf(5.5) + areaOf(4));
+  const rc3 = lfKernel.loftProfileSections(
+    [
+      { kind: "circle", center: [0, 0], r: 10 },
+      { kind: "circle", center: [0, 0], r: 7 },
+      { kind: "circle", center: [0, 0], r: 4 }
+    ],
+    [0, 6, 12]
+  );
+  const vc3 = lfKernel.measure(rc3.mesh).volume;
+  check("мульти-лофт 3 окружности: Симпсон по сегментам",
+    Math.abs(vc3 - expC3) < 0.05, `vol=${vc3.toFixed(4)} exp=${expC3.toFixed(4)}`);
+
+  // Регрессия: N=2 идентично loftProfile
+  const sq20r = { kind: "polygon", points: [[0, 0], [20, 0], [20, 20], [0, 20]] };
+  const sq10r = { kind: "polygon", points: [[5, 5], [15, 5], [15, 15], [5, 15]] };
+  const v2a = lfKernel.measure(lfKernel.loftProfile(sq20r, sq10r, 10).mesh).volume;
+  const v2b = lfKernel.measure(lfKernel.loftProfileSections([sq20r, sq10r], [0, 10]).mesh).volume;
+  check("мульти-лофт: N=2 идентично двухсекционному loftProfile", v2a === v2b, "identity");
+
+  // Отказы валидации
+  lfThrew = false;
+  try { lfKernel.loftProfileSections([sq20r], [0]); } catch { lfThrew = true; }
+  check("мульти-лофт: одно сечение → отказ", lfThrew, "throw");
+  lfThrew = false;
+  try { lfKernel.loftProfileSections([sq20r, sq10r], [3, 10]); } catch { lfThrew = true; }
+  check("мульти-лофт: z0 ≠ 0 → отказ", lfThrew, "throw");
+  lfThrew = false;
+  try { lfKernel.loftProfileSections([sq20r, sq10r, sq20r], [0, 10, 5]); } catch { lfThrew = true; }
+  check("мульти-лофт: убывание z → отказ", lfThrew, "throw");
+
+  // STEP roundtrip 3 секций (OCCT ThruSections N проволок)
+  await initOcct();
+  const step3 = lfKernel.exportStep([], [], 10, {
+    loft: { bottom: sqH(10), sections: [{ loop: sqH(7), z: 5 }], top: sqH(4) }
+  });
+  const imp3 = lfKernel.importShapeText(step3, "step");
+  const vs3 = lfKernel.measure(imp3.mesh).volume;
+  check("мульти-лофт STEP roundtrip: объём ≈ 2080",
+    step3.includes("ISO-10303-21") && Math.abs(vs3 - exp3) / exp3 < 0.02,
+    `vol=${vs3.toFixed(2)}`);
+
+  lfThrew = false;
+  try {
+    lfKernel.exportStep([], [], 10, {
+      loft: { bottom: sqH(10), sections: [{ loop: sqH(7), z: 12 }], top: sqH(4) }
+    });
+  } catch { lfThrew = true; }
+  check("мульти-лофт STEP: z секции вне (0, глубина) → отказ", lfThrew, "throw");
+}
+
 // ---------------------------------------------------------------------------
 console.log("13. Свободная перестройка цепочек (moveFeatureTo, reorderChain)");
 // ---------------------------------------------------------------------------

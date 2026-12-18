@@ -83,7 +83,7 @@ function signedArea(ring: Ring): number {
 type BodySpec =
   | { kind: "prism"; rings: Ring[]; depth: number; cutDepth?: number; cutDepths?: number[] }
   | { kind: "revolve"; rings: Ring[]; axis: "x" | "y"; angleDeg: number }
-  | { kind: "loft"; bottom: Ring; top: Ring; depth: number };
+  | { kind: "loft"; sections: Array<{ ring: Ring; z: number }> };
 
 /**
  * Общий конвейер: строит OCCT-форму (базовое тело [−] вырезы [+] скругление
@@ -232,12 +232,13 @@ function occtBuildWith<R>(
   try {
     //1а. Лофт: переход между двумя проволоками (ThruSections, ruled)
     if (spec.kind === "loft") {
-      if (!(spec.depth > 0)) throw new Error("Глубина должна быть больше нуля");
-      const w1 = makeWire(spec.bottom, 0);
-      const w2 = makeWire(spec.top, spec.depth);
+      if (spec.sections.length < 2) {
+        throw new Error("Лофт: нужно минимум два сечения");
+      }
       const loft = T(new O.BRepOffsetAPI_ThruSections(true, true, 1e-6));
-      loft.AddWire(w1);
-      loft.AddWire(w2);
+      for (const sec of spec.sections) {
+        loft.AddWire(makeWire(sec.ring, sec.z));
+      }
       loft.Build();
       if (typeof loft.IsDone === "function" && !loft.IsDone()) {
         throw new Error("Лофт: OCCT не смог построить переход между контурами");
@@ -603,22 +604,18 @@ export function occtBuildRevolveStep(
   return occtBuildWith({ kind: "revolve", rings, axis, angleDeg }, cutRings, fillet, chamfer, occtWriteStep);
 }
 
-/** Лофт → текст STEP через ThruSections + STEPControl_Writer. */
+/** Лофт (N сечений с z-позициями) → текст STEP через ThruSections + STEPControl_Writer. */
 export function occtBuildLoftStep(
-  bottom: Ring,
-  top: Ring,
-  depth: number
+  sections: Array<{ ring: Ring; z: number }>
 ): string {
-  return occtBuildWith({ kind: "loft", bottom, top, depth }, null, 0, 0, occtWriteStep);
+  return occtBuildWith({ kind: "loft", sections }, null, 0, 0, occtWriteStep);
 }
 
-/** Лофт → текст IGES через ThruSections + IGESControl_Writer. */
+/** Лофт (N сечений с z-позициями) → текст IGES через ThruSections + IGESControl_Writer. */
 export function occtBuildLoftIges(
-  bottom: Ring,
-  top: Ring,
-  depth: number
+  sections: Array<{ ring: Ring; z: number }>
 ): string {
-  return occtBuildWith({ kind: "loft", bottom, top, depth }, null, 0, 0, occtWriteIges);
+  return occtBuildWith({ kind: "loft", sections }, null, 0, 0, occtWriteIges);
 }
 
 function occtWriteStep(O: Occt, T: TrashFn, shape: any): string {

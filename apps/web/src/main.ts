@@ -27,7 +27,8 @@ import {
   suppressFeature,
   updateParameters,
   type FeatureGraph,
-  type PatternInstance
+  type PatternInstance,
+  type FeatureNode
 } from "@mechcraft/feature-graph";
 import { parseProject, serializeProject, type ProjectDoc } from "@mechcraft/project-format";
 import { buildDrawing, drawingToPdf, type DrawingDoc, type Seg2, type ViewId } from "@mechcraft/hlr";
@@ -89,6 +90,7 @@ app.innerHTML = `
         </div>
         <div class="btnrow">
           <button id="addCut" disabled>+ Вырез</button>
+          <button id="addSection" hidden>+ Сечение</button>
           <button id="addHole" disabled>+ Отверстие</button>
           <button id="addPattern" title="Массив отверстий или выреза: линейный (шаг dx/dy) или круговой (центр + угол)" disabled>+ Массив</button>
         </div>
@@ -186,6 +188,7 @@ app.innerHTML = `
         <div class="rowfield" id="revolveField" hidden>Ось <select id="revolveAxis" aria-label="Ось вращения"><option value="y">Y</option><option value="x">X</option></select> Угол, ° <input id="revolveAngle" type="number" min="1" max="360" step="5" value="360"></div>
         <div class="rowfield" id="filletField" hidden title="Скругление всех рёбер (OCCT)">Скругление, мм <input id="fillet" type="number" min="0" step="0.5" value="0"></div>
         <div class="rowfield" id="chamferField" hidden title="Фаска всех рёбер (OCCT); взаимоисключительно со скруглением">Фаска, мм <input id="chamfer" type="number" min="0" step="0.5" value="0"></div>
+        <div class="rowfield" id="sectionZField" hidden title="Позиция сечения по высоте: между 0 и глубиной лофта">z сечения, мм <input id="sectionZ" type="number" min="0.1" step="0.5"></div>
         <div class="rowfield" id="cutDepthField" hidden title="0/пусто — вырез насквозь; &gt;0 — карманный вырез до этой глубины">Глубина выреза, мм <input id="cutDepth" type="number" min="0" step="0.5" placeholder="сквозь"></div>
         <div id="holeField" hidden title="Отверстия: X/Y в мм, диаметр, глубина от верха (0/пусто — насквозь)">
           <div class="small muted" style="margin:2px 0">Отверстия (X, Y, Ø, глуб.)</div>
@@ -362,6 +365,9 @@ let sketchCut: Sketch | null = null;
 /** Активный для редактирования эскиз: базовый (Эскиз 1) или вырез (Эскиз 2). */
 let sketch: Sketch = sketchBase;
 let editingCut = false;
+/** Секции многосекционного лофта: эскиз + id узла (z хранится в параметрах узла). */
+let sketchSections: Array<{ sketch: Sketch; nodeId: string }> = [];
+let editingSectionIdx: number | null = null;
 let graph: FeatureGraph = createFeatureGraph();
 let mode: "model" | "sketch" | "drawing" = "model";
 let tool: "select" | "line" | "rect" | "circle" | "arc" | "spline" | "bspline" | "superellipse" = "select";
@@ -728,13 +734,38 @@ function syncDepthInput(): void {
 }
 
 /** Переключает редактируемый эскиз: базовый (Эскиз 1) или вырез (Эскиз 2). */
-function setActiveSketch(cut: boolean): void {
+function setActiveSketch(cut: boolean, sectionIdx: number | null = null): void {
   editingCut = cut && sketchCut !== null;
-  sketch = editingCut && sketchCut ? sketchCut : sketchBase;
+  editingSectionIdx = cut || sectionIdx === null || !sketchSections[sectionIdx] ? null : sectionIdx;
+  sketch =
+    editingCut && sketchCut
+      ? sketchCut
+      : editingSectionIdx !== null
+        ? sketchSections[editingSectionIdx].sketch
+        : sketchBase;
   selection.clear();
   dimsSignature = "";
   syncVisibility();
   renderAll();
+}
+
+/** z сечения из параметров его узла. */
+function sectionZOf(nodeId: string): number {
+  const node = graph.nodes.find(n => n.id === nodeId);
+  return Number(node?.parameters.z ?? 0);
+}
+
+/** Секции лофта с найденными узлами графа. */
+function activeSections(): Array<{
+  e: { sketch: Sketch; nodeId: string };
+  node: FeatureNode;
+}> {
+  const out: Array<{ e: { sketch: Sketch; nodeId: string }; node: FeatureNode }> = [];
+  for (const e of sketchSections) {
+    const node = graph.nodes.find(n => n.id === e.nodeId);
+    if (node) out.push({ e, node });
+  }
+  return out;
 }
 
 function entityLabel(id: string): string {
@@ -821,6 +852,30 @@ function renderTree(): void {
       <button class="treeremove" data-remove="cut" title="Удалить вырез">✕</button>
     </div>`;
       }
+      if (n.kind === "section") {
+        const entry = sketchSections.find(e => e.nodeId === n.id);
+        if (!entry) return "";
+        const secIdx = sketchSections.indexOf(entry);
+        const z = sectionZOf(n.id);
+        const active = mode === "sketch" && editingSectionIdx === secIdx;
+        const filled =
+          entry.sketch.lines.length +
+          entry.sketch.circles.length +
+          (entry.sketch.arcs?.length ?? 0) +
+          (entry.sketch.splines?.length ?? 0) +
+          (entry.sketch.superellipses?.length ?? 0);
+        return `
+    <div class="treeitem ${active ? "active" : ""}" data-node="section-edit:${secIdx}">
+      <span>✏️ ${n.label}</span>
+      <span class="muted">${filled > 0 ? `${filled} элементов` : "пусто"}</span>
+    </div>
+    <div class="treeitem${n.suppressed ? " muted" : ""}" data-node="section-op:${secIdx}">
+      <span>◈ ${n.label} · z=${z} мм</span>
+      ${moveButtons(n.id)}
+      <button class="treemute" data-suppress="section:${n.id}" title="Подавить/включить сечение">${n.suppressed ? "○" : "●"}</button>
+      <button class="treeremove" data-remove="section:${n.id}" title="Удалить сечение">✕</button>
+    </div>`;
+      }
       if (n.kind === "hole") {
         const hp = holeParamsOf(n);
         return `<div class="treeitem${n.suppressed ? " muted" : ""}" data-node="hole">
@@ -868,6 +923,10 @@ function renderTree(): void {
       } else if (node === "sketch-cut") {
         setActiveSketch(true);
         setMode("sketch");
+      } else if (node && node.startsWith("section-edit:")) {
+        const idx = Number(node.slice("section-edit:".length));
+        setActiveSketch(false, idx);
+        setMode("sketch");
       } else if (node === "import") {
         setMode("model");
       } else setMode("model");
@@ -903,6 +962,24 @@ function renderTree(): void {
         const holeId =
           sep >= 0 ? removeRaw.slice(sep + 1) : graph.nodes.find(n => n.kind === "hole")?.id;
         if (holeId) removeHoleById(holeId);
+        return;
+      }
+      const removeRaw2 = btn.dataset.remove ?? "";
+      if (removeRaw2.startsWith("section:")) {
+        const nodeId = removeRaw2.slice("section:".length);
+        const entryIdx = sketchSections.findIndex(e => e.nodeId === nodeId);
+        const node = graph.nodes.find(n => n.id === nodeId);
+        if (!node || entryIdx < 0) return;
+        const res = removeFeature(graph, nodeId);
+        if (!res.removed) {
+          setStatus(res.reason ?? "Нельзя удалить операцию", "error");
+          return;
+        }
+        graph = res.graph;
+        sketchSections.splice(entryIdx, 1);
+        if (editingSectionIdx !== null) setActiveSketch(false);
+        rebuild();
+        setStatus("Сечение удалено.", "ok");
         return;
       }
       if (btn.dataset.remove !== "cut") return;
@@ -1104,6 +1181,17 @@ function syncOpControls(): void {
   opRevolve.title = "Вращение профиля вокруг оси эскиза";
   opLoft.title = "Лофт: линейный переход от профиля Эскиза 1 к профилю Эскиза 2";
   el<HTMLButtonElement>("#addCut").textContent = op === "loft" ? "+ Верхний профиль" : "+ Вырез";
+  const addSectionBtn = el<HTMLButtonElement>("#addSection");
+  addSectionBtn.hidden = op !== "loft" || sketchSections.length >= 8;
+  addSectionBtn.disabled = !inModel || op !== "loft";
+  addSectionBtn.title = "Добавить промежуточное сечение лофта со своей z-позицией";
+  const sectionZField = el<HTMLDivElement>("#sectionZField");
+  sectionZField.hidden = !(mode === "sketch" && editingSectionIdx !== null);
+  if (mode === "sketch" && editingSectionIdx !== null) {
+    const entry = sketchSections[editingSectionIdx];
+    const node = entry ? graph.nodes.find(n => n.id === entry.nodeId) : null;
+    if (node) el<HTMLInputElement>("#sectionZ").value = String(sectionZOf(node.id));
+  }
   const rv = revolveParam();
   revolveAxis.value = rv.axis;
   revolveAngle.value = String(rv.angleDeg);
@@ -1502,7 +1590,7 @@ function fitSketchView(): void {
 function setMode(next: "model" | "sketch" | "drawing"): void {
   if (mode === next) return;
   mode = next;
-  if (mode === "model" && editingCut) setActiveSketch(false);
+  if (mode === "model" && (editingCut || editingSectionIdx !== null)) setActiveSketch(false);
   cancelPending();
   tool = "select";
   controls.enableRotate = mode === "model";
@@ -1534,7 +1622,9 @@ function setMode(next: "model" | "sketch" | "drawing"): void {
     mode === "sketch"
       ? editingCut
         ? "Эскиз выреза: нарисуйте замкнутый контур — глубина: сквозь или карман (правая панель)."
-        : "Режим эскиза: рисуйте, выбирайте точки и накладывайте ограничения."
+        : editingSectionIdx !== null
+          ? "Сечение лофта: нарисуйте замкнутый контур; z задайте справа."
+          : "Режим эскиза: рисуйте, выбирайте точки и накладывайте ограничения."
       : mode === "drawing"
         ? `Чертёж построен: три вида по ГОСТ 2.305, масштаб ${drawingDoc?.scaleLabel ?? "1:1"}. «DXF чертежа» — экспорт, ESC — к модели.`
         : "Режим 3D: изменяйте размеры справа — тело пересоберётся."
@@ -1544,7 +1634,7 @@ function setMode(next: "model" | "sketch" | "drawing"): void {
 
 function syncVisibility(): void {
   const hasSolid = currentMeshData !== null;
-  const ghost = mode === "sketch" && editingCut && hasSolid;
+  const ghost = mode === "sketch" && (editingCut || editingSectionIdx !== null) && hasSolid;
   sketchGroup.visible = mode === "sketch" || !hasSolid;
   if (solidMesh) {
     solidMesh.visible = mode === "model" || ghost;
@@ -2296,7 +2386,14 @@ function applyMesh(data: MeshData): void {
 // --- История (отмена/повтор) ---
 
 function stateSnapshot(): string {
-  return JSON.stringify({ sketch: sketchBase, sketchCut, graph, material });
+  return JSON.stringify({
+    sketch: sketchBase,
+    sketchCut,
+    sketchSections,
+    editingSectionIdx,
+    graph,
+    material
+  });
 }
 
 function commitHistory(): void {
@@ -2324,6 +2421,8 @@ function restoreHistory(index: number): void {
   const state = JSON.parse(history[index]) as {
     sketch: Sketch;
     sketchCut?: Sketch | null;
+    sketchSections?: Array<{ sketch: Sketch; nodeId: string }>;
+    editingSectionIdx?: number | null;
     graph: FeatureGraph;
     material?: string;
   };
@@ -2331,8 +2430,22 @@ function restoreHistory(index: number): void {
   historyIndex = index;
   sketchBase = state.sketch;
   sketchCut = state.sketchCut ?? null;
+  sketchSections = (state.sketchSections ?? []).map(x => ({
+    sketch: x.sketch,
+    nodeId: x.nodeId
+  }));
+  editingSectionIdx =
+    typeof state.editingSectionIdx === "number" &&
+    sketchSections[state.editingSectionIdx] !== undefined
+      ? state.editingSectionIdx
+      : null;
   editingCut = editingCut && sketchCut !== null;
-  sketch = editingCut && sketchCut ? sketchCut : sketchBase;
+  sketch =
+    editingCut && sketchCut
+      ? sketchCut
+      : editingSectionIdx !== null
+        ? sketchSections[editingSectionIdx].sketch
+        : sketchBase;
   graph = state.graph;
   if (state.material && MATERIALS[state.material]) {
     material = state.material;
@@ -2491,7 +2604,29 @@ function rebuildCore(): void {
       if (topLoops.length > 1) {
         loftExtraWarn.push("в верхнем профиле лофта используется только внешний контур");
       }
-      result = kernel.loftProfile(loops[0], topLoops[0], depth);
+      const usable = activeSections();
+      const activeSecs = usable.filter(x => !x.node.suppressed);
+      const mutedSecs = usable.length - activeSecs.length;
+      if (mutedSecs > 0) {
+        loftExtraWarn.push(`отключённых сечений пропущено: ${mutedSecs}`);
+      }
+      if (activeSecs.length > 0) {
+        const secLoops: ProfileLoop[] = [loops[0]];
+        const zs: number[] = [0];
+        for (const { e, node } of activeSecs) {
+          const { loops: secLoopsExtracted } = extractProfileLoops(e.sketch);
+          if (secLoopsExtracted.length === 0) {
+            throw new Error(`Сечение «${node.label}» пусто — нарисуйте замкнутый контур`);
+          }
+          secLoops.push(secLoopsExtracted[0]);
+          zs.push(sectionZOf(node.id));
+        }
+        secLoops.push(topLoops[0]);
+        zs.push(depth);
+        result = kernel.loftProfileSections(secLoops, zs);
+      } else {
+        result = kernel.loftProfile(loops[0], topLoops[0], depth);
+      }
     } else if (op === "revolve") {
       result = kernel.revolveProfile(
         [...loops, ...throughHoleLoops()],
@@ -2530,9 +2665,9 @@ function rebuildCore(): void {
     }
     const cutDepthNow = cutDepthParam();
     const cutNote = op === "loft"
-      ? cutNode && !cutNode.suppressed
-        ? " · верхний профиль готов"
-        : " · верхний профиль отсутствует"
+      ? (cutNode && !cutNode.suppressed
+          ? ` · верхний профиль готов${sketchSections.length > 0 ? ` · сечений: ${sketchSections.length}` : ""}`
+          : " · верхний профиль отсутствует")
       : cutLoops.length > 0
         ? ` · вырезов: ${cutLoops.length}${cutDepthNow > 0 && op === "prism" ? `, карманный ${cutDepthNow} мм` : ""}`
         : cutNode && cutNode.suppressed
@@ -2593,7 +2728,12 @@ function currentProject(): ProjectDoc {
     material,
     sketches: [
       { id: "sketch-1", name: "Эскиз 1", ...sketchBase },
-      ...(sketchCut ? [{ id: "sketch-2", name: "Эскиз 2 · вырез", ...sketchCut }] : [])
+      ...(sketchCut ? [{ id: "sketch-2", name: "Эскиз 2 · вырез", ...sketchCut }] : []),
+      ...sketchSections.map(e => ({
+        id: e.nodeId,
+        name: `Сечение ${e.nodeId.replace("section-", "")}`,
+        ...e.sketch
+      }))
     ],
     features: graph.nodes.map(n => ({ ...n, dependsOn: [...n.dependsOn] }))
   };
@@ -2632,6 +2772,8 @@ function newProject(): void {
   cancelPending();
   sketchBase = createSketch();
   sketchCut = null;
+  sketchSections = [];
+  editingSectionIdx = null;
   editingCut = false;
   sketch = sketchBase;
   graph = baseGraph();
@@ -2675,6 +2817,21 @@ function applyProject(doc: ProjectDoc, migratedFrom?: number): void {
         constraints: cutDoc.constraints.map(c => ({ ...c, targets: [...c.targets] }))
       }
     : null;
+  sketchSections = doc.sketches
+    .filter(sd => sd.id.startsWith("section-"))
+    .map(sd => ({
+      sketch: {
+        points: sd.points.map(q => ({ ...q })),
+        lines: sd.lines.map(l => ({ ...l })),
+        circles: sd.circles.map(c => ({ ...c })),
+        arcs: (sd.arcs ?? []).map(a => ({ ...a })),
+        splines: (sd.splines ?? []).map(q => ({ ...q, points: [...q.points] })),
+        superellipses: (sd.superellipses ?? []).map(q => ({ ...q })),
+        constraints: sd.constraints.map(c => ({ ...c, targets: [...c.targets] }))
+      },
+      nodeId: sd.id
+    }));
+  editingSectionIdx = null;
   editingCut = false;
   sketch = sketchBase;
   let nodes = doc.features.map(n => ({ ...n, dependsOn: [...n.dependsOn] }));
@@ -3034,6 +3191,34 @@ el<HTMLButtonElement>("#addCut").addEventListener("click", () => {
     "ok"
   );
 });
+el<HTMLButtonElement>("#addSection").addEventListener("click", () => {
+  if (currentOp() !== "loft") return;
+  const extrudeId = graph.nodes.find(n => n.kind === "extrude" || n.kind === "body")?.id ?? "extrude-1";
+  const depth = extrudeDepth();
+  const idx = sketchSections.length;
+  const z = Math.round(((idx + 1) * depth / (idx + 2)) * 100) / 100;
+  const nodeId = `section-${idx + 1}`;
+  let k = sketchSections.length + 1;
+  let unique = nodeId;
+  while (graph.nodes.some(n => n.id === unique)) unique = `section-${++k}`;
+  sketchSections.push({ sketch: createSketch(), nodeId: unique });
+  graph = insertFeature(
+    graph,
+    {
+      id: unique,
+      kind: "section",
+      label: `Сечение ${k}`,
+      parameters: { z },
+      dependsOn: [extrudeId],
+      suppressed: false
+    },
+    graph.nodes.find(n => n.kind === "cut")?.id ?? extrudeId
+  );
+  setActiveSketch(false, sketchSections.length - 1);
+  rebuild();
+  setMode("sketch");
+  setStatus(`Сечение ${k} на z=${z} мм: нарисуйте замкнутый контур.`, "ok");
+});
 el<HTMLButtonElement>("#addHole").addEventListener("click", () => {
   const extrudeId = graph.nodes.find(n => n.kind === "extrude" || n.kind === "body")?.id ?? "extrude-1";
   let idx = 1;
@@ -3205,6 +3390,19 @@ depthInput.addEventListener("input", () => {
   const node = graph.nodes.find(n => n.kind === "extrude" || n.kind === "body");
   if (!node) return;
   graph = updateParameters(graph, node.id, { depth: value });
+
+el<HTMLInputElement>("#sectionZ").addEventListener("change", () => {
+  if (editingSectionIdx === null) return;
+  const entry = sketchSections[editingSectionIdx];
+  const node = entry ? graph.nodes.find(n => n.id === entry.nodeId) : null;
+  if (!node) return;
+  const depth = extrudeDepth();
+  const z = Number(el<HTMLInputElement>("#sectionZ").value);
+  if (!Number.isFinite(z)) return;
+  node.parameters.z = Math.max(0.1, Math.min(depth - 0.1, z));
+  rebuild();
+  setStatus(`Сечение: z=${node.parameters.z} мм.`, "ok");
+});
   rebuild();
 });
 taperInput.addEventListener("input", () => {
@@ -3814,7 +4012,19 @@ el<HTMLButtonElement>("#exportStep").addEventListener("click", () => {
         throw new Error("Верхний профиль лофта пуст — нарисуйте замкнутый контур в Эскизе 2");
       }
       const step = kernel.exportStep([], [], extrudeDepth(), {
-        loft: { bottom: loops[0], top: loftTop[0] }
+        loft: {
+          bottom: loops[0],
+          top: loftTop[0],
+          sections: activeSections()
+            .filter(x => !x.node.suppressed)
+            .map(x => {
+              const { loops: secL } = extractProfileLoops(x.e.sketch);
+              if (secL.length === 0) {
+                throw new Error(`Сечение «${x.node.label}» пусто — экспорт невозможен`);
+              }
+              return { loop: secL[0], z: sectionZOf(x.node.id) };
+            })
+        }
       });
       download(new Blob([step], { type: "application/step" }), "mechcraft-loft.step");
       const kb = Math.max(1, Math.round(step.length / 1024));
@@ -3864,7 +4074,19 @@ el<HTMLButtonElement>("#exportIges").addEventListener("click", () => {
         throw new Error("Верхний профиль лофта пуст — нарисуйте замкнутый контур в Эскизе 2");
       }
       const iges = kernel.exportIges([], [], extrudeDepth(), {
-        loft: { bottom: loops[0], top: loftTop[0] }
+        loft: {
+          bottom: loops[0],
+          top: loftTop[0],
+          sections: activeSections()
+            .filter(x => !x.node.suppressed)
+            .map(x => {
+              const { loops: secL } = extractProfileLoops(x.e.sketch);
+              if (secL.length === 0) {
+                throw new Error(`Сечение «${x.node.label}» пусто — экспорт невозможен`);
+              }
+              return { loop: secL[0], z: sectionZOf(x.node.id) };
+            })
+        }
       });
       download(new Blob([iges], { type: "application/iges" }), "mechcraft-loft.iges");
       const kb = Math.max(1, Math.round(iges.length / 1024));
@@ -3894,6 +4116,8 @@ el<HTMLButtonElement>("#exportIges").addEventListener("click", () => {
 function seedDemo(): void {
   sketchBase = createSketch();
   sketchCut = null;
+  sketchSections = [];
+  editingSectionIdx = null;
   editingCut = false;
   sketch = sketchBase;
   const p0 = { id: "p0", x: 0, y: 0, fixed: true };

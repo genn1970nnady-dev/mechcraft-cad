@@ -123,7 +123,12 @@ export interface ExportStepOptions extends ExtrudeOptions {
    * BRepOffsetAPI_ThruSections, ruled). bottom/top — нижний и верхний
    * профили; baseLoops/cutLoops при этом игнорируются.
    */
-  loft?: { bottom: ProfileLoop; top: ProfileLoop };
+  loft?: {
+    bottom: ProfileLoop;
+    top: ProfileLoop;
+    /** Промежуточные сечения со своими z (0 < z < глубина). */
+    sections?: Array<{ loop: ProfileLoop; z: number }>;
+  };
   /**
    * Вырезы/отверстия со своими глубинами (приоритет над cutLoops+cutDepth):
    * при экспорте каждый контур становится инструментом своей глубины.
@@ -145,6 +150,13 @@ export interface CadKernel {
    * профилях лофта не поддерживаются.
    */
   loftProfile(bottom: ProfileLoop, top: ProfileLoop, depth: number): ExtrudeResult;
+  /**
+   * Многосекционный лофт: решётка по N замкнутым контурам с явными
+   * z-позициями (zs[0]=0, строго возрастают). Контур i расположен на zs[i];
+   * все кольца ресемплируются до общего числа точек, крышки — на первом
+   * и последнем сечении.
+   */
+  loftProfileSections(loops: ProfileLoop[], zs: number[]): ExtrudeResult;
   /**
    * Сквозной вырез (planar boolean): базовый профиль минус контуры выреза.
    * Каждый контур выреза вырезается насквозь (0..depth). Точная операция
@@ -772,12 +784,26 @@ function runExport(
         if (Math.abs(signedArea(rawA)) < 1e-9 || Math.abs(signedArea(rawB)) < 1e-9) {
           throw new Error("Лофт: оба профиля должны быть замкнутыми ненулевыми контурами");
         }
-        const m = Math.max(rawA.length, rawB.length);
-        const bottom = resampleLoop(rawA, m);
-        const top = resampleLoop(rawB, m);
+        // Все секции — до общего числа точек (соответствие вершин по длине дуги)
+        const midRaw = (loftSpec.sections ?? []).map(sec => ({
+          raw: toCcw(loopToRing(sec.loop)),
+          z: Number(sec.z)
+        }));
+        const allRaw = [rawA, ...midRaw.map(x => x.raw), rawB];
+        for (let i = 0; i < midRaw.length; i++) {
+          const z = midRaw[i].z;
+          if (!Number.isFinite(z) || z <= 0 || z >= depth) {
+            throw new Error("Лофт: z промежуточных сечений должен быть между 0 и глубиной");
+          }
+        }
+        let m = 0;
+        for (const r of allRaw) m = Math.max(m, r.length);
+        const rings = allRaw.map(r => resampleLoop(r, m));
+        const zs = [0, ...midRaw.map(x => x.z), depth];
+        const sections = rings.map((ring, i) => ({ ring: ring as Array<[number, number]>, z: zs[i] }));
         return kind === "step"
-          ? occtBuildLoftStep(bottom, top, depth)
-          : occtBuildLoftIges(bottom, top, depth);
+          ? occtBuildLoftStep(sections)
+          : occtBuildLoftIges(sections);
       }
       const warnings: string[] = [];
       const prepared = prepareLoops(baseLoops, warnings);
@@ -964,6 +990,122 @@ function buildWithCutSpecs(
   return { mesh, outlineCount, holeCount, warnings };
 }
 
+export /**
+ * Общий путь лофта: N секций с z-позициями. Все контуры полигонизуются
+ * (окружность → 64-угольник), нормализуются в CCW и ресемплируются до
+ * общего числа точек по длине дуги; крышки на первом/последнем сечении,
+ * боковая решётка — квады между соседними кольцами (нормали из cross).
+ */
+function loftSections(loops: ProfileLoop[], zs: number[]): ExtrudeResult {
+  const warnings: string[] = [];
+  if (loops.length !== zs.length || loops.length < 2) {
+    throw new Error("Лофт: нужно минимум два сечения с z-позициями для каждого");
+  }
+  if (!(Number.isFinite(zs[0]) && Math.abs(zs[0]) < 1e-9)) {
+    throw new Error("Лофт: первое сечение должно стоять на z=0");
+  }
+  for (let i = 1; i < zs.length; i++) {
+    if (!Number.isFinite(zs[i]) || zs[i] <= zs[i - 1] + 1e-9) {
+      throw new Error("Лофт: z-позиции сечений должны строго возрастать");
+    }
+  }
+  const toCcw = (ring: Array<[number, number]>): Array<[number, number]> =>
+    signedArea(ring) < 0 ? ring.slice().reverse() : ring;
+  const raw = loops.map(l => toCcw(loopToRing(l)));
+  for (let i = 0; i < raw.length; i++) {
+    if (Math.abs(signedArea(raw[i])) < 1e-9) {
+      throw new Error(`Лофт: сечение ${i + 1} — не замкнутый ненулевой контур`);
+    }
+  }
+  // Ресемпл всех колец до общего числа точек — соответствие по длине дуги
+  let m = 0;
+  for (const r of raw) m = Math.max(m, r.length);
+  const rings = raw.map(r => resampleLoop(r, m));
+
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const indices: number[] = [];
+
+  // --- Крышки: earcut по первому (−Z) и последнему (+Z) кольцам ---
+  const capOf = (ring: Array<[number, number]>, z: number, dir: 1 | -1): void => {
+    const flat: number[] = [];
+    for (const [x, y] of ring) flat.push(x, y);
+    const local = earcut(flat, [], 2);
+    let triArea = 0;
+    for (let t = 0; t + 2 < local.length; t += 3) {
+      const ax = flat[local[t] * 2], ay = flat[local[t] * 2 + 1];
+      const bx = flat[local[t + 1] * 2], by = flat[local[t + 1] * 2 + 1];
+      const cx = flat[local[t + 2] * 2], cy = flat[local[t + 2] * 2 + 1];
+      triArea += Math.abs(0.5 * ((bx - ax) * (cy - ay) - (by - ay) * (cx - ax)));
+    }
+    const geomArea = Math.abs(signedArea(ring));
+    if (geomArea > 1e-9 && Math.abs(triArea - geomArea) > geomArea * 0.002) {
+      warnings.push(
+        "Контур лофта триангулирован с расхождением — вероятно, самопересекается; объём недостоверен"
+      );
+    }
+    const base = positions.length / 3;
+    for (const [x, y] of ring) {
+      positions.push(x, y, z);
+      normals.push(0, 0, dir);
+    }
+    for (let t = 0; t + 2 < local.length; t += 3) {
+      const a = base + local[t];
+      const b = base + local[t + 1];
+      const c = base + local[t + 2];
+      if (dir === 1) indices.push(a, b, c);
+      else indices.push(a, c, b);
+    }
+  };
+  capOf(rings[0], zs[0], -1);
+  capOf(rings[rings.length - 1], zs[zs.length - 1], 1);
+
+  // --- Боковая решётка: квады между соседними кольцами ---
+  for (let sec = 0; sec + 1 < rings.length; sec++) {
+    const lo = rings[sec];
+    const hi = rings[sec + 1];
+    const zLo = zs[sec];
+    const dz = zs[sec + 1] - zs[sec];
+    for (let i = 0; i < m; i++) {
+      const i2 = (i + 1) % m;
+      const [ax1, ay1] = lo[i];
+      const [ax2, ay2] = lo[i2];
+      const [bx1, by1] = hi[i];
+      const [bx2, by2] = hi[i2];
+      const e1x = ax2 - ax1, e1y = ay2 - ay1, e1z = 0;
+      const e2x = bx1 - ax1, e2y = by1 - ay1, e2z = dz;
+      let nx = e1y * e2z - e1z * e2y;
+      let ny = e1z * e2x - e1x * e2z;
+      let nz = e1x * e2y - e1y * e2x;
+      const nlen = Math.hypot(nx, ny, nz);
+      if (nlen > 1e-12) {
+        nx /= nlen;
+        ny /= nlen;
+        nz /= nlen;
+      } else {
+        nx = 1;
+        ny = 0;
+        nz = 0;
+      }
+      const base = positions.length / 3;
+      positions.push(ax1, ay1, zLo, ax2, ay2, zLo, bx2, by2, zLo + dz, bx1, by1, zLo + dz);
+      for (let k = 0; k < 4; k++) normals.push(nx, ny, nz);
+      indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
+    }
+  }
+
+  return {
+    mesh: {
+      positions: Float32Array.from(positions),
+      normals: Float32Array.from(normals),
+      indices: Uint32Array.from(indices)
+    },
+    outlineCount: 1,
+    holeCount: 0,
+    warnings
+  };
+}
+
 export function createLocalKernel(): CadKernel {
   return {
     status(): KernelStatus {
@@ -1013,101 +1155,11 @@ export function createLocalKernel(): CadKernel {
     },
 
     loftProfile(bottom: ProfileLoop, top: ProfileLoop, depth: number): ExtrudeResult {
-      const warnings: string[] = [];
-      assertDepth(depth);
-      const toCcw = (ring: Array<[number, number]>): Array<[number, number]> =>
-        signedArea(ring) < 0 ? ring.slice().reverse() : ring;
-      const rawA = toCcw(loopToRing(bottom));
-      const rawB = toCcw(loopToRing(top));
-      if (Math.abs(signedArea(rawA)) < 1e-9 || Math.abs(signedArea(rawB)) < 1e-9) {
-        throw new Error("Лофт: оба профиля должны быть замкнутыми ненулевыми контурами");
-      }
-      // Ресемпл до общего числа точек — соответствие по длине дуги от первой вершины
-      const m = Math.max(rawA.length, rawB.length);
-      const ringA = resampleLoop(rawA, m);
-      const ringB = resampleLoop(rawB, m);
+      return loftSections([bottom, top], [0, depth]);
+    },
 
-      const positions: number[] = [];
-      const normals: number[] = [];
-      const indices: number[] = [];
-
-      // --- Крышки: earcut по кольцам, нижняя — CW сверху (нормаль −Z) ---
-      const capOf = (ring: Array<[number, number]>, flip: boolean): void => {
-        const flat: number[] = [];
-        for (const [x, y] of ring) flat.push(x, y);
-        const local = earcut(flat, [], 2);
-        // сверка площади триангуляции (самопересечение → предупреждение)
-        let triArea = 0;
-        for (let t = 0; t + 2 < local.length; t += 3) {
-          const ax = flat[local[t] * 2], ay = flat[local[t] * 2 + 1];
-          const bx = flat[local[t + 1] * 2], by = flat[local[t + 1] * 2 + 1];
-          const cx = flat[local[t + 2] * 2], cy = flat[local[t + 2] * 2 + 1];
-          triArea += Math.abs(0.5 * ((bx - ax) * (cy - ay) - (by - ay) * (cx - ax)));
-        }
-        const geomArea = Math.abs(signedArea(ring));
-        if (geomArea > 1e-9 && Math.abs(triArea - geomArea) > geomArea * 0.002) {
-          warnings.push(
-            "Контур лофта триангулирован с расхождением — вероятно, самопересекается; объём недостоверен"
-          );
-        }
-        const z = flip ? depth : 0;
-        const nz = flip ? 1 : -1;
-        const base = positions.length / 3;
-        for (const [x, y] of ring) {
-          positions.push(x, y, z);
-          normals.push(0, 0, nz);
-        }
-        for (let t = 0; t + 2 < local.length; t += 3) {
-          const a = base + local[t];
-          const b = base + local[t + 1];
-          const c = base + local[t + 2];
-          // нижняя крышка — разворот (CW сверху), верхняя — как есть (CCW)
-          if (flip) indices.push(a, b, c);
-          else indices.push(a, c, b);
-        }
-      };
-      capOf(ringA, false);
-      capOf(ringB, true);
-
-      // --- Боковая решётка: квад между соответствующими точками колец ---
-      for (let i = 0; i < m; i++) {
-        const i2 = (i + 1) % m;
-        const [ax1, ay1] = ringA[i];
-        const [ax2, ay2] = ringA[i2];
-        const [bx1, by1] = ringB[i];
-        const [bx2, by2] = ringB[i2];
-        // нормаль: cross(нижнее ребро, боковое ребро) — как у скошенных стенок
-        const e1x = ax2 - ax1, e1y = ay2 - ay1, e1z = 0;
-        const e2x = bx1 - ax1, e2y = by1 - ay1, e2z = depth;
-        let nx = e1y * e2z - e1z * e2y;
-        let ny = e1z * e2x - e1x * e2z;
-        let nz = e1x * e2y - e1y * e2x;
-        const nlen = Math.hypot(nx, ny, nz);
-        if (nlen > 1e-12) {
-          nx /= nlen;
-          ny /= nlen;
-          nz /= nlen;
-        } else {
-          nx = 1;
-          ny = 0;
-          nz = 0;
-        }
-        const base = positions.length / 3;
-        positions.push(ax1, ay1, 0, ax2, ay2, 0, bx2, by2, depth, bx1, by1, depth);
-        for (let k = 0; k < 4; k++) normals.push(nx, ny, nz);
-        indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
-      }
-
-      return {
-        mesh: {
-          positions: Float32Array.from(positions),
-          normals: Float32Array.from(normals),
-          indices: Uint32Array.from(indices)
-        },
-        outlineCount: 1,
-        holeCount: 0,
-        warnings
-      };
+    loftProfileSections(loops: ProfileLoop[], zs: number[]): ExtrudeResult {
+      return loftSections(loops, zs);
     },
 
     extrudeProfileWithCuts(
