@@ -2306,5 +2306,77 @@ try {
 }
 check("конусность 90° → отказ диапазона", tpThrew, "throw");
 
+// ---------------------------------------------------------------------------
+console.log("12. Лофт (loftProfile: решётка между двумя контурами)");
+// ---------------------------------------------------------------------------
+await initOcct();
+const lfKernel = kernel;
+const lfSq20 = { kind: "polygon", points: [[0, 0], [20, 0], [20, 20], [0, 20]] };
+const lfSq10 = { kind: "polygon", points: [[5, 5], [15, 5], [15, 15], [5, 15]] };
+
+// Подобные квадраты 20→10 (один центроид), h=10: точная усечённая пирамида
+const lfExp = (10 / 3) * (400 + 100 + Math.sqrt(400 * 100));
+const lfR = lfKernel.loftProfile(lfSq20, lfSq10, 10);
+const lfVol = lfKernel.measure(lfR.mesh).volume;
+check("лофт квадраты 20→10, h=10: объём усечённой пирамиды",
+  Math.abs(lfVol - lfExp) < 0.01 && lfR.warnings.length === 0,
+  `vol=${lfVol.toFixed(4)} exp=${lfExp.toFixed(4)}`);
+
+// Окружности Ø20→Ø10, h=12: радиус линеен по z → площадь квадратична →
+// правило Симпсона по 64-угольникам точно
+{
+  const lfN = 64;
+  const lfArea = (R) => 0.5 * lfN * R * R * Math.sin((2 * Math.PI) / lfN);
+  const lfExpC = (12 / 6) * (lfArea(10) + 4 * lfArea(7.5) + lfArea(5));
+  const lfRc = lfKernel.loftProfile(
+    { kind: "circle", center: [0, 0], r: 10 },
+    { kind: "circle", center: [0, 0], r: 5 },
+    12
+  );
+  const lfVolC = lfKernel.measure(lfRc.mesh).volume;
+  check("лофт окружности Ø20→Ø10, h=12: Симпсон по 64-угольникам",
+    Math.abs(lfVolC - lfExpC) < 0.05,
+    `vol=${lfVolC.toFixed(4)} exp=${lfExpC.toFixed(4)}`);
+}
+
+// Регрессия: одинаковые контуры → призма
+const lfRp = lfKernel.loftProfile(lfSq20, lfSq20, 10);
+check("лофт одинаковых квадратов → призма 4000",
+  Math.abs(lfKernel.measure(lfRp.mesh).volume - 4000) < 1e-6, "regression");
+
+// Ориентация: CW-вход нормализуется (результат совпадает с CCW)
+const lfCw = { kind: "polygon", points: [[0, 20], [20, 20], [20, 0], [0, 0]] };
+const lfRw = lfKernel.loftProfile(lfCw, lfSq10, 10);
+check("лофт: CW-ориентация входа нормализуется",
+  Math.abs(lfKernel.measure(lfRw.mesh).volume - lfExp) < 0.01, "ccw normalize");
+
+// Ресемпл по длине дуги: квадрат и круг (разное число вершин) строятся,
+// объём строго между A_min·h и A_max·h (монотонная интерполяция сечений)
+const lfRm = lfKernel.loftProfile(lfSq20, { kind: "circle", center: [10, 10], r: 8 }, 10);
+const lfVolM = lfKernel.measure(lfRm.mesh).volume;
+check("лофт квадрат→круг: объём между сечениями",
+  lfVolM > 1000 + 1 && lfVolM < 4000 - 1,
+  `vol=${lfVolM.toFixed(2)}`);
+
+// Валидация: нулевая глубина и вырожденный контур → отказы
+let lfThrew = false;
+try {
+  lfKernel.loftProfile(lfSq20, lfSq10, 0);
+} catch {
+  lfThrew = true;
+}
+check("лофт: глубина 0 → отказ", lfThrew, "throw");
+lfThrew = false;
+try {
+  lfKernel.loftProfile(
+    { kind: "polygon", points: [[0, 0], [10, 0], [10, 1e-12]] },
+    lfSq10,
+    10
+  );
+} catch {
+  lfThrew = true;
+}
+check("лофт: вырожденный контур → отказ", lfThrew, "throw");
+
 console.log(`Итого: ${passed} ok, ${failed} fail`);
 if (failed > 0) process.exit(1);

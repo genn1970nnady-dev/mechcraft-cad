@@ -131,6 +131,13 @@ export interface CadKernel {
    */
   extrudeProfile(loops: ProfileLoop[], depth: number, options?: ExtrudeOptions): ExtrudeResult;
   /**
+   * Лофт: линейный переход (решётка) между двумя замкнутыми контурами —
+   * нижний на z=0, верхний на z=depth. Контуры ресемплируются по длине дуги
+   * до общего числа точек; ориентация нормализуется (CCW). Отверстия в
+   * профилях лофта не поддерживаются.
+   */
+  loftProfile(bottom: ProfileLoop, top: ProfileLoop, depth: number): ExtrudeResult;
+  /**
    * Сквозной вырез (planar boolean): базовый профиль минус контуры выреза.
    * Каждый контур выреза вырезается насквозь (0..depth). Точная операция
    * для призматических тел (2.5D). Позже заменится B-rep-ядром (OCCT).
@@ -501,6 +508,42 @@ function concatMeshes(a: MeshData, b: MeshData): MeshData {
     indices[a.indices.length + i] = b.indices[i] + base;
   }
   return { positions, normals, indices };
+}
+
+// --- Лофт: решётка между двумя контурами ---
+
+/** Полигонизация контура для лофта: окружность → 64-угольник, полигон → как есть. */
+function loopToRing(loop: ProfileLoop): Array<[number, number]> {
+  return loop.kind === "circle" ? circleToPolygon(loop.center, loop.r) : loop.points;
+}
+
+/** Ресемпл замкнутого кольца до m точек с равным шагом по длине дуги. */
+function resampleLoop(ring: Array<[number, number]>, m: number): Array<[number, number]> {
+  const n = ring.length;
+  const segLens: number[] = [];
+  let per = 0;
+  for (let i = 0; i < n; i++) {
+    const a = ring[i];
+    const b = ring[(i + 1) % n];
+    const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    segLens.push(len);
+    per += len;
+  }
+  const out: Array<[number, number]> = [];
+  for (let k = 0; k < m; k++) {
+    const target = (k * per) / m;
+    let acc = 0;
+    let i = 0;
+    while (i < n - 1 && acc + segLens[i] < target) {
+      acc += segLens[i];
+      i++;
+    }
+    const t = segLens[i] > 1e-12 ? (target - acc) / segLens[i] : 0;
+    const a = ring[i];
+    const b = ring[(i + 1) % n];
+    out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+  }
+  return out;
 }
 
 function buildPrism(
@@ -939,6 +982,104 @@ export function createLocalKernel(): CadKernel {
         return { mesh, outlineCount: 1, holeCount: region.holes.length, warnings };
       }
       return buildPrism([preparedToRegion(prepared)], depth, warnings, taperDeg);
+    },
+
+    loftProfile(bottom: ProfileLoop, top: ProfileLoop, depth: number): ExtrudeResult {
+      const warnings: string[] = [];
+      assertDepth(depth);
+      const toCcw = (ring: Array<[number, number]>): Array<[number, number]> =>
+        signedArea(ring) < 0 ? ring.slice().reverse() : ring;
+      const rawA = toCcw(loopToRing(bottom));
+      const rawB = toCcw(loopToRing(top));
+      if (Math.abs(signedArea(rawA)) < 1e-9 || Math.abs(signedArea(rawB)) < 1e-9) {
+        throw new Error("Лофт: оба профиля должны быть замкнутыми ненулевыми контурами");
+      }
+      // Ресемпл до общего числа точек — соответствие по длине дуги от первой вершины
+      const m = Math.max(rawA.length, rawB.length);
+      const ringA = resampleLoop(rawA, m);
+      const ringB = resampleLoop(rawB, m);
+
+      const positions: number[] = [];
+      const normals: number[] = [];
+      const indices: number[] = [];
+
+      // --- Крышки: earcut по кольцам, нижняя — CW сверху (нормаль −Z) ---
+      const capOf = (ring: Array<[number, number]>, flip: boolean): void => {
+        const flat: number[] = [];
+        for (const [x, y] of ring) flat.push(x, y);
+        const local = earcut(flat, [], 2);
+        // сверка площади триангуляции (самопересечение → предупреждение)
+        let triArea = 0;
+        for (let t = 0; t + 2 < local.length; t += 3) {
+          const ax = flat[local[t] * 2], ay = flat[local[t] * 2 + 1];
+          const bx = flat[local[t + 1] * 2], by = flat[local[t + 1] * 2 + 1];
+          const cx = flat[local[t + 2] * 2], cy = flat[local[t + 2] * 2 + 1];
+          triArea += Math.abs(0.5 * ((bx - ax) * (cy - ay) - (by - ay) * (cx - ax)));
+        }
+        const geomArea = Math.abs(signedArea(ring));
+        if (geomArea > 1e-9 && Math.abs(triArea - geomArea) > geomArea * 0.002) {
+          warnings.push(
+            "Контур лофта триангулирован с расхождением — вероятно, самопересекается; объём недостоверен"
+          );
+        }
+        const z = flip ? depth : 0;
+        const nz = flip ? 1 : -1;
+        const base = positions.length / 3;
+        for (const [x, y] of ring) {
+          positions.push(x, y, z);
+          normals.push(0, 0, nz);
+        }
+        for (let t = 0; t + 2 < local.length; t += 3) {
+          const a = base + local[t];
+          const b = base + local[t + 1];
+          const c = base + local[t + 2];
+          // нижняя крышка — разворот (CW сверху), верхняя — как есть (CCW)
+          if (flip) indices.push(a, b, c);
+          else indices.push(a, c, b);
+        }
+      };
+      capOf(ringA, false);
+      capOf(ringB, true);
+
+      // --- Боковая решётка: квад между соответствующими точками колец ---
+      for (let i = 0; i < m; i++) {
+        const i2 = (i + 1) % m;
+        const [ax1, ay1] = ringA[i];
+        const [ax2, ay2] = ringA[i2];
+        const [bx1, by1] = ringB[i];
+        const [bx2, by2] = ringB[i2];
+        // нормаль: cross(нижнее ребро, боковое ребро) — как у скошенных стенок
+        const e1x = ax2 - ax1, e1y = ay2 - ay1, e1z = 0;
+        const e2x = bx1 - ax1, e2y = by1 - ay1, e2z = depth;
+        let nx = e1y * e2z - e1z * e2y;
+        let ny = e1z * e2x - e1x * e2z;
+        let nz = e1x * e2y - e1y * e2x;
+        const nlen = Math.hypot(nx, ny, nz);
+        if (nlen > 1e-12) {
+          nx /= nlen;
+          ny /= nlen;
+          nz /= nlen;
+        } else {
+          nx = 1;
+          ny = 0;
+          nz = 0;
+        }
+        const base = positions.length / 3;
+        positions.push(ax1, ay1, 0, ax2, ay2, 0, bx2, by2, depth, bx1, by1, depth);
+        for (let k = 0; k < 4; k++) normals.push(nx, ny, nz);
+        indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
+      }
+
+      return {
+        mesh: {
+          positions: Float32Array.from(positions),
+          normals: Float32Array.from(normals),
+          indices: Uint32Array.from(indices)
+        },
+        outlineCount: 1,
+        holeCount: 0,
+        warnings
+      };
     },
 
     extrudeProfileWithCuts(

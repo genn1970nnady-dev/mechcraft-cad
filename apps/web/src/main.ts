@@ -95,6 +95,7 @@ app.innerHTML = `
         <div class="btnrow">
           <button id="opPrism" class="active">▭ Выдавливание</button>
           <button id="opRevolve">↻ Вращение</button>
+          <button id="opLoft">◈ Лофт</button>
         </div>
         <h2>Инструменты эскиза</h2>
         <div class="btnrow">
@@ -247,6 +248,7 @@ const chamferField = el<HTMLDivElement>("#chamferField");
 const chamferInput = el<HTMLInputElement>("#chamfer");
 const opPrism = el<HTMLButtonElement>("#opPrism");
 const opRevolve = el<HTMLButtonElement>("#opRevolve");
+const opLoft = el<HTMLButtonElement>("#opLoft");
 const fileInput = el<HTMLInputElement>("#fileInput");
 const dxfInput = el<HTMLInputElement>("#dxfInput");
 const stepInput = el<HTMLInputElement>("#stepInput");
@@ -803,13 +805,14 @@ function renderTree(): void {
       }
       if (n.kind === "cut") {
         if (!sketchCut) return "";
+        const loftMode = currentOp() === "loft";
         return `
     <div class="treeitem ${mode === "sketch" && editingCut ? "active" : ""}" data-node="sketch-cut">
-      <span>✏️ Эскиз 2 · вырез</span>
+      <span>${loftMode ? "✏️ Эскиз 2 · верхний профиль" : "✏️ Эскиз 2 · вырез"}</span>
       <span class="muted">${sketchSummary(cutLines, cutCircles, cutArcs, cutSplines, cutSes)}</span>
     </div>
     <div class="treeitem${n.suppressed ? " muted" : ""}" data-node="cut">
-      <span>✂️ ${n.label}${(() => {
+      <span>${loftMode ? "◈" : "✂️"} ${n.label}${loftMode ? " (верхний профиль)" : (() => {
         const cd = Number(n.parameters.cutDepth ?? 0);
         return cd > 0 ? ` (карманный ${cd} мм)` : " (сквозь)";
       })()}</span>
@@ -1072,9 +1075,10 @@ function renderReadout(): void {
   readoutEl.innerHTML = lines.join("<br>");
 }
 
-function currentOp(): "prism" | "revolve" {
+function currentOp(): "prism" | "revolve" | "loft" {
   const node = graph.nodes.find(n => n.kind === "extrude" || n.kind === "body");
-  return node?.parameters.operation === "revolve" ? "revolve" : "prism";
+  const op = node?.parameters.operation;
+  return op === "revolve" ? "revolve" : op === "loft" ? "loft" : "prism";
 }
 
 function revolveParam(): { axis: "x" | "y"; angleDeg: number } {
@@ -1087,14 +1091,18 @@ function revolveParam(): { axis: "x" | "y"; angleDeg: number } {
 
 function syncOpControls(): void {
   const op = currentOp();
-  depthField.hidden = op !== "prism";
+  depthField.hidden = op !== "prism" && op !== "loft";
   revolveField.hidden = op !== "revolve";
   opPrism.classList.toggle("active", op === "prism");
   opRevolve.classList.toggle("active", op === "revolve");
+  opLoft.classList.toggle("active", op === "loft");
   const inModel = mode === "model";
   opPrism.disabled = !inModel || op === "prism";
   opRevolve.disabled = !inModel || op === "revolve";
+  opLoft.disabled = !inModel || op === "loft";
   opRevolve.title = "Вращение профиля вокруг оси эскиза";
+  opLoft.title = "Лофт: линейный переход от профиля Эскиза 1 к профилю Эскиза 2";
+  el<HTMLButtonElement>("#addCut").textContent = op === "loft" ? "+ Верхний профиль" : "+ Вырез";
   const rv = revolveParam();
   revolveAxis.value = rv.axis;
   revolveAngle.value = String(rv.angleDeg);
@@ -2464,7 +2472,26 @@ function rebuildCore(): void {
     const rv = revolveParam();
     const cutsUsable = cutSpecs.length > 0;
     let result;
-    if (op === "revolve") {
+    const loftExtraWarn: string[] = [];
+    if (op === "loft") {
+      if (!sketchCut || cutNode?.suppressed) {
+        throw new Error(
+          "Для лофта нужен второй профиль — нажмите «+ Верхний профиль» и нарисуйте замкнутый контур"
+        );
+      }
+      const { loops: topLoops, issues: topIssues } = extractProfileLoops(sketchCut);
+      if (topLoops.length === 0) {
+        throw new Error("Верхний профиль лофта пуст — нарисуйте замкнутый контур в Эскизе 2");
+      }
+      if (topIssues.length > 0) loftExtraWarn.push(...topIssues);
+      if (loops.length > 1) {
+        loftExtraWarn.push("в нижнем профиле лофта используется только внешний контур");
+      }
+      if (topLoops.length > 1) {
+        loftExtraWarn.push("в верхнем профиле лофта используется только внешний контур");
+      }
+      result = kernel.loftProfile(loops[0], topLoops[0], depth);
+    } else if (op === "revolve") {
       result = kernel.revolveProfile(
         [...loops, ...throughHoleLoops()],
         { ...rv, fillet: filletParam(), chamfer: chamferParam() },
@@ -2486,7 +2513,7 @@ function rebuildCore(): void {
     syncVisibility();
     const dofText =
       solveResult.dof === 0 ? "эскиз полностью определён" : `свобод: ${solveResult.dof}`;
-    const warn = [...issues, ...result.warnings];
+    const warn = [...issues, ...result.warnings, ...loftExtraWarn];
     if (result.warnings.some(w => w.includes("Внешний контур пропущен"))) {
       modelExportBlock = "3D-экспорт запрещён: несколько отдельных контуров, тело построено не полностью. Разделите детали на проекты.";
     }
@@ -2501,11 +2528,15 @@ function rebuildCore(): void {
       );
     }
     const cutDepthNow = cutDepthParam();
-    const cutNote = cutLoops.length > 0
-      ? ` · вырезов: ${cutLoops.length}${cutDepthNow > 0 && op === "prism" ? `, карманный ${cutDepthNow} мм` : ""}`
-      : cutNode && cutNode.suppressed
-        ? " · вырез отключён"
-        : "";
+    const cutNote = op === "loft"
+      ? cutNode && !cutNode.suppressed
+        ? " · верхний профиль готов"
+        : " · верхний профиль отсутствует"
+      : cutLoops.length > 0
+        ? ` · вырезов: ${cutLoops.length}${cutDepthNow > 0 && op === "prism" ? `, карманный ${cutDepthNow} мм` : ""}`
+        : cutNode && cutNode.suppressed
+          ? " · вырез отключён"
+          : "";
     const holeNote = (() => {
       if (activeHoles.length === 0) return "";
       // При вращении применяются только сквозь-отверстия — показываем их.
@@ -2525,7 +2556,9 @@ function rebuildCore(): void {
     const opText =
       op === "revolve"
         ? `вращение ${rv.angleDeg}°, ось ${rv.axis}${cutNote}${holeNote}${filletNote}${chamferNote}`
-        : `${depth} мм${cutNote}${holeNote}${filletNote}${chamferNote}`;
+        : op === "loft"
+          ? `лофт ${depth} мм${cutNote}`
+          : `${depth} мм${cutNote}${holeNote}${filletNote}${chamferNote}`;
     setStatus(
       `Тело пересобрано: ${opText} · ${dofText}${warn.length ? ` · ⚠ ${warn.join("; ")}` : ""}`,
       "ok"
@@ -3196,6 +3229,16 @@ opRevolve.addEventListener("click", () => {
   rebuild();
 });
 
+opLoft.addEventListener("click", () => {
+  const node = graph.nodes.find(n => n.kind === "extrude" || n.kind === "body");
+  if (!node || currentOp() === "loft") return;
+  graph = updateParameters(graph, node.id, { operation: "loft" });
+  rebuild();
+  if (!sketchCut) {
+    setStatus("Лофт: нарисуйте нижний профиль в Эскизе 1, затем «+ Верхний профиль» — контур в Эскизе 2.", "ok");
+  }
+});
+
 revolveAxis.addEventListener("change", () => {
   const node = graph.nodes.find(n => n.kind === "extrude" || n.kind === "body");
   if (!node) return;
@@ -3756,6 +3799,10 @@ el<HTMLButtonElement>("#exportStep").addEventListener("click", () => {
       setStatus(`STEP экспортирован (из импорта): ${kb} КБ.`, "ok");
       return;
     }
+    if (currentOp() === "loft") {
+      setStatus("STEP-экспорт лофта не поддерживается — переключитесь на выдавливание или вращение.", "error");
+      return;
+    }
     const { loops } = extractProfileLoops(sketchBase);
     if (loops.length === 0) {
       setStatus("Нет контура для STEP-экспорта.", "error");
@@ -3788,6 +3835,10 @@ el<HTMLButtonElement>("#exportIges").addEventListener("click", () => {
       download(new Blob([iges], { type: "application/iges" }), "mechcraft-part.iges");
       const kb = Math.max(1, Math.round(iges.length / 1024));
       setStatus(`IGES экспортирован (из импорта): ${kb} КБ.`, "ok");
+      return;
+    }
+    if (currentOp() === "loft") {
+      setStatus("IGES-экспорт лофта не поддерживается — переключитесь на выдавливание или вращение.", "error");
       return;
     }
     const { loops } = extractProfileLoops(sketchBase);
