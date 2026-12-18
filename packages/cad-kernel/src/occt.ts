@@ -26,15 +26,26 @@ export function occtModule(): Occt | null {
   return oc;
 }
 
+/** Признак живого модуля: embind-привязки реально зарегистрированы. */
+function occtModuleValid(m: Occt | null): boolean {
+  return (
+    m !== null &&
+    typeof (m as unknown as Record<string, unknown>).BRepPrimAPI_MakeBox_1 === "function"
+  );
+}
+
 /** Ленивая идемпотентная инициализация OCCT. false = движок недоступен. */
 export function initOcct(): Promise<boolean> {
   if (initPromise) return initPromise;
   initPromise = (async () => {
-    try {
-      const g = globalThis as Record<string, any>;
-      const isNode =
-        typeof g.process?.versions?.node === "string" && typeof g.window === "undefined";
-      if (isNode) {
+    // Первая загрузка glue в Node бывает без embind-привязок (flaky-инициализация
+    // embind) — геометрия не строится. Валидируем результат и перезагружаем.
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        const g = globalThis as Record<string, any>;
+        const isNode =
+          typeof g.process?.versions?.node === "string" && typeof g.window === "undefined";
+        if (isNode) {
         const fsSpec = "node:fs";
         const pathSpec = "node:path";
         const urlSpec = "node:url";
@@ -54,16 +65,25 @@ export function initOcct(): Promise<boolean> {
         const { initOpenCascade } = await import("opencascade.js");
         oc = (await initOpenCascade()) as Occt;
       }
-      return true;
-    } catch (err) {
-      (globalThis as Record<string, any>).console?.warn?.("[occt] инициализация не удалась:", err);
-      oc = null;
-      initPromise = null;
+        if (!occtModuleValid(oc)) {
+          oc = null;
+          throw new Error("glue загружен без embind-привязок");
+        }
+        return true;
+        } catch (err) {
+          (globalThis as Record<string, any>).console?.warn?.(
+            "[occt] инициализация не удалась (попытка " + attempt + "):",
+            err instanceof Error ? err.message : err
+          );
+          oc = null;
+          initPromise = null;
+          if (attempt === 3) return false;
+        }
+      }
       return false;
-    }
-  })();
-  return initPromise;
-}
+    })();
+    return initPromise;
+  }
 
 type Ring = Array<[number, number]>;
 
@@ -95,7 +115,8 @@ function occtBuildWith<R>(
   cutRings: Ring[][] | null,
   fillet: number,
   chamfer: number,
-  fn: (O: Occt, T: TrashFn, shape: any) => R
+  fn: (O: Occt, T: TrashFn, shape: any) => R,
+  filletEdges?: number[] | null
 ): R {
   const O = oc;
   if (!O) throw new Error("OCCT-движок не загружен");
@@ -320,20 +341,41 @@ function occtBuildWith<R>(
       const exp = T(
         new O.TopExp_Explorer_2(shape, O.TopAbs_ShapeEnum.TopAbs_EDGE, O.TopAbs_ShapeEnum.TopAbs_SHAPE)
       );
+      const edgeList: any[] = [];
+      while (exp.More()) {
+        const edge = T(O.TopoDS.Edge_1(exp.Current()));
+        // Вырожденные ребра (на оси вращения) не скругляются; обход дерева
+        // посещает ребро по каждому из двух смежных вхождений — дедуп IsSame.
+        if (!O.BRep_Tool.Degenerated(edge)) {
+          let dup = false;
+          for (const seen of edgeList) {
+            if (edge.IsSame(seen)) {
+              dup = true;
+              break;
+            }
+          }
+          if (!dup) edgeList.push(edge);
+        }
+        exp.Next();
+      }
+      // Выбор рёбер: индексы в порядке обхода TopExp_Explorer (детерминирован
+      // для одинаковой сборки шейпа); null/пусто — все рёбра.
+      let targets = edgeList;
+      if (filletEdges && filletEdges.length > 0) {
+        for (const idx of filletEdges) {
+          if (!Number.isInteger(idx) || idx < 0 || idx >= edgeList.length) {
+            throw new Error(`Ребро ${idx} не существует (всего рёбер: ${edgeList.length})`);
+          }
+        }
+        targets = filletEdges.map(idx => edgeList[idx]);
+      }
       let edgeCount = 0;
       const tooBig = () =>
         new Error("Скругление не удалось: радиус слишком велик для этой геометрии");
       try {
-        while (exp.More()) {
-          const edge = T(O.TopoDS.Edge_1(exp.Current()));
-          // Вырожденные ребра (на оси вращения) не скругляются.
-          if (O.BRep_Tool.Degenerated(edge)) {
-            exp.Next();
-            continue;
-          }
+        for (const edge of targets) {
           fil.Add_2(fillet, edge);
           edgeCount++;
-          exp.Next();
         }
       } catch {
         throw tooBig();
@@ -389,6 +431,80 @@ function occtBuildWith<R>(
       }
     }
   }
+}
+
+/**
+ * Полилиния ребра: 24 точки по параметру кривой (для пикинга в 3D-виде).
+ * Перегрузки конструктора BRepAdaptor_Curve различаются между сборками —
+ * пробуем по индексам, как mkVec.
+ */
+function sampleEdgePolyline(
+  O: Occt,
+  T: TrashFn,
+  edge: any
+): Array<[number, number, number]> {
+  let curve: any = null;
+  for (const idx of [2, 1, 3]) {
+    const C = (O as unknown as Record<string, unknown>)[`BRepAdaptor_Curve_${idx}`];
+    if (typeof C !== "function") continue;
+    try {
+      curve = T(new (C as new (e: unknown) => unknown)(edge) as any);
+      if (typeof (curve as any).FirstParameter === "function") break;
+      curve = null;
+    } catch {
+      /* пробуем следующий индекс */
+    }
+  }
+  if (!curve) {
+    throw new Error("Выбор рёбер: движок не поддерживает обход кривых рёбер");
+  }
+  const first = curve.FirstParameter() as number;
+  const last = curve.LastParameter() as number;
+  const n = 24;
+  const pts: Array<[number, number, number]> = [];
+  for (let i = 0; i < n; i++) {
+    const u = first + ((last - first) * i) / (n - 1);
+    const p = T(curve.Value(u));
+    pts.push([p.X(), p.Y(), p.Z()]);
+  }
+  return pts;
+}
+
+/**
+ * Перечисление рёбер тела как полилиний (порядок = порядок обхода
+ * TopExp_Explorer, тот же, что в скруглении). Вырожденные рёбра пропущены.
+ * Используется UI для пикинга рёбер при выборе скругления.
+ */
+export function occtListEdgePolylines(
+  spec: BodySpec,
+  cutRings: Ring[][] | null
+): Array<Array<[number, number, number]>> {
+  return occtBuildWith(spec, cutRings, 0, 0, (O, T, shape) => {
+    const exp = T(
+      new O.TopExp_Explorer_2(shape, O.TopAbs_ShapeEnum.TopAbs_EDGE, O.TopAbs_ShapeEnum.TopAbs_SHAPE)
+    );
+    const out: Array<Array<[number, number, number]>> = [];
+    const seenEdges: any[] = [];
+    while (exp.More()) {
+      const edge = T(O.TopoDS.Edge_1(exp.Current()));
+      if (!O.BRep_Tool.Degenerated(edge)) {
+        // Тот же дедуп IsSame, что в скруглении: индексы совпадают.
+        let dup = false;
+        for (const seen of seenEdges) {
+          if (edge.IsSame(seen)) {
+            dup = true;
+            break;
+          }
+        }
+        if (!dup) {
+          seenEdges.push(edge);
+          out.push(sampleEdgePolyline(O, T, edge));
+        }
+      }
+      exp.Next();
+    }
+    return out;
+  });
 }
 
 /** Призма (выдавливание) → MeshData (тесселяция). */
@@ -550,17 +666,18 @@ export function occtBuildStep(
   fillet: number,
   cutDepth = 0,
   chamfer = 0,
-  cutDepths?: number[]
+  cutDepths?: number[],
+  filletEdges?: number[] | null
 ): string {
   return occtBuildWith(
     { kind: "prism", rings, depth, cutDepth, cutDepths },
     cutRings,
     fillet,
     chamfer,
-    occtWriteStep
+    occtWriteStep,
+    filletEdges
   );
 }
-
 /** Призма → текст IGES (S/G/D/P/T-секции) через IGESControl_Writer. */
 export function occtBuildIges(
   rings: Ring[],
@@ -569,17 +686,18 @@ export function occtBuildIges(
   fillet: number,
   cutDepth = 0,
   chamfer = 0,
-  cutDepths?: number[]
+  cutDepths?: number[],
+  filletEdges?: number[] | null
 ): string {
   return occtBuildWith(
     { kind: "prism", rings, depth, cutDepth, cutDepths },
     cutRings,
     fillet,
     chamfer,
-    occtWriteIges
+    occtWriteIges,
+    filletEdges
   );
 }
-
 /** Тело вращения → текст IGES через IGESControl_Writer. */
 export function occtBuildRevolveIges(
   rings: Ring[],
@@ -587,11 +705,11 @@ export function occtBuildRevolveIges(
   angleDeg: number,
   cutRings: Ring[][] | null,
   fillet: number,
-  chamfer = 0
+  chamfer = 0,
+  filletEdges?: number[] | null
 ): string {
-  return occtBuildWith({ kind: "revolve", rings, axis, angleDeg }, cutRings, fillet, chamfer, occtWriteIges);
+  return occtBuildWith({ kind: "revolve", rings, axis, angleDeg }, cutRings, fillet, chamfer, occtWriteIges, filletEdges);
 }
-
 /** Тело вращения → текст STEP (ISO-10303-21, AP214, мм). */
 export function occtBuildRevolveStep(
   rings: Ring[],
@@ -599,11 +717,11 @@ export function occtBuildRevolveStep(
   angleDeg: number,
   cutRings: Ring[][] | null,
   fillet: number,
-  chamfer = 0
+  chamfer = 0,
+  filletEdges?: number[] | null
 ): string {
-  return occtBuildWith({ kind: "revolve", rings, axis, angleDeg }, cutRings, fillet, chamfer, occtWriteStep);
+  return occtBuildWith({ kind: "revolve", rings, axis, angleDeg }, cutRings, fillet, chamfer, occtWriteStep, filletEdges);
 }
-
 /** Лофт (N сечений с z-позициями) → текст STEP через ThruSections + STEPControl_Writer. */
 export function occtBuildLoftStep(
   sections: Array<{ ring: Ring; z: number }>

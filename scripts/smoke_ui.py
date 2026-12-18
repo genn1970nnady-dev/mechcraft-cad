@@ -79,6 +79,43 @@ with sync_playwright() as p:
         str(ro_e2),
     )
 
+    # Выбор рёбер скругления: каркас, клик, сохранение индекса
+    page.fill("#fillet", "2")
+    page.wait_for_timeout(800)
+    page.click("#filletEdgesBtn")
+    page.wait_for_timeout(3000)  # listBodyEdges (OCCT) + каркас
+    st_p = page.text_content("#status") or ""
+    check(
+        "выбор рёбер: каркас построен, статус с числом рёбер",
+        "рёбер в теле" in st_p and "выбрано 0" in st_p,
+        st_p[:140],
+    )
+    box_v = page.locator("#viewport").bounding_box()
+    cvx = box_v["x"] + box_v["width"] / 2
+    cvy = box_v["y"] + box_v["height"] / 2
+    page.mouse.click(cvx, cvy)  # центр — попадает в тело демо-плиты
+    page.wait_for_timeout(1500)
+    st_p2 = page.text_content("#status") or ""
+    check(
+        "выбор рёбер: клик добавил ребро",
+        "добавлено ребро" in st_p2 and "выбрано 1" in st_p2,
+        st_p2[:140],
+    )
+    page.click("#filletEdgesBtn")  # «Готово»
+    page.wait_for_timeout(400)
+    page.click("#filletEdgesBtn")  # снова в режим — параметр сохранился?
+    page.wait_for_timeout(1200)
+    st_p3 = page.text_content("#status") or ""
+    check(
+        "выбор рёбер: индекс сохранился (повторный вход показывает выбрано 1)",
+        "выбрано 1" in st_p3,
+        st_p3[:140],
+    )
+    page.click("#filletEdgesBtn")  # выйти
+    page.wait_for_timeout(300)
+    page.fill("#fillet", "0")
+    page.wait_for_timeout(1200)
+
     # 2. Смена размера D1 60 → 80 перестраивает тело (главный сценарий)
     d1 = page.locator("input[data-did]").first
     d1.fill("80")

@@ -2501,6 +2501,82 @@ check("лофт: вырожденный контур → отказ", lfThrew, "
   check("мульти-лофт STEP: z секции вне (0, глубина) → отказ", lfThrew, "throw");
 }
 
+// Скругление выбранных рёбер (OCCT MakeFillet по индексам)
+{
+  await initOcct();
+  const boxLoop = { kind: "polygon", points: [[0, 0], [20, 0], [20, 20], [0, 20]] };
+  const edges = lfKernel.listBodyEdges([boxLoop], [], 10);
+  const finite = edges.every(poly => poly.every(p => p.every(Number.isFinite)));
+  check("рёбра коробки: ровно 12 полилиний по 24 точки, координаты конечны",
+    edges.length === 12 && edges.every(e => e.length === 24) && finite,
+    `edges=${edges.length}`);
+
+  // Вертикальные рёбра: высота 10, низ на z≈0
+  const vertical = [];
+  edges.forEach((poly, i) => {
+    const zs = poly.map(q => q[2]);
+    if (Math.abs(Math.max(...zs) - Math.min(...zs) - 10) < 1e-6 && Math.min(...zs) < 1e-6) vertical.push(i);
+  });
+  const exp4 = 4000 - 4 * (4 - Math.PI) * 10;
+  const stepSub = lfKernel.exportStep([boxLoop], [], 10, { fillet: 2, filletEdges: vertical });
+  const volSub = lfKernel.measure(lfKernel.importShapeText(stepSub, "step").mesh).volume;
+  check("скругление 4 вертикальных рёбер: эталон 3965.66",
+    Math.abs(volSub - exp4) / exp4 < 0.01, `vol=${volSub.toFixed(2)}`);
+
+  const volAll = lfKernel.measure(
+    lfKernel.importShapeText(lfKernel.exportStep([boxLoop], [], 10, { fillet: 2 }), "step").mesh
+  ).volume;
+  check("подмножество рёбер снимает меньше материала, чем все рёбра",
+    volSub > volAll && volSub < 4000, `sub=${volSub.toFixed(2)} all=${volAll.toFixed(2)}`);
+
+  lfThrew = false;
+  try { lfKernel.exportStep([boxLoop], [], 10, { fillet: 2, filletEdges: [99] }); } catch { lfThrew = true; }
+  check("скругление: индекс ребра вне диапазона → отказ", lfThrew, "throw");
+  lfThrew = false;
+  try { lfKernel.exportStep([boxLoop], [], 10, { filletEdges: [0] }); } catch { lfThrew = true; }
+  check("скругление: индексы без радиуса → отказ", lfThrew, "throw");
+
+  // Вращение: цилиндр R=10 h=10, скругление только верхней кромки
+  const rectLoop = { kind: "polygon", points: [[0, 0], [10, 0], [10, 6], [0, 6]] };
+  const revEdges = lfKernel.listBodyEdges([rectLoop], [], 0, {
+    revolve: { axis: "y", angleDeg: 360 }
+  });
+  check("рёбра тела вращения: полилинии конечны",
+    revEdges.length >= 2 && revEdges.every(e => e.length === 24),
+    `edges=${revEdges.length}`);
+  const volFull = Math.PI * 100 * 6;
+  // Кромка с максимальным y — верхняя
+  let topIdx = 0, topY = -1;
+  revEdges.forEach((poly, i) => {
+    const ys = poly.map(q => (q[1] ** 2 + q[0] ** 2) ** 0.5);
+    const ymax = Math.max(...ys);
+    if (ymax > topY) { topY = ymax; topIdx = i; }
+  });
+  const stepRev = lfKernel.exportStep([rectLoop], [], 0, {
+    revolve: { axis: "y", angleDeg: 360 },
+    fillet: 1.5,
+    filletEdges: [topIdx]
+  });
+  const volRev = lfKernel.measure(lfKernel.importShapeText(stepRev, "step").mesh).volume;
+  const removed = volFull - volRev;
+  check("вращение: скругление одной кромки уменьшает объём (10..200 мм³)",
+    removed > 10 && removed < 200, `removed=${removed.toFixed(2)}`);
+
+  // Пикинг: точка на вертикальном ребре (0,0,5) — ближайшее ребро вертикально
+  const pick = [0, 0, 5];
+  let bestIdx = -1, bestDist = Infinity;
+  edges.forEach((poly, i) => {
+    for (const q of poly) {
+      const d = Math.hypot(q[0] - pick[0], q[1] - pick[1], q[2] - pick[2]);
+      if (d < bestDist) { bestDist = d; bestIdx = i; }
+    }
+  });
+  // 24 сэмпла с шагом 10/23 не попадают в середину ребра точно — допуск полшага
+  check("пикинг: ближайшее ребро к (0,0,5) — вертикальное, в пределах полшага",
+    vertical.includes(bestIdx) && bestDist < 10 / 23 + 1e-6,
+    `idx=${bestIdx} d=${bestDist.toFixed(4)}`);
+}
+
 // ---------------------------------------------------------------------------
 console.log("13. Свободная перестройка цепочек (moveFeatureTo, reorderChain)");
 // ---------------------------------------------------------------------------

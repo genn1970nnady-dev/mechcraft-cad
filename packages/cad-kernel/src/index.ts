@@ -30,6 +30,7 @@ import {
   occtBuildIges,
   occtBuildLoftStep,
   occtBuildLoftIges,
+  occtListEdgePolylines,
   occtBuildRevolveSolid,
   occtBuildRevolveStep,
   occtBuildRevolveIges,
@@ -92,6 +93,11 @@ export interface ExtrudeOptions {
    * depth·tan(θ) (draft-угол). Несовместима с fillet/chamfer и вырезами.
    */
   taperDeg?: number;
+  /**
+   * Индексы рёбер для скругления (порядок обхода TopExp_Explorer, см.
+   * listBodyEdges). undefined/пусто — скругляются все рёбра.
+   */
+  filletEdges?: number[];
 }
 
 /**
@@ -210,6 +216,16 @@ export interface CadKernel {
     depth: number,
     options?: ExportStepOptions
   ): string;
+  /**
+   * Рёбра тела (для пикинга скругления): полилинии по 24 точки на ребро в
+   * порядке обхода TopExp_Explorer. Тело строится без скругления/фаски.
+   */
+  listBodyEdges(
+    base: ProfileLoop[],
+    cuts: ProfileLoop[],
+    depth: number,
+    options?: ExportStepOptions
+  ): number[][][];
   /** Текст STEP/IGES → меш (терминальное тело импорта, OCCT). */
   importShapeText(text: string, format: "step" | "iges"): ExtrudeResult;
   /** Импортированное тело → текст STEP/IGES (roundtrip-экспорт). */
@@ -757,8 +773,8 @@ function runExport(
   cutLoops: ProfileLoop[],
   depth: number,
   options: ExportStepOptions | undefined,
-  kind: "step" | "iges"
-): string {
+  kind: "step" | "iges" | "edges"
+): string | number[][][] {
       if (Number(options?.taperDeg ?? 0) > 0) {
         throw new Error(
           `${kind.toUpperCase()}-экспорт при конусности не поддерживается — экспортируйте без сужения`
@@ -775,6 +791,9 @@ function runExport(
       if (loftSpec) {
         if (cutLoops.length > 0) {
           throw new Error(`${kind.toUpperCase()}-экспорт лофта с вырезами не поддерживается`);
+        }
+        if (Array.isArray(options?.filletEdges) && options.filletEdges.length > 0) {
+          throw new Error("Выбор рёбер для лофта не поддерживается — скругляется всё тело или без скругления");
         }
         // Те же преобразования, что в loftProfile: CCW + ресемпл до общего M
         const toCcw = (ring: Array<[number, number]>): Array<[number, number]> =>
@@ -801,6 +820,9 @@ function runExport(
         const rings = allRaw.map(r => resampleLoop(r, m));
         const zs = [0, ...midRaw.map(x => x.z), depth];
         const sections = rings.map((ring, i) => ({ ring: ring as Array<[number, number]>, z: zs[i] }));
+        if (kind === "edges") {
+          return occtListEdgePolylines({ kind: "loft", sections }, null);
+        }
         return kind === "step"
           ? occtBuildLoftStep(sections)
           : occtBuildLoftIges(sections);
@@ -823,6 +845,16 @@ function runExport(
       }
       if (fillet !== 0 && chamfer !== 0) {
         throw new Error("Скругление и фаска одновременно не поддерживаются — оставьте одно значение");
+      }
+      let filletEdges: number[] | null = null;
+      if (Array.isArray(options?.filletEdges) && options.filletEdges.length > 0) {
+        if (fillet === 0) {
+          throw new Error("Выбор рёбер работает только со скруглением — задайте радиус скругления");
+        }
+        if (!options.filletEdges.every(idx => Number.isInteger(idx) && idx >= 0)) {
+          throw new Error("Индексы рёбер: целые неотрицательные числа");
+        }
+        filletEdges = options.filletEdges;
       }
       const cutDepth = Number(options?.cutDepth ?? 0);
       if (!Number.isFinite(cutDepth) || cutDepth < 0) {
@@ -851,6 +883,12 @@ function runExport(
           }
         }
         if (maxR < 1e-9) throw new Error("Профиль вырожден: нулевой радиус вращения");
+        if (kind === "edges") {
+          return occtListEdgePolylines(
+            { kind: "revolve", rings: rawRings, axis: rv.axis, angleDeg: rv.angleDeg },
+            tools.length > 0 ? tools : null
+          );
+        }
         return kind === "step"
           ? occtBuildRevolveStep(
               rawRings,
@@ -858,7 +896,8 @@ function runExport(
               rv.angleDeg,
               tools.length > 0 ? tools : null,
               fillet,
-              chamfer
+              chamfer,
+              filletEdges
             )
           : occtBuildRevolveIges(
               rawRings,
@@ -866,7 +905,8 @@ function runExport(
               rv.angleDeg,
               tools.length > 0 ? tools : null,
               fillet,
-              chamfer
+              chamfer,
+              filletEdges
             );
       }
       assertDepth(depth);
@@ -877,6 +917,12 @@ function runExport(
         expTools = grouped.tools;
         expDepths = grouped.depths;
       }
+      if (kind === "edges") {
+        return occtListEdgePolylines(
+          { kind: "prism", rings: rawRings, depth },
+          expTools.length > 0 ? expTools : null
+        );
+      }
       return kind === "step"
         ? occtBuildStep(
             rawRings,
@@ -885,7 +931,8 @@ function runExport(
             fillet,
             cutDepth,
             chamfer,
-            expDepths
+            expDepths,
+            filletEdges
           )
         : occtBuildIges(
             rawRings,
@@ -894,7 +941,8 @@ function runExport(
             fillet,
             cutDepth,
             chamfer,
-            expDepths
+            expDepths,
+            filletEdges
           );
 }
 
@@ -1195,7 +1243,7 @@ export function createLocalKernel(): CadKernel {
       depth: number,
       options?: ExportStepOptions
     ): string {
-      return runExport(baseLoops, cutLoops, depth, options, "step");
+      return runExport(baseLoops, cutLoops, depth, options, "step") as string;
     },
 
     exportIges(
@@ -1204,7 +1252,16 @@ export function createLocalKernel(): CadKernel {
       depth: number,
       options?: ExportStepOptions
     ): string {
-      return runExport(baseLoops, cutLoops, depth, options, "iges");
+      return runExport(baseLoops, cutLoops, depth, options, "iges") as string;
+    },
+
+    listBodyEdges(
+      baseLoops: ProfileLoop[],
+      cutLoops: ProfileLoop[],
+      depth: number,
+      options?: ExportStepOptions
+    ): number[][][] {
+      return runExport(baseLoops, cutLoops, depth, options, "edges") as number[][][];
     },
 
     importShapeText(text: string, format: "step" | "iges"): ExtrudeResult {

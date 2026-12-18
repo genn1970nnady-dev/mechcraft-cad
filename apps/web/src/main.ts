@@ -187,6 +187,7 @@ app.innerHTML = `
         <div class="rowfield" id="taperField" title="Конусность: боковые грани наклоняются внутрь на угол (draft); верхний контур смещается внутрь на глубина·tan(угла). Не совместима со скруглением/фаской и вырезами.">Конусность, ° <input id="taper" type="number" min="0" max="80" step="1" value="0"></div>
         <div class="rowfield" id="revolveField" hidden>Ось <select id="revolveAxis" aria-label="Ось вращения"><option value="y">Y</option><option value="x">X</option></select> Угол, ° <input id="revolveAngle" type="number" min="1" max="360" step="5" value="360"></div>
         <div class="rowfield" id="filletField" hidden title="Скругление всех рёбер (OCCT)">Скругление, мм <input id="fillet" type="number" min="0" step="0.5" value="0"></div>
+        <button id="filletEdgesBtn" hidden title="Выбрать отдельные рёбра для скругления (клик по ребру в 3D-виде)">Выбрать рёбра</button>
         <div class="rowfield" id="chamferField" hidden title="Фаска всех рёбер (OCCT); взаимоисключительно со скруглением">Фаска, мм <input id="chamfer" type="number" min="0" step="0.5" value="0"></div>
         <div class="rowfield" id="sectionZField" hidden title="Позиция сечения по высоте: между 0 и глубиной лофта">z сечения, мм <input id="sectionZ" type="number" min="0.1" step="0.5"></div>
         <div class="rowfield" id="cutDepthField" hidden title="0/пусто — вырез насквозь; &gt;0 — карманный вырез до этой глубины">Глубина выреза, мм <input id="cutDepth" type="number" min="0" step="0.5" placeholder="сквозь"></div>
@@ -368,6 +369,13 @@ let editingCut = false;
 /** Секции многосекционного лофта: эскиз + id узла (z хранится в параметрах узла). */
 let sketchSections: Array<{ sketch: Sketch; nodeId: string }> = [];
 let editingSectionIdx: number | null = null;
+/** Режим выбора рёбер для скругления: клик по ребру в 3D-виде. */
+let edgePickMode = false;
+/** Полилинии рёбер текущего тела (kernel.listBodyEdges) — для пикинга. */
+let edgePolylinesCache: number[][][] = [];
+let edgeOverlayGroup: THREE.Group | null = null;
+let edgeSelectedGroup: THREE.Group | null = null;
+const edgeRaycaster = new THREE.Raycaster();
 let graph: FeatureGraph = createFeatureGraph();
 let mode: "model" | "sketch" | "drawing" = "model";
 let tool: "select" | "line" | "rect" | "circle" | "arc" | "spline" | "bspline" | "superellipse" = "select";
@@ -495,6 +503,109 @@ function filletParam(): number {
   const node = graph.nodes.find(n => n.kind === "extrude" || n.kind === "body");
   const raw = Number(node?.parameters.fillet ?? 0);
   return Number.isFinite(raw) && raw > 0 ? raw : 0;
+}
+
+/** Индексы выбранных рёбер скругления из параметров узла ("0,4,8" → [0,4,8]). */
+function filletEdgesParam(): number[] {
+  const node = graph.nodes.find(n => n.kind === "extrude" || n.kind === "body");
+  const raw = node?.parameters.filletEdges;
+  if (typeof raw !== "string" || raw.trim() === "") return [];
+  return raw
+    .split(",")
+    .map(t => Number(t.trim()))
+    .filter(v => Number.isInteger(v) && v >= 0);
+}
+
+/** Снимает подсветку рёбер с 3D-вида. */
+function disposeEdgeOverlay(): void {
+  if (edgeOverlayGroup) {
+    solidGroup.remove(edgeOverlayGroup);
+    edgeOverlayGroup.traverse(obj => {
+      const geo = (obj as THREE.Mesh).geometry;
+      const mat = (obj as THREE.Mesh).material;
+      geo?.dispose?.();
+      (Array.isArray(mat) ? mat : [mat]).forEach(m => m?.dispose?.());
+    });
+    edgeOverlayGroup = null;
+  }
+  if (edgeSelectedGroup) {
+    solidGroup.remove(edgeSelectedGroup);
+    edgeSelectedGroup.traverse(obj => {
+      const geo = (obj as THREE.Mesh).geometry;
+      const mat = (obj as THREE.Mesh).material;
+      geo?.dispose?.();
+      (Array.isArray(mat) ? mat : [mat]).forEach(m => m?.dispose?.());
+    });
+    edgeSelectedGroup = null;
+  }
+}
+
+/** Линии выбранных рёбер (оранжевая подсветка) поверх каркаса. */
+function renderSelectedEdges(): void {
+  if (edgeSelectedGroup) {
+    solidGroup.remove(edgeSelectedGroup);
+    edgeSelectedGroup = null;
+  }
+  const sel = new Set(filletEdgesParam());
+  if (sel.size === 0 || edgePickMode === false) return;
+  const group = new THREE.Group();
+  const mat = new THREE.LineBasicMaterial({ color: 0xf97316 });
+  edgePolylinesCache.forEach((poly, idx) => {
+    if (!sel.has(idx)) return;
+    const pts = poly.map(q => new THREE.Vector3(q[0], q[1], q[2]));
+    group.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), mat));
+  });
+  edgeSelectedGroup = group;
+  solidGroup.add(group);
+}
+
+/** Вход в режим выбора рёбер: строит каркас рёбер по текущему телу. */
+function enterEdgePickMode(): void {
+  if (edgePickMode) return;
+  if (!currentMeshData) {
+    setStatus("Выбор рёбер: сначала постройте тело.", "error");
+    return;
+  }
+  if (!occtReady()) {
+    setStatus("Выбор рёбер: OCCT-движок не загружен.", "error");
+    return;
+  }
+  try {
+    const { loops } = extractProfileLoops(sketchBase);
+    const { specs: cutSpecs, loops: cutLoops } = currentCuts();
+    const baseLoops = currentOp() === "revolve" ? [...loops, ...throughHoleLoops()] : loops;
+    edgePolylinesCache = kernel.listBodyEdges(baseLoops, cutLoops, extrudeDepth(), {
+      ...(currentOp() === "revolve" ? { revolve: revolveParam() } : {}),
+      ...(currentOp() !== "revolve" && cutSpecs.length > 0 ? { cuts: cutSpecs } : {})
+    });
+  } catch (err) {
+    setStatus(`Выбор рёбер: ${(err as Error).message}`, "error");
+    return;
+  }
+  edgePickMode = true;
+  disposeEdgeOverlay();
+  edgeOverlayGroup = new THREE.Group();
+  const mat = new THREE.LineBasicMaterial({ color: 0x22d3ee });
+  for (const poly of edgePolylinesCache) {
+    const pts = poly.map(q => new THREE.Vector3(q[0], q[1], q[2]));
+    edgeOverlayGroup.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), mat));
+  }
+  solidGroup.add(edgeOverlayGroup);
+  renderSelectedEdges();
+  renderAll();
+  const sel = filletEdgesParam();
+  setStatus(
+    `Выбор рёбер: кликните ребро — ${edgePolylinesCache.length} рёбер в теле, выбрано ${sel.length}. Кнопка «Готово» — выйти.`,
+    "ok"
+  );
+}
+
+/** Выход из режима выбора рёбер. */
+function exitEdgePickMode(): void {
+  if (!edgePickMode) return;
+  edgePickMode = false;
+  disposeEdgeOverlay();
+  renderAll();
 }
 
 /** Конусность из узла выдавливания: 0 — вертикальные стенки (0..80°). */
@@ -1181,6 +1292,11 @@ function syncOpControls(): void {
   opRevolve.title = "Вращение профиля вокруг оси эскиза";
   opLoft.title = "Лофт: линейный переход от профиля Эскиза 1 к профилю Эскиза 2";
   el<HTMLButtonElement>("#addCut").textContent = op === "loft" ? "+ Верхний профиль" : "+ Вырез";
+  const filletEdgesBtn = el<HTMLButtonElement>("#filletEdgesBtn");
+  filletEdgesBtn.hidden = filletField.hidden;
+  filletEdgesBtn.disabled = !inModel || currentMeshData === null;
+  filletEdgesBtn.textContent = edgePickMode ? "Готово" : "Выбрать рёбра";
+  filletEdgesBtn.classList.toggle("active", edgePickMode);
   const addSectionBtn = el<HTMLButtonElement>("#addSection");
   addSectionBtn.hidden = op !== "loft" || sketchSections.length >= 8;
   addSectionBtn.disabled = !inModel || op !== "loft";
@@ -1591,6 +1707,7 @@ function setMode(next: "model" | "sketch" | "drawing"): void {
   if (mode === next) return;
   mode = next;
   if (mode === "model" && (editingCut || editingSectionIdx !== null)) setActiveSketch(false);
+  if (edgePickMode && mode !== "model") exitEdgePickMode();
   cancelPending();
   tool = "select";
   controls.enableRotate = mode === "model";
@@ -2686,7 +2803,11 @@ function rebuildCore(): void {
       return ` · отверстий: ${shown.length} (${parts.join(", ")})`;
     })();
     const filletNow = filletParam();
-    const filletNote = filletNow > 0 ? ` · скругление r${filletNow}` : "";
+    const filletEdgesNow = filletEdgesParam();
+    const filletNote =
+      filletNow > 0
+        ? ` · скругление r${filletNow}${filletEdgesNow.length > 0 ? ` (${filletEdgesNow.length} рёбер)` : " (все рёбра)"}`
+        : "";
     const chamferNow = chamferParam();
     const chamferNote = chamferNow > 0 ? ` · фаска ${chamferNow} мм` : "";
     const opText =
@@ -3005,6 +3126,10 @@ function setPositions(obj: THREE.Line | THREE.LineLoop, pts: Array<[number, numb
 }
 
 renderer.domElement.addEventListener("pointerdown", e => {
+  if (mode === "model" && edgePickMode) {
+    if (e.button === 0) downPos = { x: e.clientX, y: e.clientY };
+    return;
+  }
   if (mode !== "sketch") return;
   if (e.pointerType === "touch") {
     activeSketchTouches.add(e.pointerId);
@@ -3056,6 +3181,54 @@ window.addEventListener("pointerup", e => {
   if (e.button !== 0) return;
   // Клики вне канваса (панели, тулбар) не должны попадать в обработчик эскиза.
   if (downPos === null) return;
+  // Выбор ребра в 3D-виде: клик без перетаскивания.
+  if (mode === "model" && edgePickMode) {
+    const movedPx = Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y);
+    downPos = null;
+    if (movedPx > 5 || !currentMeshData) return;
+    const rect = renderer.domElement.getBoundingClientRect();
+    const ndc = new THREE.Vector2(
+      ((e.clientX - rect.left) / rect.width) * 2 - 1,
+      -((e.clientY - rect.top) / rect.height) * 2 + 1
+    );
+    edgeRaycaster.setFromCamera(ndc, camera);
+    if (!solidMesh) return;
+    const hits = edgeRaycaster.intersectObject(solidMesh, false);
+    if (hits.length === 0) {
+      setStatus("Выбор рёбер: мимо тела — кликните по ребру детали.", "error");
+      return;
+    }
+    const hit = hits[0].point;
+    let bestIdx = -1;
+    let bestDist = Infinity;
+    edgePolylinesCache.forEach((poly, idx) => {
+      for (const q of poly) {
+        const d = Math.hypot(q[0] - hit.x, q[1] - hit.y, q[2] - hit.z);
+        if (d < bestDist) {
+          bestDist = d;
+          bestIdx = idx;
+        }
+      }
+    });
+    if (bestIdx < 0) return;
+    const sel = new Set(filletEdgesParam());
+    const adding = !sel.has(bestIdx);
+    if (adding) sel.add(bestIdx);
+    else sel.delete(bestIdx);
+    const extrudeId = graph.nodes.find(n => n.kind === "extrude" || n.kind === "body")?.id;
+    if (!extrudeId) return;
+    graph = updateParameters(graph, extrudeId, {
+      filletEdges: Array.from(sel).sort((a, b) => a - b).join(",")
+    });
+    renderSelectedEdges();
+    rebuild();
+    renderAll();
+    setStatus(
+      `Скругление рёбер: ${adding ? "добавлено" : "снято"} ребро ${bestIdx}, выбрано ${sel.size} из ${edgePolylinesCache.length}.`,
+      "ok"
+    );
+    return;
+  }
   const pos = screenPos(e);
   const world = unprojectToPlane(pos.x, pos.y);
 
@@ -3390,6 +3563,23 @@ depthInput.addEventListener("input", () => {
   const node = graph.nodes.find(n => n.kind === "extrude" || n.kind === "body");
   if (!node) return;
   graph = updateParameters(graph, node.id, { depth: value });
+  rebuild();
+});
+
+el<HTMLButtonElement>("#filletEdgesBtn").addEventListener("click", () => {
+  if (edgePickMode) {
+    exitEdgePickMode();
+    setStatus(
+      filletEdgesParam().length > 0
+        ? `Выбор рёбер завершён: скругление затронет ${filletEdgesParam().length} рёбер.`
+        : "Выбор рёбер завершён: индексы пусты — скруглятся все рёбра.",
+      "ok"
+    );
+    renderAll();
+  } else {
+    enterEdgePickMode();
+  }
+});
 
 el<HTMLInputElement>("#sectionZ").addEventListener("change", () => {
   if (editingSectionIdx === null) return;
@@ -3402,8 +3592,6 @@ el<HTMLInputElement>("#sectionZ").addEventListener("change", () => {
   node.parameters.z = Math.max(0.1, Math.min(depth - 0.1, z));
   rebuild();
   setStatus(`Сечение: z=${node.parameters.z} мм.`, "ok");
-});
-  rebuild();
 });
 taperInput.addEventListener("input", () => {
   const value = Number(taperInput.value);
@@ -4038,6 +4226,7 @@ el<HTMLButtonElement>("#exportStep").addEventListener("click", () => {
       chamfer: chamferParam(),
       ...(currentOp() === "revolve" ? { revolve: revolveParam() } : {}),
       ...(currentOp() !== "revolve" && cutSpecs.length > 0 ? { cuts: cutSpecs } : {}),
+      ...(filletEdgesParam().length > 0 ? { filletEdges: filletEdgesParam() } : {})
     });
     download(new Blob([step], { type: "application/step" }), "mechcraft-part.step");
     const kb = Math.max(1, Math.round(step.length / 1024));
@@ -4100,6 +4289,7 @@ el<HTMLButtonElement>("#exportIges").addEventListener("click", () => {
       chamfer: chamferParam(),
       ...(currentOp() === "revolve" ? { revolve: revolveParam() } : {}),
       ...(currentOp() !== "revolve" && cutSpecs.length > 0 ? { cuts: cutSpecs } : {}),
+      ...(filletEdgesParam().length > 0 ? { filletEdges: filletEdgesParam() } : {})
     });
     download(new Blob([iges], { type: "application/iges" }), "mechcraft-part.iges");
     const kb = Math.max(1, Math.round(iges.length / 1024));
