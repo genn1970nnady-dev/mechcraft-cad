@@ -116,6 +116,7 @@ with sync_playwright() as p:
     page.fill("#fillet", "0")
     page.wait_for_timeout(1200)
 
+
     # 2. Смена размера D1 60 → 80 перестраивает тело (главный сценарий)
     d1 = page.locator("input[data-did]").first
     d1.fill("80")
@@ -1251,6 +1252,91 @@ with sync_playwright() as p:
     check("DXF: 1×1 дюйм → объём 7741.92 мм³", vol_inch is not None and abs(vol_inch - 7741.92) < 2, str(vol_inch))
 
     # Мок Android-моста: проверяем сериализацию и передачу файла, не ОС-диалог.
+    # Лофт с направляющей: флоу создания, плоскость, честные ошибки, удаление
+    page.click("#new")
+    page.wait_for_timeout(400)
+    page.click("#modeSketch")
+    page.wait_for_timeout(400)
+    page.click('button[data-tool="rect"]')
+    box_l = page.locator("#viewport").bounding_box()
+    lx = box_l["x"] + box_l["width"] / 2
+    ly = box_l["y"] + box_l["height"] / 2
+    page.mouse.click(lx - 120, ly - 90)
+    page.wait_for_timeout(200)
+    page.mouse.click(lx + 120, ly + 90)
+    page.wait_for_timeout(400)
+    page.click("#modeModel")
+    page.wait_for_timeout(400)
+    page.click("#opLoft")
+    page.wait_for_timeout(400)
+    page.click("#addCut")  # «+ Верхний профиль»
+    page.wait_for_timeout(400)
+    page.click('button[data-tool="rect"]')
+    page.mouse.click(lx - 120, ly - 90)
+    page.wait_for_timeout(200)
+    page.mouse.click(lx + 120, ly + 90)
+    page.wait_for_timeout(400)
+    page.click("#modeModel")
+    page.wait_for_timeout(1500)
+    tree_l = page.text_content("#tree") or ""
+    check(
+        "лофт: верхний профиль в дереве",
+        "Верхний" in tree_l or "Эскиз 2" in tree_l,
+        tree_l[:140],
+    )
+
+    page.click("#addGuide")
+    page.wait_for_timeout(500)
+    st_g1 = page.text_content("#status") or ""
+    check("направляющая: создание и подсказка", "Направляющая 1" in st_g1, st_g1[:140])
+    tree_g = page.text_content("#tree") or ""
+    check(
+        "направляющая: узел в дереве с плоскостью XZ",
+        "Направляющая 1 · XZ" in tree_g,
+        tree_g[:160],
+    )
+    check("направляющая: поле плоскости видно", page.is_visible("#guidePlaneField"))
+
+    page.select_option("#guidePlane", "yz")
+    page.wait_for_timeout(600)
+    tree_g2 = page.text_content("#tree") or ""
+    check("направляющая: смена плоскости на YZ", "· YZ" in tree_g2, tree_g2[:160])
+
+    page.click("#modeModel")
+    page.wait_for_timeout(1200)
+    st_g2 = page.text_content("#status") or ""
+    check(
+        "пустая направляющая: честная ошибка построения",
+        "Направляющая пуста" in st_g2,
+        st_g2[:160],
+    )
+
+    # Ломаная из двух отрезков (флоу, не привязка)
+    page.click("#modeSketch")
+    page.wait_for_timeout(500)
+    page.click('button[data-tool="line"]')
+    page.mouse.click(lx - 60, ly + 60)
+    page.wait_for_timeout(200)
+    page.mouse.click(lx - 60, ly - 60)
+    page.wait_for_timeout(200)
+    page.mouse.click(lx - 40, ly - 60)
+    page.wait_for_timeout(400)
+    page.click("#modeModel")
+    page.wait_for_timeout(1500)
+    st_g3 = page.text_content("#status") or ""
+    check(
+        "направляющая с ломаной: механизм задействован",
+        "аправляющ" in st_g3,
+        st_g3[:160],
+    )
+
+    # Удаление через дерево
+    page.click('.treeremove[data-remove^="guide:"]')
+    page.wait_for_timeout(800)
+    st_g4 = page.text_content("#status") or ""
+    check("направляющая: удаление", "Направляющая удалена" in st_g4, st_g4[:140])
+    tree_g4 = page.text_content("#tree") or ""
+    check("направляющая: узла больше нет", "Направляющая 1" not in tree_g4, tree_g4[:140])
     mobile_page = browser.new_page(viewport={"width": 1440, "height": 900})
     mobile_page.add_init_script("""window.MechCraftAndroid = { save: (name, mime, data) => { window.__saved = {name, mime, data}; } };""")
     mobile_page.goto(URL, wait_until="networkidle")

@@ -134,6 +134,12 @@ export interface ExportStepOptions extends ExtrudeOptions {
     top: ProfileLoop;
     /** Промежуточные сечения со своими z (0 < z < глубина). */
     sections?: Array<{ loop: ProfileLoop; z: number }>;
+    /**
+     * Направляющие кривые (только для пары нижнее+верхнее, без sections):
+     * полилинии (u, z) в вертикальной плоскости; ведут вершины сечений,
+     * у которых u при z=0 совпадает с началом направляющей (0.25 мм).
+     */
+    guides?: LoftGuide[];
   };
   /**
    * Вырезы/отверстия со своими глубинами (приоритет над cutLoops+cutDepth):
@@ -162,7 +168,7 @@ export interface CadKernel {
    * все кольца ресемплируются до общего числа точек, крышки — на первом
    * и последнем сечении.
    */
-  loftProfileSections(loops: ProfileLoop[], zs: number[]): ExtrudeResult;
+  loftProfileSections(loops: ProfileLoop[], zs: number[], guides?: LoftGuide[]): ExtrudeResult;
   /**
    * Сквозной вырез (planar boolean): базовый профиль минус контуры выреза.
    * Каждый контур выреза вырезается насквозь (0..depth). Точная операция
@@ -795,6 +801,11 @@ function runExport(
         if (Array.isArray(options?.filletEdges) && options.filletEdges.length > 0) {
           throw new Error("Выбор рёбер для лофта не поддерживается — скругляется всё тело или без скругления");
         }
+        if (Array.isArray(loftSpec.guides) && loftSpec.guides.length > 0) {
+          if ((loftSpec.sections ?? []).length > 0) {
+            throw new Error("Направляющие с промежуточными сечениями не поддерживаются — только нижнее и верхнее");
+          }
+        }
         // Те же преобразования, что в loftProfile: CCW + ресемпл до общего M
         const toCcw = (ring: Array<[number, number]>): Array<[number, number]> =>
           signedArea(ring) < 0 ? ring.slice().reverse() : ring;
@@ -820,6 +831,14 @@ function runExport(
         const rings = allRaw.map(r => resampleLoop(r, m));
         const zs = [0, ...midRaw.map(x => x.z), depth];
         const sections = rings.map((ring, i) => ({ ring: ring as Array<[number, number]>, z: zs[i] }));
+        if (Array.isArray(loftSpec.guides) && loftSpec.guides.length > 0) {
+          const gen = loftGuidesToSections(loftSpec.bottom, loftSpec.top, depth, loftSpec.guides);
+          sections.splice(
+            1,
+            0,
+            ...gen.map(g => ({ ring: g.ring as Array<[number, number]>, z: g.z }))
+          );
+        }
         if (kind === "edges") {
           return occtListEdgePolylines({ kind: "loft", sections }, null);
         }
@@ -1038,13 +1057,122 @@ function buildWithCutSpecs(
   return { mesh, outlineCount, holeCount, warnings };
 }
 
-export /**
+/**
+ * Направляющая кривая лофта: полилиния (u, z) в вертикальной плоскости.
+ * plane "xz" — u ведёт мировую координату x; "yz" — координату y.
+ * Направляющая ведёт вершины сечений, у которых u при z=0 совпадает
+ * с u первой точки направляющей (предел 0.25 мм).
+ */
+export interface LoftGuide {
+  plane: "xz" | "yz";
+  points: Array<[number, number]>;
+}
+
+/** Число промежуточных уровней, генерируемых направляющими. */
+const LOFT_GUIDE_LEVELS = 10;
+/** Допуск привязки направляющей к вершинам сечения, мм. */
+const LOFT_GUIDE_TOL = 0.25;
+
+/** u направляющей на высоте z (кусочно-линейная, с зажимом на концах). */
+function guideUAt(points: Array<[number, number]>, z: number): number {
+  const srt = [...points].sort((a, b) => a[1] - b[1]);
+  if (z <= srt[0][1]) return srt[0][0];
+  if (z >= srt[srt.length - 1][1]) return srt[srt.length - 1][0];
+  for (let i = 0; i < srt.length - 1; i++) {
+    const [u1, z1] = srt[i];
+    const [u2, z2] = srt[i + 1];
+    if (z >= z1 && z <= z2) return u1 + ((u2 - u1) * (z - z1)) / (z2 - z1 || 1e-9);
+  }
+  return srt[srt.length - 1][0];
+}
+
+/**
+ * Сечения лофта с направляющими: только нижнее (z=0) и верхнее (z=depth);
+ * промежуточные уровни генерируются линейной интерполяцией сечений, у
+ * привязанных вершин координата u заменяется на u направляющей. Порядок
+ * вершин — соответствие по длине дуги (тот же resampleLoop, что в лофте).
+ */
+function loftGuidesToSections(
+  bottomLoop: ProfileLoop,
+  topLoop: ProfileLoop,
+  depth: number,
+  guides: LoftGuide[]
+): Array<{ ring: Array<[number, number]>; z: number }> {
+  if (!(Number.isFinite(depth) && depth > 0)) {
+    throw new Error("Направляющие: глубина лофта должна быть больше нуля");
+  }
+  if (guides.length === 0) return [];
+  const toCcw = (ring: Array<[number, number]>): Array<[number, number]> =>
+    signedArea(ring) < 0 ? ring.slice().reverse() : ring;
+  const rawA = toCcw(loopToRing(bottomLoop));
+  const rawB = toCcw(loopToRing(topLoop));
+  let m = Math.max(rawA.length, rawB.length);
+  for (const g of guides) m = Math.max(m, g.points.length);
+  const a = resampleLoop(rawA, m);
+  const b = resampleLoop(rawB, m);
+  const binds: Array<{ plane: "xz" | "yz"; idx: number[] }> = [];
+  for (const g of guides) {
+    const pts = g.points;
+    if (!Array.isArray(pts) || pts.length < 2) {
+      throw new Error("Направляющая: минимум две точки");
+    }
+    if (g.plane !== "xz" && g.plane !== "yz") {
+      throw new Error("Направляющая: плоскость — «xz» или «yz»");
+    }
+    for (const [u, z] of pts) {
+      if (!Number.isFinite(u) || !Number.isFinite(z)) {
+        throw new Error("Направляющая: координаты точек должны быть числами");
+      }
+    }
+    const srt = [...pts].sort((p, q) => p[1] - q[1]);
+    if (Math.abs(srt[0][1]) > LOFT_GUIDE_TOL || Math.abs(srt[srt.length - 1][1] - depth) > LOFT_GUIDE_TOL) {
+      throw new Error(
+        `Направляющая (${g.plane.toUpperCase()}): должна покрывать высоту от 0 до глубины (${depth} мм) — проведите от z=0 до z=depth`
+      );
+    }
+    const u0 = srt[0][0];
+    const idx: number[] = [];
+    a.forEach(([x, y], i) => {
+      const u = g.plane === "xz" ? x : y;
+      if (Math.abs(u - u0) <= LOFT_GUIDE_TOL) idx.push(i);
+    });
+    if (idx.length === 0) {
+      throw new Error(
+        `Направляющая (${g.plane.toUpperCase()}): начало u=${u0} не совпадает ни с одной вершиной нижнего сечения (предел ${LOFT_GUIDE_TOL} мм) — начните направляющую на контуре сечения`
+      );
+    }
+    binds.push({ plane: g.plane, idx });
+  }
+  const out: Array<{ ring: Array<[number, number]>; z: number }> = [];
+  for (let k = 1; k <= LOFT_GUIDE_LEVELS; k++) {
+    const z = (depth * k) / (LOFT_GUIDE_LEVELS + 1);
+    const t = z / depth;
+    const ring = a.map(([x1, y1], i) => {
+      const [x2, y2] = b[i];
+      let x = x1 + (x2 - x1) * t;
+      let y = y1 + (y2 - y1) * t;
+      for (const { plane, idx } of binds) {
+        if (idx.includes(i)) {
+          const g = guides.find(gg => gg.plane === plane)!;
+          if (plane === "xz") x = guideUAt(g.points, z);
+          else y = guideUAt(g.points, z);
+        }
+      }
+      return [x, y] as [number, number];
+    });
+    out.push({ ring, z });
+  }
+  return out;
+}
+
+/**
  * Общий путь лофта: N секций с z-позициями. Все контуры полигонизуются
  * (окружность → 64-угольник), нормализуются в CCW и ресемплируются до
  * общего числа точек по длине дуги; крышки на первом/последнем сечении,
  * боковая решётка — квады между соседними кольцами (нормали из cross).
+ * С направляющими: пара нижнее+верхнее + сгенерированные уровни.
  */
-function loftSections(loops: ProfileLoop[], zs: number[]): ExtrudeResult {
+export function loftSections(loops: ProfileLoop[], zs: number[], guides?: LoftGuide[]): ExtrudeResult {
   const warnings: string[] = [];
   if (loops.length !== zs.length || loops.length < 2) {
     throw new Error("Лофт: нужно минимум два сечения с z-позициями для каждого");
@@ -1065,10 +1193,26 @@ function loftSections(loops: ProfileLoop[], zs: number[]): ExtrudeResult {
       throw new Error(`Лофт: сечение ${i + 1} — не замкнутый ненулевой контур`);
     }
   }
+  // Направляющие: только пара нижнее+верхнее (z=0..depth), промежуточные
+  // уровни генерируются из направляющих и встраиваются в общий список.
+  let effLoops = loops;
+  let effZs = zs;
+  if (guides && guides.length > 0) {
+    if (loops.length !== 2) {
+      throw new Error("Направляющие поддерживаются только для пары сечений (нижнее z=0, верхнее z=глубина)");
+    }
+    const depth = zs[zs.length - 1];
+    const gen = loftGuidesToSections(loops[0], loops[1], depth, guides);
+    effLoops = [loops[0], ...gen.map(g => ({ kind: "polygon" as const, points: g.ring })), loops[1]];
+    effZs = [zs[0], ...gen.map(g => g.z), zs[zs.length - 1]];
+  }
+  zs = effZs;
+  loops = effLoops;
   // Ресемпл всех колец до общего числа точек — соответствие по длине дуги
+  const rawEff = effLoops.map(l => toCcw(loopToRing(l)));
   let m = 0;
-  for (const r of raw) m = Math.max(m, r.length);
-  const rings = raw.map(r => resampleLoop(r, m));
+  for (const r of rawEff) m = Math.max(m, r.length);
+  const rings = rawEff.map(r => resampleLoop(r, m));
 
   const positions: number[] = [];
   const normals: number[] = [];
@@ -1206,8 +1350,8 @@ export function createLocalKernel(): CadKernel {
       return loftSections([bottom, top], [0, depth]);
     },
 
-    loftProfileSections(loops: ProfileLoop[], zs: number[]): ExtrudeResult {
-      return loftSections(loops, zs);
+    loftProfileSections(loops: ProfileLoop[], zs: number[], guides?: LoftGuide[]): ExtrudeResult {
+      return loftSections(loops, zs, guides);
     },
 
     extrudeProfileWithCuts(

@@ -8,6 +8,7 @@ import {
   occtModule,
   type CadKernel,
   type CutSpec,
+  type LoftGuide,
   type MeshData,
   type ProfileLoop
 } from "@mechcraft/cad-kernel";
@@ -91,6 +92,7 @@ app.innerHTML = `
         <div class="btnrow">
           <button id="addCut" disabled>+ Вырез</button>
           <button id="addSection" hidden>+ Сечение</button>
+          <button id="addGuide" hidden title="Направляющая кривая лофта: ломаная в вертикальной плоскости; ведёт боковую поверхность между сечениями">+ Направляющая</button>
           <button id="addHole" disabled>+ Отверстие</button>
           <button id="addPattern" title="Массив отверстий или выреза: линейный (шаг dx/dy) или круговой (центр + угол)" disabled>+ Массив</button>
         </div>
@@ -190,6 +192,7 @@ app.innerHTML = `
         <button id="filletEdgesBtn" hidden title="Выбрать отдельные рёбра для скругления (клик по ребру в 3D-виде)">Выбрать рёбра</button>
         <div class="rowfield" id="chamferField" hidden title="Фаска всех рёбер (OCCT); взаимоисключительно со скруглением">Фаска, мм <input id="chamfer" type="number" min="0" step="0.5" value="0"></div>
         <div class="rowfield" id="sectionZField" hidden title="Позиция сечения по высоте: между 0 и глубиной лофта">z сечения, мм <input id="sectionZ" type="number" min="0.1" step="0.5"></div>
+        <div class="rowfield" id="guidePlaneField" hidden title="Плоскость направляющей: XZ ведёт координату x вершин, YZ — координату y. Вертикальная ось эскиза — высота детали (z).">Плоскость <select id="guidePlane" aria-label="Плоскость направляющей"><option value="xz">XZ (ведёт x)</option><option value="yz">YZ (ведёт y)</option></select></div>
         <div class="rowfield" id="cutDepthField" hidden title="0/пусто — вырез насквозь; &gt;0 — карманный вырез до этой глубины">Глубина выреза, мм <input id="cutDepth" type="number" min="0" step="0.5" placeholder="сквозь"></div>
         <div id="holeField" hidden title="Отверстия: X/Y в мм, диаметр, глубина от верха (0/пусто — насквозь)">
           <div class="small muted" style="margin:2px 0">Отверстия (X, Y, Ø, глуб.)</div>
@@ -369,6 +372,9 @@ let editingCut = false;
 /** Секции многосекционного лофта: эскиз + id узла (z хранится в параметрах узла). */
 let sketchSections: Array<{ sketch: Sketch; nodeId: string }> = [];
 let editingSectionIdx: number | null = null;
+/** Направляющие лофта: эскиз ломаной (x→u, y→z) + id узла (plane в параметрах). */
+let sketchGuides: Array<{ sketch: Sketch; nodeId: string }> = [];
+let editingGuideIdx: number | null = null;
 /** Режим выбора рёбер для скругления: клик по ребру в 3D-виде. */
 let edgePickMode = false;
 /** Полилинии рёбер текущего тела (kernel.listBodyEdges) — для пикинга. */
@@ -844,16 +850,20 @@ function syncDepthInput(): void {
   depthInput.value = String(extrudeDepth());
 }
 
-/** Переключает редактируемый эскиз: базовый (Эскиз 1) или вырез (Эскиз 2). */
-function setActiveSketch(cut: boolean, sectionIdx: number | null = null): void {
+/** Переключает редактируемый эскиз: базовый (Эскиз 1), вырез (Эскиз 2), сечение или направляющая. */
+function setActiveSketch(cut: boolean, sectionIdx: number | null = null, guideIdx: number | null = null): void {
   editingCut = cut && sketchCut !== null;
   editingSectionIdx = cut || sectionIdx === null || !sketchSections[sectionIdx] ? null : sectionIdx;
+  editingGuideIdx =
+    cut || sectionIdx !== null || guideIdx === null || !sketchGuides[guideIdx] ? null : guideIdx;
   sketch =
     editingCut && sketchCut
       ? sketchCut
       : editingSectionIdx !== null
         ? sketchSections[editingSectionIdx].sketch
-        : sketchBase;
+        : editingGuideIdx !== null
+          ? sketchGuides[editingGuideIdx].sketch
+          : sketchBase;
   selection.clear();
   dimsSignature = "";
   syncVisibility();
@@ -875,6 +885,87 @@ function activeSections(): Array<{
   for (const e of sketchSections) {
     const node = graph.nodes.find(n => n.id === e.nodeId);
     if (node) out.push({ e, node });
+  }
+  return out;
+}
+
+/**
+ * Ломаная направляющей из эскиза: цепочка отрезков по совпадению концов
+ * (0.01 мм), точки сортируются по высоте z (эскизная y). Эскизная x — u
+ * (ведёт x при плоскости XZ или y при YZ).
+ */
+function guideFromSketch(sk: Sketch): Array<[number, number]> {
+  if (
+    sk.circles.length > 0 ||
+    (sk.arcs?.length ?? 0) > 0 ||
+    (sk.splines?.length ?? 0) > 0 ||
+    (sk.superellipses?.length ?? 0) > 0
+  ) {
+    throw new Error("Направляющая — только ломаная из отрезков; окружности/дуги/сплайны уберите из эскиза направляющей");
+  }
+  if (sk.lines.length === 0) {
+    throw new Error("Направляющая пуста — нарисуйте ломаную отрезками от z=0 до z=глубины");
+  }
+  const eps = 1e-3;
+  type Seg = { a: [number, number]; b: [number, number] };
+  const pmap = new Map(sk.points.map(q => [q.id, q]));
+  const segs: Seg[] = sk.lines.map(l => {
+    const pa = pmap.get(l.a);
+    const pb = pmap.get(l.b);
+    if (!pa || !pb) {
+      throw new Error("Направляющая: у отрезка нет концов — перерисуйте ломаную");
+    }
+    return {
+      a: [pa.x, pa.y] as [number, number],
+      b: [pb.x, pb.y] as [number, number]
+    };
+  });
+  const chain: Array<[number, number]> = [segs[0].a];
+  let cur = segs[0].b;
+  const used = new Set<number>([0]);
+  while (used.size < segs.length) {
+    let found = -1;
+    let nextA: [number, number] | null = null;
+    for (let i = 0; i < segs.length; i++) {
+      if (used.has(i)) continue;
+      if (Math.hypot(segs[i].a[0] - cur[0], segs[i].a[1] - cur[1]) < eps) {
+        found = i;
+        nextA = segs[i].b;
+        break;
+      }
+      if (Math.hypot(segs[i].b[0] - cur[0], segs[i].b[1] - cur[1]) < eps) {
+        found = i;
+        nextA = segs[i].a;
+        break;
+      }
+    }
+    if (found < 0) {
+      throw new Error("Ломаная направляющей разорвана — соедините отрезки общими концами");
+    }
+    used.add(found);
+    chain.push(cur);
+    cur = nextA as [number, number];
+  }
+  chain.push(cur);
+  const pts = chain
+    .map(q => [q[0], q[1]] as [number, number])
+    .sort((p, q) => p[1] - q[1]);
+  for (let i = 1; i < pts.length; i++) {
+    if (Math.abs(pts[i][1] - pts[i - 1][1]) < 1e-9) {
+      throw new Error("Направляющая: две точки на одной высоте z — наклоните ломаную");
+    }
+  }
+  return pts;
+}
+
+/** Направляющие лофта из активных (не подавленных) узлов kind="guide". */
+function currentLoftGuides(): LoftGuide[] {
+  const out: LoftGuide[] = [];
+  for (const e of sketchGuides) {
+    const node = graph.nodes.find(n => n.id === e.nodeId);
+    if (!node || node.suppressed) continue;
+    const plane = node.parameters.plane === "yz" ? "yz" : "xz";
+    out.push({ plane, points: guideFromSketch(e.sketch) });
   }
   return out;
 }
@@ -987,6 +1078,29 @@ function renderTree(): void {
       <button class="treeremove" data-remove="section:${n.id}" title="Удалить сечение">✕</button>
     </div>`;
       }
+      if (n.kind === "guide") {
+        const entry = sketchGuides.find(e => e.nodeId === n.id);
+        if (!entry) return "";
+        const gIdx = sketchGuides.indexOf(entry);
+        const active = mode === "sketch" && editingGuideIdx === gIdx;
+        const filled =
+          entry.sketch.lines.length +
+          entry.sketch.circles.length +
+          (entry.sketch.arcs?.length ?? 0) +
+          (entry.sketch.splines?.length ?? 0) +
+          (entry.sketch.superellipses?.length ?? 0);
+        return `
+    <div class="treeitem ${active ? "active" : ""}" data-node="guide-edit:${gIdx}">
+      <span>✏️ ${n.label}</span>
+      <span class="muted">${filled > 0 ? `${filled} элементов` : "пусто"}</span>
+    </div>
+    <div class="treeitem${n.suppressed ? " muted" : ""}" data-node="guide-op:${gIdx}">
+      <span>∿ ${n.label} · ${n.parameters.plane === "yz" ? "YZ" : "XZ"}</span>
+      ${moveButtons(n.id)}
+      <button class="treemute" data-suppress="guide:${n.id}" title="Подавить/включить направляющую">${n.suppressed ? "○" : "●"}</button>
+      <button class="treeremove" data-remove="guide:${n.id}" title="Удалить направляющую">✕</button>
+    </div>`;
+      }
       if (n.kind === "hole") {
         const hp = holeParamsOf(n);
         return `<div class="treeitem${n.suppressed ? " muted" : ""}" data-node="hole">
@@ -1038,6 +1152,10 @@ function renderTree(): void {
         const idx = Number(node.slice("section-edit:".length));
         setActiveSketch(false, idx);
         setMode("sketch");
+      } else if (node && node.startsWith("guide-edit:")) {
+        const idx = Number(node.slice("guide-edit:".length));
+        setActiveSketch(false, null, idx);
+        setMode("sketch");
       } else if (node === "import") {
         setMode("model");
       } else setMode("model");
@@ -1076,6 +1194,23 @@ function renderTree(): void {
         return;
       }
       const removeRaw2 = btn.dataset.remove ?? "";
+      if (removeRaw2.startsWith("guide:")) {
+        const nodeId = removeRaw2.slice("guide:".length);
+        const entryIdx = sketchGuides.findIndex(e => e.nodeId === nodeId);
+        const node = graph.nodes.find(n => n.id === nodeId);
+        if (!node || entryIdx < 0) return;
+        const res = removeFeature(graph, nodeId);
+        if (!res.removed) {
+          setStatus(res.reason ?? "Нельзя удалить операцию", "error");
+          return;
+        }
+        graph = res.graph;
+        sketchGuides.splice(entryIdx, 1);
+        if (editingGuideIdx !== null) setActiveSketch(false);
+        rebuild();
+        setStatus("Направляющая удалена.", "ok");
+        return;
+      }
       if (removeRaw2.startsWith("section:")) {
         const nodeId = removeRaw2.slice("section:".length);
         const entryIdx = sketchSections.findIndex(e => e.nodeId === nodeId);
@@ -1290,7 +1425,7 @@ function syncOpControls(): void {
   opRevolve.disabled = !inModel || op === "revolve";
   opLoft.disabled = !inModel || op === "loft";
   opRevolve.title = "Вращение профиля вокруг оси эскиза";
-  opLoft.title = "Лофт: линейный переход от профиля Эскиза 1 к профилю Эскиза 2";
+  opLoft.title = "Лофт: переход от профиля Эскиза 1 к профилю Эскиза 2; возможны сечения и направляющие";
   el<HTMLButtonElement>("#addCut").textContent = op === "loft" ? "+ Верхний профиль" : "+ Вырез";
   const filletEdgesBtn = el<HTMLButtonElement>("#filletEdgesBtn");
   filletEdgesBtn.hidden = filletField.hidden;
@@ -1301,6 +1436,17 @@ function syncOpControls(): void {
   addSectionBtn.hidden = op !== "loft" || sketchSections.length >= 8;
   addSectionBtn.disabled = !inModel || op !== "loft";
   addSectionBtn.title = "Добавить промежуточное сечение лофта со своей z-позицией";
+  const addGuideBtn = el<HTMLButtonElement>("#addGuide");
+  addGuideBtn.hidden = op !== "loft";
+  addGuideBtn.disabled = !inModel || op !== "loft";
+  addGuideBtn.title = "Направляющая кривая лофта: ломаная в вертикальной плоскости (XZ или YZ); ведёт боковую поверхность между нижним и верхним сечениями";
+  const guidePlaneField = el<HTMLDivElement>("#guidePlaneField");
+  guidePlaneField.hidden = !(mode === "sketch" && editingGuideIdx !== null);
+  if (editingGuideIdx !== null) {
+    const gEntry = sketchGuides[editingGuideIdx];
+    const gNode = gEntry ? graph.nodes.find(n => n.id === gEntry.nodeId) : null;
+    el<HTMLSelectElement>("#guidePlane").value = gNode?.parameters.plane === "yz" ? "yz" : "xz";
+  }
   const sectionZField = el<HTMLDivElement>("#sectionZField");
   sectionZField.hidden = !(mode === "sketch" && editingSectionIdx !== null);
   if (mode === "sketch" && editingSectionIdx !== null) {
@@ -1735,17 +1881,24 @@ function setMode(next: "model" | "sketch" | "drawing"): void {
   syncVisibility();
   if (mode === "sketch") fitSketchView();
   else if (mode === "model") fitModelView();
-  setStatus(
-    mode === "sketch"
-      ? editingCut
-        ? "Эскиз выреза: нарисуйте замкнутый контур — глубина: сквозь или карман (правая панель)."
-        : editingSectionIdx !== null
-          ? "Сечение лофта: нарисуйте замкнутый контур; z задайте справа."
-          : "Режим эскиза: рисуйте, выбирайте точки и накладывайте ограничения."
-      : mode === "drawing"
-        ? `Чертёж построен: три вида по ГОСТ 2.305, масштаб ${drawingDoc?.scaleLabel ?? "1:1"}. «DXF чертежа» — экспорт, ESC — к модели.`
-        : "Режим 3D: изменяйте размеры справа — тело пересоберётся."
-  );
+  // Последняя ошибка построения не затирается подсказкой режима: пользователь
+  // должен увидеть её после смены режима (например, «Направляющая пуста»).
+  const lastRebuildFailed = statusEl.classList.contains("error");
+  if (!(mode === "model" && lastRebuildFailed)) {
+    setStatus(
+      mode === "sketch"
+        ? editingCut
+          ? "Эскиз выреза: нарисуйте замкнутый контур — глубина: сквозь или карман (правая панель)."
+          : editingSectionIdx !== null
+            ? "Сечение лофта: нарисуйте замкнутый контур; z задайте справа."
+            : editingGuideIdx !== null
+              ? "Направляющая лофта: ломаная отрезками; вертикальная ось эскиза — высота детали (z)."
+              : "Режим эскиза: рисуйте, выбирайте точки и накладывайте ограничения."
+        : mode === "drawing"
+          ? `Чертёж построен: три вида по ГОСТ 2.305, масштаб ${drawingDoc?.scaleLabel ?? "1:1"}. «DXF чертежа» — экспорт, ESC — к модели.`
+          : "Режим 3D: изменяйте размеры справа — тело пересоберётся."
+    );
+  }
   renderAll();
 }
 
@@ -2727,6 +2880,10 @@ function rebuildCore(): void {
       if (mutedSecs > 0) {
         loftExtraWarn.push(`отключённых сечений пропущено: ${mutedSecs}`);
       }
+      const guides = currentLoftGuides();
+      if (activeSecs.length > 0 && guides.length > 0) {
+        throw new Error("Направляющие с промежуточными сечениями не поддерживаются — только нижнее и верхнее");
+      }
       if (activeSecs.length > 0) {
         const secLoops: ProfileLoop[] = [loops[0]];
         const zs: number[] = [0];
@@ -2741,6 +2898,8 @@ function rebuildCore(): void {
         secLoops.push(topLoops[0]);
         zs.push(depth);
         result = kernel.loftProfileSections(secLoops, zs);
+      } else if (guides.length > 0) {
+        result = kernel.loftProfileSections([loops[0], topLoops[0]], [0, depth], guides);
       } else {
         result = kernel.loftProfile(loops[0], topLoops[0], depth);
       }
@@ -2781,9 +2940,16 @@ function rebuildCore(): void {
       );
     }
     const cutDepthNow = cutDepthParam();
+    const guidesActive = (() => {
+      try {
+        return op === "loft" ? currentLoftGuides().length : 0;
+      } catch {
+        return -1; // направляющая с проблемами — ошибка всплывёт в статусе построения
+      }
+    })();
     const cutNote = op === "loft"
       ? (cutNode && !cutNode.suppressed
-          ? ` · верхний профиль готов${sketchSections.length > 0 ? ` · сечений: ${sketchSections.length}` : ""}`
+          ? ` · верхний профиль готов${sketchSections.length > 0 ? ` · сечений: ${sketchSections.length}` : ""}${guidesActive > 0 ? ` · направляющих: ${guidesActive}` : ""}${guidesActive < 0 ? " · ⚠ направляющая с ошибкой" : ""}`
           : " · верхний профиль отсутствует")
       : cutLoops.length > 0
         ? ` · вырезов: ${cutLoops.length}${cutDepthNow > 0 && op === "prism" ? `, карманный ${cutDepthNow} мм` : ""}`
@@ -2854,6 +3020,11 @@ function currentProject(): ProjectDoc {
         id: e.nodeId,
         name: `Сечение ${e.nodeId.replace("section-", "")}`,
         ...e.sketch
+      })),
+      ...sketchGuides.map(e => ({
+        id: e.nodeId,
+        name: `Направляющая ${e.nodeId.replace("guide-", "")}`,
+        ...e.sketch
       }))
     ],
     features: graph.nodes.map(n => ({ ...n, dependsOn: [...n.dependsOn] }))
@@ -2894,7 +3065,9 @@ function newProject(): void {
   sketchBase = createSketch();
   sketchCut = null;
   sketchSections = [];
+  sketchGuides = [];
   editingSectionIdx = null;
+  editingGuideIdx = null;
   editingCut = false;
   sketch = sketchBase;
   graph = baseGraph();
@@ -2952,7 +3125,22 @@ function applyProject(doc: ProjectDoc, migratedFrom?: number): void {
       },
       nodeId: sd.id
     }));
+  sketchGuides = doc.sketches
+    .filter(sd => sd.id.startsWith("guide-"))
+    .map(sd => ({
+      sketch: {
+        points: sd.points.map(q => ({ ...q })),
+        lines: sd.lines.map(l => ({ ...l })),
+        circles: sd.circles.map(c => ({ ...c })),
+        arcs: (sd.arcs ?? []).map(a => ({ ...a })),
+        splines: (sd.splines ?? []).map(q => ({ ...q, points: [...q.points] })),
+        superellipses: (sd.superellipses ?? []).map(q => ({ ...q })),
+        constraints: sd.constraints.map(c => ({ ...c, targets: [...c.targets] }))
+      },
+      nodeId: sd.id
+    }));
   editingSectionIdx = null;
+  editingGuideIdx = null;
   editingCut = false;
   sketch = sketchBase;
   let nodes = doc.features.map(n => ({ ...n, dependsOn: [...n.dependsOn] }));
@@ -3392,6 +3580,34 @@ el<HTMLButtonElement>("#addSection").addEventListener("click", () => {
   setMode("sketch");
   setStatus(`Сечение ${k} на z=${z} мм: нарисуйте замкнутый контур.`, "ok");
 });
+el<HTMLButtonElement>("#addGuide").addEventListener("click", () => {
+  if (currentOp() !== "loft") return;
+  const extrudeId = graph.nodes.find(n => n.kind === "extrude" || n.kind === "body")?.id ?? "extrude-1";
+  let idx = 1;
+  while (graph.nodes.some(n => n.id === `guide-${idx}`)) idx++;
+  const k = sketchGuides.length + 1;
+  sketchGuides.push({ sketch: createSketch(), nodeId: `guide-${idx}` });
+  graph = insertFeature(
+    graph,
+    {
+      id: `guide-${idx}`,
+      kind: "guide",
+      label: `Направляющая ${k}`,
+      parameters: { plane: "xz" },
+      dependsOn: [extrudeId],
+      suppressed: false
+    },
+    graph.nodes.find(n => n.kind === "cut")?.id ?? extrudeId
+  );
+  setActiveSketch(false, null, sketchGuides.length - 1);
+  rebuild();
+  setMode("sketch");
+  setStatus(
+    `Направляющая ${k} (XZ): вертикальная ось эскиза — высота детали. Нарисуйте ломаную от z=0 до z=${extrudeDepth()} мм; начало — на контуре нижнего сечения.`,
+    "ok"
+  );
+});
+
 el<HTMLButtonElement>("#addHole").addEventListener("click", () => {
   const extrudeId = graph.nodes.find(n => n.kind === "extrude" || n.kind === "body")?.id ?? "extrude-1";
   let idx = 1;
@@ -3578,6 +3794,21 @@ el<HTMLButtonElement>("#filletEdgesBtn").addEventListener("click", () => {
     renderAll();
   } else {
     enterEdgePickMode();
+  }
+});
+
+el<HTMLSelectElement>("#guidePlane").addEventListener("change", () => {
+  if (editingGuideIdx === null) return;
+  const entry = sketchGuides[editingGuideIdx];
+  const node = entry ? graph.nodes.find(n => n.id === entry.nodeId) : null;
+  if (!node) return;
+  node.parameters.plane = el<HTMLSelectElement>("#guidePlane").value === "yz" ? "yz" : "xz";
+  rebuild();
+  if (!statusEl.classList.contains("error")) {
+    setStatus(
+      `Направляющая: плоскость ${node.parameters.plane === "yz" ? "YZ (ведёт y)" : "XZ (ведёт x)"}.`,
+      "ok"
+    );
   }
 });
 
@@ -4211,7 +4442,8 @@ el<HTMLButtonElement>("#exportStep").addEventListener("click", () => {
                 throw new Error(`Сечение «${x.node.label}» пусто — экспорт невозможен`);
               }
               return { loop: secL[0], z: sectionZOf(x.node.id) };
-            })
+            }),
+          ...(currentLoftGuides().length > 0 ? { guides: currentLoftGuides() } : {})
         }
       });
       download(new Blob([step], { type: "application/step" }), "mechcraft-loft.step");
@@ -4274,7 +4506,8 @@ el<HTMLButtonElement>("#exportIges").addEventListener("click", () => {
                 throw new Error(`Сечение «${x.node.label}» пусто — экспорт невозможен`);
               }
               return { loop: secL[0], z: sectionZOf(x.node.id) };
-            })
+            }),
+          ...(currentLoftGuides().length > 0 ? { guides: currentLoftGuides() } : {})
         }
       });
       download(new Blob([iges], { type: "application/iges" }), "mechcraft-loft.iges");

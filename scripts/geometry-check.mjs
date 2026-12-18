@@ -2577,6 +2577,75 @@ check("лофт: вырожденный контур → отказ", lfThrew, "
     `idx=${bestIdx} d=${bestDist.toFixed(4)}`);
 }
 
+// Направляющие кривые лофта (генерация сечений)
+{
+  const rect = { kind: "polygon", points: [[0, 0], [20, 0], [20, 20], [0, 20]] };
+  const gxBulge = [{ plane: "xz", points: [[0, 0], [-4, 5], [0, 10]] }];
+
+  const stepG = lfKernel.exportStep([], [], 10, {
+    loft: { bottom: rect, top: rect, guides: gxBulge }
+  });
+  const meshG = lfKernel.importShapeText(stepG, "step").mesh;
+  let xminG = Infinity;
+  for (let i = 0; i + 2 < meshG.positions.length; i += 3) {
+    if (meshG.positions[i] < xminG) xminG = meshG.positions[i];
+  }
+  const volG = lfKernel.measure(meshG).volume;
+  check("направляющая XZ: выгиб наружу в STEP (x < −3, объём > 4000)",
+    xminG < -3 && volG > 4000, `xmin=${xminG.toFixed(2)} vol=${volG.toFixed(1)}`);
+
+  const pvG = lfKernel.loftProfileSections([rect, rect], [0, 10], gxBulge);
+  let xminPv = Infinity;
+  for (let i = 0; i + 2 < pvG.mesh.positions.length; i += 3) {
+    if (pvG.mesh.positions[i] < xminPv) xminPv = pvG.mesh.positions[i];
+  }
+  check("превью и STEP совпадают по выгибу (±0.5 мм)",
+    Math.abs(xminPv - xminG) < 0.5, `pv=${xminPv.toFixed(2)} step=${xminG.toFixed(2)}`);
+
+  const gyBulge = [{ plane: "yz", points: [[0, 0], [-4, 5], [0, 10]] }];
+  const stepY = lfKernel.exportStep([], [], 10, {
+    loft: { bottom: rect, top: rect, guides: gyBulge }
+  });
+  const meshY = lfKernel.importShapeText(stepY, "step").mesh;
+  let yminY = Infinity;
+  for (let i = 1; i + 2 < meshY.positions.length; i += 3) {
+    if (meshY.positions[i] < yminY) yminY = meshY.positions[i];
+  }
+  check("направляющая YZ: выгиб по y (y < −3)",
+    yminY < -3, `ymin=${yminY.toFixed(2)}`);
+
+  const stepPlain = lfKernel.exportStep([], [], 10, { loft: { bottom: rect, top: rect } });
+  const volPlain = lfKernel.measure(lfKernel.importShapeText(stepPlain, "step").mesh).volume;
+  check("без направляющих лофт не изменился (объём 4000±1)",
+    Math.abs(volPlain - 4000) < 1, `vol=${volPlain.toFixed(1)}`);
+
+  let gThrew = false;
+  try {
+    lfKernel.exportStep([], [], 10, {
+      loft: { bottom: rect, top: rect, guides: [{ plane: "xz", points: [[0, 0], [0, 7]] }] }
+    });
+  } catch { gThrew = true; }
+  check("направляющая не покрывает высоту → отказ", gThrew, "throw");
+  gThrew = false;
+  try {
+    lfKernel.exportStep([], [], 10, {
+      loft: { bottom: rect, top: rect, guides: [{ plane: "xz", points: [[5, 0], [5, 10]] }] }
+    });
+  } catch { gThrew = true; }
+  check("начало направляющей не на контуре → отказ", gThrew, "throw");
+  gThrew = false;
+  try {
+    lfKernel.exportStep([], [], 10, {
+      loft: {
+        bottom: rect, top: rect,
+        guides: [{ plane: "xz", points: [[0, 0], [0, 10]] }],
+        sections: [{ loop: rect, z: 5 }]
+      }
+    });
+  } catch { gThrew = true; }
+  check("направляющие + промежуточные сечения → отказ", gThrew, "throw");
+}
+
 // ---------------------------------------------------------------------------
 console.log("13. Свободная перестройка цепочек (moveFeatureTo, reorderChain)");
 // ---------------------------------------------------------------------------
