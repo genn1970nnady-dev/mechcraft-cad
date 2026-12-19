@@ -221,6 +221,7 @@ app.innerHTML = `
         <div class="rowfield" id="revolveField" hidden>Ось <select id="revolveAxis" aria-label="Ось вращения"><option value="y">Y</option><option value="x">X</option></select> Угол, ° <input id="revolveAngle" type="number" min="1" max="360" step="5" value="360"></div>
         <div class="rowfield" id="filletField" hidden title="Скругление всех рёбер (OCCT)">Скругление, мм <input id="fillet" type="number" min="0" step="0.5" value="0"></div>
         <button id="filletEdgesBtn" hidden title="Выбрать отдельные рёбра для скругления (клик по ребру в 3D-виде)">Выбрать рёбра</button>
+        <button id="measureBtn" hidden title="Измерить расстояние между двумя вершинами детали (клики в 3D-виде, привязка к ближайшей вершине)">Измерить</button>
         <div class="rowfield" id="chamferField" hidden title="Фаска всех рёбер (OCCT); взаимоисключительно со скруглением">Фаска, мм <input id="chamfer" type="number" min="0" step="0.5" value="0"></div>
         <div class="rowfield" id="sectionZField" hidden title="Позиция сечения по высоте: между 0 и глубиной лофта">z сечения, мм <input id="sectionZ" type="number" min="0.1" step="0.5"></div>
         <div class="rowfield" id="guidePlaneField" hidden title="Плоскость направляющей: XZ ведёт координату x вершин, YZ — координату y. Вертикальная ось эскиза — высота детали (z).">Плоскость <select id="guidePlane" aria-label="Плоскость направляющей"><option value="xz">XZ (ведёт x)</option><option value="yz">YZ (ведёт y)</option></select></div>
@@ -415,6 +416,87 @@ let sketchGuides: Array<{ sketch: Sketch; nodeId: string }> = [];
 let editingGuideIdx: number | null = null;
 /** Режим выбора рёбер для скругления: клик по ребру в 3D-виде. */
 let edgePickMode = false;
+
+// Измерение расстояний между вершинами детали (клики в 3D-виде).
+let measureMode = false;
+let measureA: THREE.Vector3 | null = null;
+let measureMarkers: THREE.Object3D[] = [];
+const measureRaycaster = new THREE.Raycaster();
+
+/** Габарит детали по осям — для масштаба маркеров. */
+function measureMarkerSize(): number {
+  if (!currentMeshData) return 0.5;
+  const p = currentMeshData.positions;
+  let m = 1e-9;
+  for (let i = 0; i + 2 < p.length; i += 3) {
+    m = Math.max(m, Math.abs(p[i]), Math.abs(p[i + 1]), Math.abs(p[i + 2]));
+  }
+  return Math.max(0.3, m * 0.012);
+}
+
+function clearMeasureMarkers(): void {
+  for (const o of measureMarkers) scene.remove(o);
+  measureMarkers = [];
+  measureA = null;
+}
+
+function exitMeasureMode(): void {
+  if (!measureMode) return;
+  measureMode = false;
+  clearMeasureMarkers();
+  const btn = el<HTMLButtonElement>("#measureBtn");
+  btn.classList.remove("active");
+  btn.textContent = "Измерить";
+  hintEl.textContent = modeHint("model");
+}
+
+function enterMeasureMode(): void {
+  if (mode !== "model" || !currentMeshData) return;
+  if (edgePickMode) exitEdgePickMode();
+  measureMode = true;
+  clearMeasureMarkers();
+  const btn = el<HTMLButtonElement>("#measureBtn");
+  btn.classList.add("active");
+  btn.textContent = "Готово";
+  hintEl.textContent =
+    "Измерение: кликните две вершины детали — расстояние появится в статусе. «Готово» или ESC — выход.";
+  setStatus("Измерение: укажите первую вершину.", "ok");
+}
+
+/** Пара точек: маркеры, отрезок и статус с расстоянием и приращениями. */
+function applyMeasurePair(pa: THREE.Vector3, pb: THREE.Vector3): void {
+  clearMeasureMarkers();
+  const size = measureMarkerSize();
+  const mk = (p: THREE.Vector3, color: number): THREE.Mesh => {
+    const m = new THREE.Mesh(
+      new THREE.SphereGeometry(size, 12, 12),
+      new THREE.MeshBasicMaterial({ color })
+    );
+    m.position.copy(p);
+    scene.add(m);
+    measureMarkers.push(m);
+    return m;
+  };
+  mk(pa, 0xff9d9d);
+  mk(pb, 0x9ce3bf);
+  const lineGeo = new THREE.BufferGeometry().setFromPoints([pa.clone(), pb.clone()]);
+  const line = new THREE.Line(lineGeo, new THREE.LineBasicMaterial({ color: 0xffd479 }));
+  scene.add(line);
+  measureMarkers.push(line);
+  const d = pa.distanceTo(pb);
+  setStatus(
+    `Расстояние: ${d.toFixed(2)} мм (ΔX ${(pb.x - pa.x).toFixed(2)}, ΔY ${(pb.y - pa.y).toFixed(2)}, ΔZ ${(pb.z - pa.z).toFixed(2)}).`,
+    "ok"
+  );
+}
+
+// Тестовый шов: пара точек без кликов по канвасу.
+(window as unknown as { __measureTest?: (a: number[], b: number[]) => void }).__measureTest = (
+  a: number[],
+  b: number[]
+) => {
+  applyMeasurePair(new THREE.Vector3(a[0], a[1], a[2]), new THREE.Vector3(b[0], b[1], b[2]));
+};
 /** Полилинии рёбер текущего тела (kernel.listBodyEdges) — для пикинга. */
 let edgePolylinesCache: number[][][] = [];
 let edgeOverlayGroup: THREE.Group | null = null;
@@ -1485,6 +1567,12 @@ function syncOpControls(): void {
   filletEdgesBtn.disabled = !inModel || currentMeshData === null;
   filletEdgesBtn.textContent = edgePickMode ? "Готово" : "Выбрать рёбра";
   filletEdgesBtn.classList.toggle("active", edgePickMode);
+  const measureBtn = el<HTMLButtonElement>("#measureBtn");
+  measureBtn.hidden = !inModel || currentMeshData === null;
+  if (!measureMode && (measureBtn.classList.contains("active") || measureBtn.textContent !== "Измерить")) {
+    measureBtn.classList.remove("active");
+    measureBtn.textContent = "Измерить";
+  }
   const addSectionBtn = el<HTMLButtonElement>("#addSection");
   addSectionBtn.hidden = op !== "loft" || sketchSections.length >= 8;
   addSectionBtn.disabled = !inModel || op !== "loft";
@@ -2088,6 +2176,7 @@ function setMode(next: "model" | "sketch" | "drawing"): void {
   cancelLiveGhost();
   if (mode === "model" && (editingCut || editingSectionIdx !== null)) setActiveSketch(false);
   if (edgePickMode && mode !== "model") exitEdgePickMode();
+  if (measureMode) exitMeasureMode();
   cancelPending();
   tool = "select";
   controls.enableRotate = mode === "model";
@@ -3578,7 +3667,7 @@ function setPositions(obj: THREE.Line | THREE.LineLoop, pts: Array<[number, numb
 }
 
 renderer.domElement.addEventListener("pointerdown", e => {
-  if (mode === "model" && edgePickMode) {
+  if (mode === "model" && (edgePickMode || measureMode)) {
     if (e.button === 0) downPos = { x: e.clientX, y: e.clientY };
     return;
   }
@@ -3634,6 +3723,54 @@ window.addEventListener("pointerup", e => {
   // Клики вне канваса (панели, тулбар) не должны попадать в обработчик эскиза.
   if (downPos === null) return;
   // Выбор ребра в 3D-виде: клик без перетаскивания.
+  if (mode === "model" && measureMode) {
+    const movedPx = Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y);
+    downPos = null;
+    if (movedPx > 5 || !currentMeshData) return;
+    const rect = renderer.domElement.getBoundingClientRect();
+    const ndc = new THREE.Vector2(
+      ((e.clientX - rect.left) / rect.width) * 2 - 1,
+      -((e.clientY - rect.top) / rect.height) * 2 + 1
+    );
+    measureRaycaster.setFromCamera(ndc, camera);
+    if (!solidMesh) return;
+    const hits = measureRaycaster.intersectObject(solidMesh, false);
+    if (hits.length === 0) {
+      setStatus("Измерение: мимо тела — кликните по детали.", "error");
+      return;
+    }
+    const hit = hits[0];
+    const face = hit.face;
+    if (!face) return;
+    const posAttr = solidMesh.geometry.getAttribute("position") as THREE.BufferAttribute;
+    let snap: THREE.Vector3 | null = null;
+    let bestD = Infinity;
+    for (const vi of [face.a, face.b, face.c]) {
+      const q = new THREE.Vector3().fromBufferAttribute(posAttr, vi);
+      const d = q.distanceTo(hit.point);
+      if (d < bestD) {
+        bestD = d;
+        snap = q;
+      }
+    }
+    if (!snap) return;
+    if (!measureA) {
+      measureA = snap;
+      const size = measureMarkerSize();
+      const m = new THREE.Mesh(
+        new THREE.SphereGeometry(size, 12, 12),
+        new THREE.MeshBasicMaterial({ color: 0xff9d9d })
+      );
+      m.position.copy(snap);
+      scene.add(m);
+      measureMarkers.push(m);
+      setStatus("Измерение: укажите вторую вершину.", "ok");
+    } else {
+      applyMeasurePair(measureA, snap);
+      measureA = null;
+    }
+    return;
+  }
   if (mode === "model" && edgePickMode) {
     const movedPx = Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y);
     downPos = null;
@@ -3766,6 +3903,11 @@ window.addEventListener("keydown", e => {
   }
 
   if (e.key === "Escape") {
+    if (measureMode) {
+      exitMeasureMode();
+      setStatus("Измерение завершено.", "ok");
+      return;
+    }
     if (mode === "drawing") {
       setMode("model");
       return;
@@ -4044,6 +4186,15 @@ depthInput.addEventListener("input", () => {
   if (!node) return;
   graph = updateParameters(graph, node.id, { depth: value });
   rebuild();
+});
+
+el<HTMLButtonElement>("#measureBtn").addEventListener("click", () => {
+  if (measureMode) {
+    exitMeasureMode();
+    setStatus("Измерение завершено.", "ok");
+  } else {
+    enterMeasureMode();
+  }
 });
 
 el<HTMLButtonElement>("#filletEdgesBtn").addEventListener("click", () => {

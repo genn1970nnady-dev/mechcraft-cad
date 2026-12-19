@@ -1776,6 +1776,24 @@ with sync_playwright() as p:
     check("чертёж: возврат к авто без предупреждения",
           "масштаб 1:20" in st_auto and "не помещается" not in st_auto, st_auto[:200])
     page.click("#modeModel")
+
+    # 3D-измеритель: кнопка на теле, вход в режим, тестовый шов пары точек
+    # (гипотенуза 30-40-50 → 50.00 мм), выход по ESC.
+    page.wait_for_timeout(400)
+    check("измерение: кнопка видна на теле", page.is_visible("#measureBtn"))
+    page.click("#measureBtn")
+    page.wait_for_timeout(400)
+    st_m = page.text_content("#status") or ""
+    check("измерение: вход в режим", "укажите первую вершину" in st_m, st_m[:160])
+    page.evaluate("window.__measureTest([0,0,0],[30,40,0])")
+    page.wait_for_timeout(300)
+    st_d = page.text_content("#status") or ""
+    check("измерение: расстояние 50.00 мм в статусе", "Расстояние: 50.00 мм" in st_d, st_d[:180])
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(300)
+    st_e = page.text_content("#status") or ""
+    btn_txt = page.text_content("#measureBtn") or ""
+    check("измерение: ESC завершает режим", "Измерение завершено" in st_e and btn_txt.strip() == "Измерить", st_e[:160])
     page.wait_for_timeout(400)
     check("чертёж: селектор базы скрыт в модели", not page.is_visible("#drawingBaseField"))
     with page.expect_download() as dl:
