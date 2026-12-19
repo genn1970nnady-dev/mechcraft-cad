@@ -1831,6 +1831,28 @@ with sync_playwright() as p:
     page.select_option("#drawingScale", "auto")
     page.wait_for_timeout(500)
     page.click("#modeModel")
+
+    # R-вынос 3D-скругления: глобальное скругление r5 → на чертеже «R5» в DXF.
+    vol_before_fillet = volume_of(page.text_content("#readout") or "")
+    page.fill("#fillet", "5")
+    page.wait_for_timeout(900)
+    vol_after_fillet = volume_of(page.text_content("#readout") or "")
+    st_fillet = page.text_content("#status") or ""
+    check("скругление: тело перестроено с r5 (объём изменился, без ошибки)",
+          vol_before_fillet is not None and vol_after_fillet is not None and
+          abs(vol_after_fillet - vol_before_fillet) > 1 and "error" not in (page.get_attribute("#status", "class") or ""),
+          f"{vol_after_fillet} vs {vol_before_fillet} {st_fillet[:80]}")
+    page.click("#modeDrawing")
+    page.wait_for_timeout(700)
+    st_fr = page.text_content("#status") or ""
+    check("скругление: чертёж построен", "Чертёж построен" in st_fr, st_fr[:160])
+    with page.expect_download(timeout=60000) as dl:
+        page.click("#drawingDxf")
+    dxf_r = open(dl.value.path(), encoding="utf-8", errors="replace").read().replace("\r\n", "\n")
+    check("скругление: R-вынос «R5» в DXF", "\n1\nR5\n" in dxf_r, "R5")
+    page.click("#modeModel")
+    page.fill("#fillet", "0")
+    page.wait_for_timeout(700)
     page.wait_for_timeout(400)
     check("чертёж: селектор базы скрыт в модели", not page.is_visible("#drawingBaseField"))
     with page.expect_download() as dl:

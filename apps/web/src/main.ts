@@ -2135,6 +2135,87 @@ function rebuildDrawingDoc(): void {
       sketch = savedSketch;
     }
   }
+  // R-выносы 3D-скруглений: угол берём из полилинии ребра (тело без
+  // скругления), точку на дуге — как ближайшую к углу вершину меша (дуга
+  // скругления ближе всех к исходному углу), наружное направление — от
+  // центра габарита. Только вертикальные рёбра (дуги видны в плане).
+  const filletR = filletParam();
+  const filletCallouts: Array<{ ax: number; ay: number; cx: number; cy: number; r: number }> = [];
+  if (filletR > 0 && currentMeshData) {
+    let polys = edgePolylinesCache;
+    if (polys.length === 0) {
+      try {
+        const { loops: fl } = extractProfileLoops(sketchBase);
+        const { specs: fcs, loops: fcl } =
+          currentOp() === "revolve" ? revolveCutArgs() : currentCuts();
+        polys = kernel.listBodyEdges(
+          currentOp() === "revolve" ? [...fl, ...throughHoleLoops()] : fl,
+          fcl,
+          extrudeDepth(),
+          { ...(currentOp() === "revolve" ? { revolve: revolveParam() } : {}), ...(fcs.length > 0 ? { cuts: fcs } : {}) }
+        );
+      } catch {
+        polys = [];
+      }
+    }
+    const sel = filletEdgesParam();
+    const vertical = (poly: number[][]): boolean => {
+      if (!poly || poly.length === 0) return false;
+      let d = 0;
+      for (const q of poly) {
+        d = Math.max(d, Math.abs(q[0] - poly[0][0]), Math.abs(q[1] - poly[0][1]));
+      }
+      return d <= 0.05;
+    };
+    const chosen =
+      sel.length > 0
+        ? sel
+        : polys.map((_, i) => i).filter(i => vertical(polys[i])).slice(0, 1);
+    const p = currentMeshData.positions;
+    let cx0 = 0;
+    let cy0 = 0;
+    let n = 0;
+    for (let i = 0; i + 2 < p.length; i += 3) {
+      cx0 += p[i];
+      cy0 += p[i + 1];
+      n++;
+    }
+    if (n > 0) {
+      cx0 /= n;
+      cy0 /= n;
+    }
+    const seenArc = new Set<string>();
+    for (const idx of chosen.slice(0, 3)) {
+      const poly = polys[idx];
+      if (!vertical(poly)) continue;
+      const mid = poly[Math.floor(poly.length / 2)];
+      let bx = 0;
+      let by = 0;
+      let bd = Infinity;
+      for (let i = 0; i + 2 < p.length; i += 3) {
+        const d = Math.hypot(p[i] - mid[0], p[i + 1] - mid[1]);
+        if (d < bd) {
+          bd = d;
+          bx = p[i];
+          by = p[i + 1];
+        }
+      }
+      if (!(bd > 1e-9) || bd > 1.5 * filletR) continue;
+      const k = `${bx.toFixed(2)}_${by.toFixed(2)}`;
+      if (seenArc.has(k)) continue;
+      seenArc.add(k);
+      const ox = bx - cx0;
+      const oy = by - cy0;
+      const ol = Math.hypot(ox, oy) || 1;
+      filletCallouts.push({
+        ax: bx,
+        ay: by,
+        cx: bx - (ox / ol) * filletR,
+        cy: by - (oy / ol) * filletR,
+        r: filletR
+      });
+    }
+  }
   drawingDoc = buildDrawing(
     currentMeshData,
     {
@@ -2147,7 +2228,7 @@ function rebuildDrawingDoc(): void {
     drawingBaseView,
     drawingIsoEnabled,
     holes,
-    arcs,
+    [...arcs, ...filletCallouts],
     drawingScaleOverride
   );
   renderDrawingCanvas();
