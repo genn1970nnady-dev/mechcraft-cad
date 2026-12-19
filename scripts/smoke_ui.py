@@ -1733,6 +1733,21 @@ with sync_playwright() as p:
     page.wait_for_timeout(600)
     st_back = page.text_content("#status") or ""
     check("чертёж: возврат к базе «спереди»", "база главного вида — спереди" in st_back, st_back[:180])
+
+    # Изометрия ГОСТ 2.317: флажок добавляет четвёртый вид, PDF экспортируется,
+    # снятие флажка возвращает три вида.
+    check("чертёж: флажок изометрии скрыт в начале", page.is_visible("#drawingIsoField"))
+    page.check("#drawingIso")
+    page.wait_for_timeout(600)
+    st_iso = page.text_content("#status") or ""
+    check("чертёж: изометрия включена в статус", "+ изометрия ГОСТ 2.317" in st_iso, st_iso[:180])
+    with page.expect_download(timeout=60000) as dl:
+        page.click("#drawingPdf")
+    check("чертёж: PDF с изометрией", open(dl.value.path(), "rb").read(5) == b"%PDF-", "pdf")
+    page.uncheck("#drawingIso")
+    page.wait_for_timeout(600)
+    st_iso_off = page.text_content("#status") or ""
+    check("чертёж: изометрия выключена", "+ изометрия" not in st_iso_off, st_iso_off[:180])
     page.click("#modeModel")
     page.wait_for_timeout(400)
     check("чертёж: селектор базы скрыт в модели", not page.is_visible("#drawingBaseField"))

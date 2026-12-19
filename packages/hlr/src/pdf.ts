@@ -82,8 +82,12 @@ function contentStream(doc: DrawingDoc): string {
   ];
   const visible = groups[2];
   const hidden = groups[3];
-  for (const id of ["front", "top", "left"] as const) {
-    const v = doc.views[id];
+  const viewIds: string[] = doc.views.iso
+    ? ["front", "top", "left", "iso"]
+    : ["front", "top", "left"];
+  for (const id of viewIds) {
+    const v = doc.views[id as keyof typeof doc.views];
+    if (!v) continue;
     visible.segs.push(...v.visible);
     hidden.segs.push(...v.hidden);
   }

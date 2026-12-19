@@ -91,6 +91,7 @@ app.innerHTML = `
             <option value="bottom">Снизу</option>
           </select>
         </label>
+        <label id="drawingIsoField" title="Добавить прямоугольную изометрию по ГОСТ 2.317 (наблюдатель в октанте +X+Y+Z) четвёртым видом" hidden><input type="checkbox" id="drawingIso"> Изометрия</label>
         <input id="fileInput" type="file" accept=".json,application/json">
       </div>
     </header>
@@ -302,6 +303,8 @@ renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 viewport.appendChild(renderer.domElement);
 /** База главного вида чертежа (сторона наблюдателя); по умолчанию — спереди. */
 let drawingBaseView: BaseViewId = "front";
+/** Изометрия (ГОСТ 2.317) четвёртым видом на чертеже; по умолчанию выключена. */
+let drawingIsoEnabled = false;
 const drawingCanvas = document.createElement("canvas");
 drawingCanvas.id = "drawingCanvas";
 drawingCanvas.style.cssText = "position:absolute;inset:0;display:none;z-index:1";
@@ -1533,8 +1536,11 @@ function updateActionButtons(): void {
   el<HTMLButtonElement>("#drawingDxf").disabled = mode !== "drawing" || drawingDoc === null;
   el<HTMLButtonElement>("#drawingPdf").disabled = mode !== "drawing" || drawingDoc === null;
   el<HTMLElement>("#drawingBaseField").hidden = mode !== "drawing";
+  el<HTMLElement>("#drawingIsoField").hidden = mode !== "drawing";
   const baseSel = el<HTMLSelectElement>("#drawingBase");
   if (baseSel.value !== drawingBaseView) baseSel.value = drawingBaseView;
+  const isoBox = el<HTMLInputElement>("#drawingIso");
+  if (isoBox.checked !== drawingIsoEnabled) isoBox.checked = drawingIsoEnabled;
   on("#cParallel", lines.length === 2 && selection.size === 2);
   on("#cPerp", lines.length === 2 && selection.size === 2);
   on("#cSymmetric", points.length === 2 && lines.length === 1 && selection.size === 3);
@@ -1935,7 +1941,8 @@ function rebuildDrawingDoc(): void {
       author: "—",
       date: new Date().toISOString().slice(0, 10)
     },
-    drawingBaseView
+    drawingBaseView,
+    drawingIsoEnabled
   );
   renderDrawingCanvas();
   const baseNames: Record<BaseViewId, string> = {
@@ -1947,7 +1954,7 @@ function rebuildDrawingDoc(): void {
     bottom: "снизу"
   };
   setStatus(
-    `Чертёж построен: база главного вида — ${baseNames[drawingBaseView]}, три вида по ГОСТ 2.305, масштаб ${drawingDoc?.scaleLabel ?? "1:1"}. «DXF чертежа» — экспорт, ESC — к модели.`,
+    `Чертёж построен: база главного вида — ${baseNames[drawingBaseView]}, три вида по ГОСТ 2.305${drawingIsoEnabled ? " + изометрия ГОСТ 2.317" : ""}, масштаб ${drawingDoc?.scaleLabel ?? "1:1"}. «DXF чертежа» — экспорт, ESC — к модели.`,
     "ok"
   );
 }
@@ -4156,7 +4163,9 @@ function renderDrawingCanvas(): void {
   };
   drawSegs(doc.frame, "#151515", 1.6, null);
   drawSegs(doc.title.lines, "#151515", 1.1, null);
-  for (const v of ["front", "top", "left"] as ViewId[]) {
+  const viewIds: ViewId[] =
+    doc.views.iso ? ["front", "top", "left", "iso" as ViewId] : ["front", "top", "left"];
+  for (const v of viewIds) {
     drawSegs(doc.views[v].hidden, "#2e2e2e", 1.2, [6, 4]);
     drawSegs(doc.views[v].visible, "#151515", 1.5, null);
   }
@@ -4191,7 +4200,9 @@ function exportDrawingDxf(): void {
   };
   for (const seg of drawingDoc.frame) line(seg, "FRAME");
   for (const seg of drawingDoc.title.lines) line(seg, "TITLE");
-  for (const v of ["front", "top", "left"] as ViewId[]) {
+  for (const v of drawingDoc.views.iso
+    ? (["front", "top", "left", "iso"] as ViewId[])
+    : (["front", "top", "left"] as ViewId[])) {
     for (const seg of drawingDoc.views[v].visible) line(seg, "VISIBLE");
     for (const seg of drawingDoc.views[v].hidden) line(seg, "HIDDEN");
   }
@@ -4451,6 +4462,13 @@ el<HTMLButtonElement>("#drawingDxf").addEventListener("click", exportDrawingDxf)
 el<HTMLSelectElement>("#drawingBase").addEventListener("change", () => {
   if (mode !== "drawing") return;
   drawingBaseView = el<HTMLSelectElement>("#drawingBase").value as BaseViewId;
+  if (!currentMeshData || modelExportBlock) return;
+  rebuildDrawingDoc();
+});
+
+el<HTMLInputElement>("#drawingIso").addEventListener("change", () => {
+  if (mode !== "drawing") return;
+  drawingIsoEnabled = el<HTMLInputElement>("#drawingIso").checked;
   if (!currentMeshData || modelExportBlock) return;
   rebuildDrawingDoc();
 });

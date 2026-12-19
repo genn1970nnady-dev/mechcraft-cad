@@ -112,7 +112,7 @@ export interface DrawingDoc {
   scaleLabel: string;
   frame: Seg2[];
   title: { lines: Seg2[]; texts: TextItem[] };
-  views: Record<ViewId, DrawingView>;
+  views: Record<ViewId, DrawingView> & { iso?: DrawingView };
   /** Всего рёбер признаков в модели. */
   edgeCount: number;
 }
@@ -226,44 +226,45 @@ export function extractFeatureEdges(
   return out;
 }
 
-/** Проекция точки вида: главный (XZ), сверху (XY), слева (−Y, Z) — первый угол. */
-function uv(view: ViewId, q: Vec3): [number, number] {
-  switch (view) {
-    case "front":
-      return [q[0], q[2]];
-    case "top":
-      return [q[0], q[1]];
-    case "left":
-      return [-q[1], q[2]];
+/**
+ * Виды проекций: три ортогональных по ГОСТ 2.305 + прямоугольная изометрия
+ * по ГОСТ 2.317 (наблюдатель в октанте (+1,+1,+1): ось X — вниз-влево под
+ * 150°, ось Y — вниз-вправо под 30°, ось Z — вертикаль).
+ */
+export type ProjView = ViewId | "iso";
+
+/** Экранное право r, верх u и «к наблюдателю» w каждого вида. */
+const VIEW_AXES: Record<ProjView, { r: Vec3; u: Vec3; w: Vec3 }> = {
+  front: { r: [1, 0, 0], u: [0, 0, 1], w: [0, 1, 0] },
+  top: { r: [1, 0, 0], u: [0, 1, 0], w: [0, 0, 1] },
+  left: { r: [0, -1, 0], u: [0, 0, 1], w: [-1, 0, 0] },
+  iso: {
+    r: [-1 / Math.SQRT2, 1 / Math.SQRT2, 0],
+    u: [-1 / Math.sqrt(6), -1 / Math.sqrt(6), 2 / Math.sqrt(6)],
+    w: [1 / Math.sqrt(3), 1 / Math.sqrt(3), 1 / Math.sqrt(3)]
   }
+};
+
+const dot3 = (a: Vec3, b: Vec3): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+
+/** Проекция точки вида: главный (XZ), сверху (XY), слева (−Y, Z) — первый угол. */
+function uv(view: ProjView, q: Vec3): [number, number] {
+  const a = VIEW_AXES[view];
+  return [dot3(a.r, q), dot3(a.u, q)];
 }
 
 /** Компонента «к наблюдателю»: чем больше, тем ближе к зрителю вида. */
-function towardViewer(view: ViewId, q: Vec3): number {
-  switch (view) {
-    case "front":
-      return q[1];
-    case "top":
-      return q[2];
-    case "left":
-      return -q[0];
-  }
+function towardViewer(view: ProjView, q: Vec3): number {
+  return dot3(VIEW_AXES[view].w, q);
 }
 
 /** Компонента нормали «к наблюдателю» того же направления. */
-function normalComponent(view: ViewId, n: Vec3): number {
-  switch (view) {
-    case "front":
-      return n[1];
-    case "top":
-      return n[2];
-    case "left":
-      return -n[0];
-  }
+function normalComponent(view: ProjView, n: Vec3): number {
+  return dot3(VIEW_AXES[view].w, n);
 }
 
 /** Рёбра данного вида: негладкие — всегда; гладкие — только силуэтные. */
-function edgesForView(view: ViewId, edges: FeatureEdge[]): FeatureEdge[] {
+function edgesForView(view: ProjView, edges: FeatureEdge[]): FeatureEdge[] {
   const out: FeatureEdge[] = [];
   for (const e of edges) {
     if (!e.smooth) {
@@ -301,7 +302,7 @@ function distToSeg2(
  */
 function hiddenLineSegments(
   mesh: HlrMesh,
-  view: ViewId,
+  view: ProjView,
   edges: FeatureEdge[],
   diag: number,
   samples = 9
@@ -439,7 +440,8 @@ function scaleLabel(s: number): string {
 export function buildDrawing(
   mesh: HlrMesh,
   info: TitleBlockInfo = {},
-  baseView: BaseViewId = "front"
+  baseView: BaseViewId = "front",
+  iso = false
 ): DrawingDoc {
   const edges = extractFeatureEdges(rotateMeshForBase(mesh, baseView));
   let diag = 1;
@@ -449,12 +451,13 @@ export function buildDrawing(
       diag = Math.max(diag, Math.hypot(p[i], p[i + 1], p[i + 2]));
     diag *= 2;
   }
-  const raw: Record<ViewId, { visible: Seg2[]; hidden: Seg2[] }> = {
+  const raw: Record<ProjView, { visible: Seg2[]; hidden: Seg2[] }> = {
     front: { visible: [], hidden: [] },
     top: { visible: [], hidden: [] },
-    left: { visible: [], hidden: [] }
+    left: { visible: [], hidden: [] },
+    iso: { visible: [], hidden: [] }
   };
-  for (const view of ["front", "top", "left"] as ViewId[]) {
+  for (const view of (iso ? ["front", "top", "left", "iso"] : ["front", "top", "left"]) as ProjView[]) {
     const ve = edgesForView(view, edges);
     raw[view] = hiddenLineSegments(mesh, view, ve, diag);
   }
@@ -476,10 +479,13 @@ export function buildDrawing(
   const bf = bboxOf([...raw.front.visible, ...raw.front.hidden]);
   const bt = bboxOf([...raw.top.visible, ...raw.top.hidden]);
   const bl = bboxOf([...raw.left.visible, ...raw.left.hidden]);
+  const bi = iso ? bboxOf([...raw.iso.visible, ...raw.iso.hidden]) : null;
   const GX = 25;
   const GY = 22;
-  const totalW = bf.w + GX + bl.w;
-  const totalH = bf.h + GY + bt.h;
+  // Без изометрии — историческая компоновка; с изометрией она встаёт в
+  // свободную зону правее вида сверху и подмешивает габариты кластера.
+  const totalW = bi ? Math.max(bf.w + GX + bl.w, bt.w + GX + bi.w) : bf.w + GX + bl.w;
+  const totalH = bi ? bf.h + GY + Math.max(bt.h, bi.h) : bf.h + GY + bt.h;
   // Рабочее поле: рамка минус штамп (штамп 5..60 по y при y вверх).
   const areaX0 = FRAME.left + 5;
   const areaX1 = SHEET_W - FRAME.right - 5;
@@ -518,7 +524,7 @@ export function buildDrawing(
       a: [cx + (s.a[0] - bb.cu) * scale, cy + (s.a[1] - bb.cv) * scale] as [number, number],
       b: [cx + (s.b[0] - bb.cu) * scale, cy + (s.b[1] - bb.cv) * scale] as [number, number]
     }));
-  const views: Record<ViewId, DrawingView> = {
+  const views: Record<ViewId, DrawingView> & { iso?: DrawingView } = {
     front: {
       visible: place(raw.front.visible, bf, cf.cx, cf.cy),
       hidden: dropCoveredHidden(place(raw.front.visible, bf, cf.cx, cf.cy), place(raw.front.hidden, bf, cf.cx, cf.cy)),
@@ -541,6 +547,19 @@ export function buildDrawing(
       s: scale
     }
   };
+  if (bi) {
+    const ci = {
+      cx: ct.cx + (bt.w * scale) / 2 + GX + (bi.w * scale) / 2,
+      cy: ct.cy
+    };
+    views.iso = {
+      visible: place(raw.iso.visible, bi, ci.cx, ci.cy),
+      hidden: dropCoveredHidden(place(raw.iso.visible, bi, ci.cx, ci.cy), place(raw.iso.hidden, bi, ci.cx, ci.cy)),
+      cx: ci.cx,
+      cy: ci.cy,
+      s: scale
+    };
+  }
   // Рамка.
   const fx0 = FRAME.left;
   const fy0 = FRAME.bottom;

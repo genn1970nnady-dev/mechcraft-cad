@@ -2145,6 +2145,44 @@ check("база: тот же выступ сзади — скрытые лини
   bossBack.views.front.hidden.length > 0,
   `h=${bossBack.views.front.hidden.length}`);
 
+// Изометрия ГОСТ 2.317: четвёртый вид, по умолчанию выключен
+// (историческая компоновка байт-в-байт).
+const dzIsoOn = buildDrawing(dzBox.mesh, {}, "front", true);
+check("изометрия: выключенная — документ идентичен дефолту",
+  JSON.stringify(buildDrawing(dzBox.mesh, {})) === JSON.stringify(dzBoxDraw));
+check("изометрия: вид добавляется флагом",
+  dzBoxDraw.views.iso === undefined && dzIsoOn.views.iso !== undefined);
+// dzBox 60(X)×40(Y)×20(Z): ширина изометрии = (X+Y)/√2 ≈ 70.71,
+// высота = (X+Y+2Z)/√6 ≈ 57.15.
+{
+  const iso = dzIsoOn.views.iso;
+  const segs = [...iso.visible, ...iso.hidden];
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (const seg of segs) {
+    minX = Math.min(minX, seg.a[0], seg.b[0]);
+    maxX = Math.max(maxX, seg.a[0], seg.b[0]);
+    minY = Math.min(minY, seg.a[1], seg.b[1]);
+    maxY = Math.max(maxY, seg.a[1], seg.b[1]);
+  }
+  const mw = (maxX - minX) / iso.s;
+  const mh = (maxY - minY) / iso.s;
+  check("изометрия: габариты по ГОСТ 2.317",
+    Math.abs(mw - 100 / Math.SQRT2) < 0.15 && Math.abs(mh - 140 / Math.sqrt(6)) < 0.15,
+    `${mw.toFixed(2)}×${mh.toFixed(2)}`);
+  check("изометрия: стоит правее вида сверху на его уровне",
+    iso.cx > dzIsoOn.views.top.cx + 1 && Math.abs(iso.cy - dzIsoOn.views.top.cy) < 1);
+  check("изометрия: ортогональные виды не сдвинуты, связь сохранена",
+    dzIsoOn.views.top.cy < dzIsoOn.views.front.cy - 1 &&
+    dzIsoOn.views.left.cx > dzIsoOn.views.front.cx + 1);
+  check("изометрия: всё в рамке листа", inFrame(dzIsoOn));
+  check("изометрия: масштаб dzBox остаётся 1:1", dzIsoOn.scaleLabel === "1:1", dzIsoOn.scaleLabel);
+}
+const boxIso = buildDrawing(boxMesh(-20, 20, -10, 10, 0, 10), {}, "front", true);
+const bossIso = buildDrawing(bossBody, {}, "front", true);
+check("изометрия: выступ на ближней грани виден (≥4 лишних линий)",
+  bossIso.views.iso.visible.length - boxIso.views.iso.visible.length >= 4,
+  `${bossIso.views.iso.visible.length} vs ${boxIso.views.iso.visible.length}`);
+
 const tbDraw = dzHoleDraw.title;
 const hasCorner = (x, y) =>
   tbDraw.lines.some(s =>
