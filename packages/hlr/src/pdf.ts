@@ -5,7 +5,7 @@
  * транслитерируются латиницей (ГОСТ 2.104 штамп остаётся читаемым).
  * Скрытые линии — штриховой паттерн [2.4 1.6] pt, как штрих на листе.
  */
-import type { DrawingDoc, Seg2 } from "./index.js";
+import type { DrawingDoc, Seg2, TextItem } from "./index.js";
 
 const MM_TO_PT = 72 / 25.4;
 
@@ -78,7 +78,10 @@ function contentStream(doc: DrawingDoc): string {
     { width: 0.7, dash: null, segs: doc.frame },
     { width: 0.45, dash: null, segs: doc.title.lines },
     { width: 0.55, dash: null, segs: [] },
-    { width: 0.4, dash: "[2.4 1.6] 0 d", segs: [] }
+    { width: 0.4, dash: "[2.4 1.6] 0 d", segs: [] },
+    // Размерные линии — самая тонкая сплошная группа (отдельный массив,
+    // чтобы не мутировать сегменты рамки, переданные по ссылке).
+    { width: 0.35, dash: null, segs: (doc.dims ?? []).flatMap(d => d.lines) }
   ];
   const visible = groups[2];
   const hidden = groups[3];
@@ -105,13 +108,26 @@ function contentStream(doc: DrawingDoc): string {
     ops.push("S");
     if (g.dash) ops.push("[] 0 d");
   }
-  for (const t of doc.title.texts) {
+  const texts: TextItem[] = [...doc.title.texts];
+  for (const d of doc.dims ?? []) {
+    texts.push(d.text);
+  }
+  for (const t of texts) {
     if (!t.text) continue;
     const tx = translit(t.text);
     const sizePt = t.size * K;
     let x = t.x * K;
     if (t.align === "center") x -= textWidthPt(tx, sizePt) / 2;
     else if (t.align === "right") x -= textWidthPt(tx, sizePt);
+    if (t.rotated) {
+      // Поворот +90°: базовая линия идёт вверх, цифры читаются снизу вверх.
+      let y = t.y * K;
+      if (t.align === "center") y -= textWidthPt(tx, sizePt) / 2;
+      ops.push(
+        `BT /F1 ${fmt(sizePt)} Tf 0 1 -1 0 ${fmt(x)} ${fmt(y)} Tm (${pdfEscape(tx)}) Tj ET`
+      );
+      continue;
+    }
     ops.push(
       `BT /F1 ${fmt(sizePt)} Tf ${fmt(x)} ${fmt(t.y * K)} Td (${pdfEscape(tx)}) Tj ET`
     );

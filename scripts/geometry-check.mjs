@@ -2183,6 +2183,46 @@ check("изометрия: выступ на ближней грани виде�
   bossIso.views.iso.visible.length - boxIso.views.iso.visible.length >= 4,
   `${bossIso.views.iso.visible.length} vs ${boxIso.views.iso.visible.length}`);
 
+// Габаритные размеры главного вида: горизонтальный под видом (мм модели),
+// вертикальный слева с повёрнутым текстом; выносные + стрелки, 7 линий на размер.
+{
+  const d = dzBoxDraw.dims;
+  check("размеры: два габаритных размера главного вида",
+    Array.isArray(d) && d.length === 2, JSON.stringify(d?.map(x => x.text.text)));
+  const segs = dzBoxDraw.views.front.visible;
+  const sx0 = Math.min(...segs.map(x => Math.min(x.a[0], x.b[0])));
+  const sx1 = Math.max(...segs.map(x => Math.max(x.a[0], x.b[0])));
+  const sy0 = Math.min(...segs.map(x => Math.min(x.a[1], x.b[1])));
+  const [dh, dv] = d;
+  check("размеры: значения в мм модели — 60 и 20",
+    dh.text.text === "60" && dv.text.text === "20", `${dh.text.text}/${dv.text.text}`);
+  check("размеры: по 7 линий (размерная + 2 выносные + 4 стрелки)",
+    dh.lines.length === 7 && dv.lines.length === 7, `${dh.lines.length}/${dv.lines.length}`);
+  check("размеры: горизонтальная размерная на 14 мм под видом",
+    Math.abs(dh.lines[0].a[1] - (sy0 - 14)) < 0.05 &&
+    Math.abs(dh.lines[0].a[0] - sx0) < 0.05 && Math.abs(dh.lines[0].b[0] - sx1) < 0.05,
+    `y=${dh.lines[0].a[1].toFixed(2)}`);
+  check("размеры: вертикальная размерная на 14 мм левее вида",
+    Math.abs(dv.lines[0].a[0] - (sx0 - 14)) < 0.05,
+    `x=${dv.lines[0].a[0].toFixed(2)}`);
+  check("размеры: вертикальный текст повёрнут и отцентрован",
+    dv.text.rotated === true && dh.text.align === "center" &&
+    Math.abs(dh.text.x - (sx0 + sx1) / 2) < 0.05,
+    JSON.stringify({ rot: dv.text.rotated, x: dh.text.x }));
+  const inF = (seg) => seg.a[0] >= 19.9 && seg.a[0] <= 292.1 && seg.a[1] >= 4.9 && seg.a[1] <= 205.1 &&
+    seg.b[0] >= 19.9 && seg.b[0] <= 292.1 && seg.b[1] >= 4.9 && seg.b[1] <= 205.1;
+  check("размеры: все линии в рамке листа", d.flatMap(x => x.lines).every(inF));
+  check("размеры: отверстие не меняет габариты",
+    dzHoleDraw.dims[0].text.text === "60" && dzHoleDraw.dims[1].text.text === "20",
+    `${dzHoleDraw.dims[0].text.text}/${dzHoleDraw.dims[1].text.text}`);
+  check("размеры: база «справа» — 40 и 20",
+    buildDrawing(dzBox.mesh, {}, "right").dims[0].text.text === "40" &&
+    buildDrawing(dzBox.mesh, {}, "right").dims[1].text.text === "20");
+  check("размеры: мелкая деталь 12 и 5",
+    buildDrawing(dzTiny.mesh, {}).dims[0].text.text === "12" &&
+    buildDrawing(dzTiny.mesh, {}).dims[1].text.text === "5");
+}
+
 const tbDraw = dzHoleDraw.title;
 const hasCorner = (x, y) =>
   tbDraw.lines.some(s =>

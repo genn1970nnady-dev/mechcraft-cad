@@ -85,6 +85,14 @@ export interface TextItem {
   size: number;
   text: string;
   align?: "center" | "left" | "right";
+  /** true — текст повёрнут на 90° (вертикальные размеры, ГОСТ 2.311). */
+  rotated?: boolean;
+}
+
+/** Габаритный размер: линии (размерная + выносные + стрелки) и число (мм модели). */
+export interface DimItem {
+  lines: Seg2[];
+  text: TextItem;
 }
 
 export interface DrawingView {
@@ -113,6 +121,8 @@ export interface DrawingDoc {
   frame: Seg2[];
   title: { lines: Seg2[]; texts: TextItem[] };
   views: Record<ViewId, DrawingView> & { iso?: DrawingView };
+  /** Габаритные размеры главного вида (ширина и высота в мм модели). */
+  dims: DimItem[];
   /** Всего рёбер признаков в модели. */
   edgeCount: number;
 }
@@ -437,6 +447,12 @@ function scaleLabel(s: number): string {
  * справа (проекционная связь), масштаб из ряда ГОСТ, рамка и основная
  * надпись. Сегменты видов возвращаются уже в координатах листа (мм).
  */
+/** Размерное число: до одного знака после точки, без хвостовых нулей. */
+const dimValue = (v: number): string => {
+  const r = Math.round(v * 10) / 10;
+  return Number.isInteger(r) ? String(r) : r.toFixed(1);
+};
+
 export function buildDrawing(
   mesh: HlrMesh,
   info: TitleBlockInfo = {},
@@ -484,8 +500,12 @@ export function buildDrawing(
   const GY = 22;
   // Без изометрии — историческая компоновка; с изометрией она встаёт в
   // свободную зону правее вида сверху и подмешивает габариты кластера.
-  const totalW = bi ? Math.max(bf.w + GX + bl.w, bt.w + GX + bi.w) : bf.w + GX + bl.w;
-  const totalH = bi ? bf.h + GY + Math.max(bt.h, bi.h) : bf.h + GY + bt.h;
+  // Поля под габаритные размеры: 14 мм от контура + 3 мм заход выносной.
+  const DIM_MARGIN = 17;
+  const totalW =
+    (bi ? Math.max(bf.w + GX + bl.w, bt.w + GX + bi.w) : bf.w + GX + bl.w) + DIM_MARGIN;
+  const totalH =
+    (bi ? bf.h + GY + Math.max(bt.h, bi.h) : bf.h + GY + bt.h) + DIM_MARGIN;
   // Рабочее поле: рамка минус штамп (штамп 5..60 по y при y вверх).
   const areaX0 = FRAME.left + 5;
   const areaX1 = SHEET_W - FRAME.right - 5;
@@ -514,6 +534,48 @@ export function buildDrawing(
     cx: cf.cx + (bf.w * scale) / 2 + GX + (bl.w * scale) / 2,
     cy: cf.cy
   };
+  // Габаритные размеры главного вида (ГОСТ 2.305): горизонтальный под видом,
+  // вертикальный слева с повёрнутым текстом; числа — в мм модели.
+  const dims: DimItem[] = [];
+  if (bf.w > 0 && bf.h > 0) {
+    const x0 = cf.cx - (bf.w * scale) / 2;
+    const x1 = cf.cx + (bf.w * scale) / 2;
+    const y0 = cf.cy - (bf.h * scale) / 2;
+    const y1 = cf.cy + (bf.h * scale) / 2;
+    const DIM_OFF = 14;
+    const AR = 4;
+    const AW = 0.7;
+    {
+      const dy = y0 - DIM_OFF;
+      dims.push({
+        lines: [
+          { a: [x0, dy], b: [x1, dy] },
+          { a: [x0, y0 - 2], b: [x0, dy - 3] },
+          { a: [x1, y0 - 2], b: [x1, dy - 3] },
+          { a: [x0, dy], b: [x0 + AR, dy + AW] },
+          { a: [x0, dy], b: [x0 + AR, dy - AW] },
+          { a: [x1, dy], b: [x1 - AR, dy + AW] },
+          { a: [x1, dy], b: [x1 - AR, dy - AW] }
+        ],
+        text: { x: cf.cx, y: dy + 3, size: 5, text: dimValue(bf.w), align: "center" }
+      });
+    }
+    {
+      const dx = x0 - DIM_OFF;
+      dims.push({
+        lines: [
+          { a: [dx, y0], b: [dx, y1] },
+          { a: [x0 - 2, y0], b: [dx - 3, y0] },
+          { a: [x0 - 2, y1], b: [dx - 3, y1] },
+          { a: [dx, y0], b: [dx + AW, y0 + AR] },
+          { a: [dx, y0], b: [dx - AW, y0 + AR] },
+          { a: [dx, y1], b: [dx + AW, y1 - AR] },
+          { a: [dx, y1], b: [dx - AW, y1 - AR] }
+        ],
+        text: { x: dx - 3, y: cf.cy, size: 5, text: dimValue(bf.h), align: "center", rotated: true }
+      });
+    }
+  }
   const place = (
     segs: Seg2[],
     bb: { cu: number; cv: number },
@@ -645,6 +707,7 @@ export function buildDrawing(
     frame,
     title: { lines: tl, texts },
     views,
+    dims,
     edgeCount: edges.length
   };
 }

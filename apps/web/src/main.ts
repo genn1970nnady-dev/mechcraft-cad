@@ -4169,13 +4169,23 @@ function renderDrawingCanvas(): void {
     drawSegs(doc.views[v].hidden, "#2e2e2e", 1.2, [6, 4]);
     drawSegs(doc.views[v].visible, "#151515", 1.5, null);
   }
+  for (const d of doc.dims ?? []) drawSegs(d.lines, "#151515", 1.0, null);
   ctx.fillStyle = "#151515";
-  for (const t of doc.title.texts) {
+  const dimTexts = (doc.dims ?? []).map(d => d.text);
+  for (const t of [...doc.title.texts, ...dimTexts]) {
     if (!t.text) continue;
     ctx.font = `${t.size * k}px "Segoe UI", system-ui, sans-serif`;
     ctx.textAlign = t.align === "center" ? "center" : t.align === "right" ? "right" : "left";
     const [tx, ty] = P(t.x, t.y);
-    ctx.fillText(t.text, tx, ty);
+    if (t.rotated) {
+      ctx.save();
+      ctx.translate(tx, ty);
+      ctx.rotate(-Math.PI / 2);
+      ctx.fillText(t.text, 0, 0);
+      ctx.restore();
+    } else {
+      ctx.fillText(t.text, tx, ty);
+    }
   }
   ctx.textAlign = "left";
 }
@@ -4205,6 +4215,19 @@ function exportDrawingDxf(): void {
     : (["front", "top", "left"] as ViewId[])) {
     for (const seg of drawingDoc.views[v].visible) line(seg, "VISIBLE");
     for (const seg of drawingDoc.views[v].hidden) line(seg, "HIDDEN");
+  }
+  for (const d of drawingDoc.dims ?? []) {
+    for (const seg of d.lines) line(seg, "DIMENSION");
+    const t = d.text;
+    if (!t.text) continue;
+    out.push(
+      "0", "TEXT", "8", "DIMENSION",
+      "10", num(t.x), "20", num(t.y),
+      "40", num(t.size), "1", t.text,
+      "50", t.rotated ? "90" : "0",
+      "72", "1",
+      "11", num(t.x), "21", num(t.y)
+    );
   }
   for (const t of drawingDoc.title.texts) {
     if (!t.text) continue;
