@@ -921,6 +921,7 @@ with sync_playwright() as p:
     # Удаление ✕ → пункта нет, тело исходное.
     page.click('button[data-remove="hole:hole-1"]')
     page.wait_for_timeout(1000)
+
     tree_rm = page.text_content("#tree") or ""
     st_rm_h = page.text_content("#status") or ""
     v_rm_h = volume_of(page.text_content("#readout") or "")
@@ -1220,22 +1221,58 @@ with sync_playwright() as p:
         st_rvh[:220],
     )
 
-    # Карманное отверстие при вращении → предупреждение, тело без вычитания.
+    # Карманное отверстие при вращении: работает (глубина от плоскости эскиза),
+    # предупреждения нет, объём уменьшился на π·3²·6 ≈ 169.6.
     page.fill('#holeList input[data-hid="hole-1"][data-hk="depth"]', "6")
     page.wait_for_timeout(1500)
     st_blind = page.text_content("#status") or ""
     v_blind = volume_of(page.text_content("#readout") or "")
     check(
-        "вращение + карман: предупреждение",
-        "карманных отверстий недоступны" in st_blind,
+        "вращение + карман: без предупреждения о недоступности",
+        "карманных отверстий недоступны" not in st_blind,
         st_blind[:220],
     )
+    d_blind = (v_rv0 - v_blind) if (v_rv0 and v_blind) else 0
     check(
-        "вращение + карман: тело без вычитания ≈113017",
-        v_blind is not None and 112950 < v_blind < 113200,
-        str(v_blind),
+        "вращение + карман: Δобъёма ≈169.6 (слепое отверстие)",
+        v_blind is not None and 130 < d_blind < 210,
+        f"V={v_blind}, Δ={d_blind:.1f}",
     )
     page.click('button[data-remove="hole:hole-1"]')
+    page.wait_for_timeout(1000)
+
+    # Карманный вырез при вращении через узел выреза: поле глубины видно,
+    # сквозной снимает больше карманного (оба тела — OCCT-меш, дельты чистые).
+    page.click("#addCut")
+    page.wait_for_timeout(600)
+    page.click('button[data-tool="rect"]')
+    box_rv = page.locator("#viewport").bounding_box()
+    cx = box_rv["x"] + box_rv["width"] / 2
+    cy = box_rv["y"] + box_rv["height"] / 2
+    page.mouse.click(cx - 40, cy + 10)
+    page.wait_for_timeout(200)
+    page.mouse.click(cx + 40, cy + 40)
+    page.wait_for_timeout(400)
+    page.click("#modeModel")
+    page.wait_for_timeout(1500)
+    check("вращение: поле глубины выреза видно", page.is_visible("#cutDepthField"))
+    page.fill("#cutDepth", "6")
+    page.wait_for_timeout(1500)
+    v_pocket = volume_of(page.text_content("#readout") or "")
+    page.fill("#cutDepth", "0")
+    page.wait_for_timeout(1500)
+    v_through = volume_of(page.text_content("#readout") or "")
+    check(
+        "вращение: сквозной вырез снимает больше карманного",
+        v_through is not None and v_pocket is not None and v_through < v_pocket,
+        f"pocket={v_pocket}, through={v_through}",
+    )
+    check(
+        "вращение: сквозной вырез заметно уменьшает тело",
+        v_through is not None and v_rv0 is not None and v_rv0 - v_through > 150,
+        f"V0={v_rv0}, through={v_through}",
+    )
+    page.click('button[data-remove="cut"]')
     page.wait_for_timeout(1000)
 
     # Единицы DXF: квадрат 1×1 дюйм → 25.4×25.4 мм.

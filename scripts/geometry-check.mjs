@@ -818,6 +818,58 @@ if (occtReady()) {
 } else {
   check("вращение + эталоны fillet/chamfer (OCCT)", false, "OCCT не инициализирован");
 }
+// Карманные вырезы/отверстия при вращении: дельта объёмов (ошибка
+// тесселяции базы и тела сокращается). Профиль (0,0)–(20,10) вокруг X —
+// цилиндр R=10, L=20, V=6283.19; ось Y — R=20, L=10, V=12566.37.
+if (occtReady()) {
+  const prBlind = { kind: "polygon", points: [[0, 0], [20, 0], [20, 10], [0, 10]] };
+  const boxA = { kind: "polygon", points: [[6, 4], [8, 4], [8, 6], [6, 6]] };
+  const boxB = { kind: "polygon", points: [[12, 2], [14, 2], [14, 5], [12, 5]] };
+  const holeA = { kind: "circle", center: [10, 5], r: 2 };
+  // База для дельт — тем же OCCT-путём (вырез вдали от тела ничего не снимает,
+  // но переключает построение с JS-эталона на OCCT): дефициты тесселяции
+  // базы и тела сокращаются.
+  const noop = { kind: "polygon", points: [[100, 4], [102, 4], [102, 6], [100, 6]] };
+  const v0x = revKernel.measure(revKernel.revolveProfile([prBlind], { axis: "x", angleDeg: 360, cuts: [{ loop: noop, depth: 0 }] }).mesh).volume;
+  check("вращение ось X: цилиндр R=10 L=20 ≈ 6283.19", Math.abs(v0x - 6283.185) / 6283.185 < 0.01, v0x.toFixed(2));
+
+  const dBox = v0x - revKernel.measure(revKernel.revolveProfile([prBlind], { axis: "x", angleDeg: 360, cutDepth: 3 }, [boxA]).mesh).volume;
+  check("вращение: карман-коробка глубина 3 → Δ≈12", Math.abs(dBox - 12) < 1.0, dBox.toFixed(2));
+
+  const dSpecs = v0x - revKernel.measure(
+    revKernel.revolveProfile([prBlind], { axis: "x", angleDeg: 360, cuts: [
+      { loop: boxA, depth: 3 }, { loop: boxB, depth: 6 }
+    ] }).mesh
+  ).volume;
+  check("вращение: два кармана specs глубин 3+6 → Δ≈48", Math.abs(dSpecs - 48) < 1.5, dSpecs.toFixed(2));
+
+  const dHole = v0x - revKernel.measure(
+    revKernel.revolveProfile([prBlind], { axis: "x", angleDeg: 360, cuts: [{ loop: holeA, depth: 4 }] }).mesh
+  ).volume;
+  check("вращение: слепое отверстие Ø4 глубина 4 → Δ≈50.27", Math.abs(dHole - 50.265) < 1.2, dHole.toFixed(2));
+
+  const vBig = revKernel.measure(revKernel.revolveProfile([prBlind], { axis: "x", angleDeg: 360, cutDepth: 100 }, [boxA]).mesh).volume;
+  check("вращение: глубина больше тела снимает больше кармана", v0x - vBig > dBox, `${(v0x - vBig).toFixed(2)} > ${dBox.toFixed(2)}`);
+
+  const v0y = revKernel.measure(revKernel.revolveProfile([prBlind], { axis: "y", angleDeg: 360, cuts: [{ loop: noop, depth: 0 }] }).mesh).volume;
+  const dBoxY = v0y - revKernel.measure(revKernel.revolveProfile([prBlind], { axis: "y", angleDeg: 360, cutDepth: 3 }, [boxA]).mesh).volume;
+  check("вращение ось Y: карман в −z → Δ≈12", Math.abs(v0y - 12566.371) / 12566.371 < 0.01 && Math.abs(dBoxY - 12) < 1.0, `V=${v0y.toFixed(2)} Δ=${dBoxY.toFixed(2)}`);
+
+  const vMerge = revKernel.measure(
+    revKernel.revolveProfile([prBlind], { axis: "x", angleDeg: 360, cuts: [{ loop: holeA, depth: 4 }] }, [boxB]).mesh
+  ).volume;
+  const vHoleOnly = revKernel.measure(revKernel.revolveProfile([prBlind], { axis: "x", angleDeg: 360, cuts: [{ loop: holeA, depth: 4 }] }).mesh).volume;
+  check("вращение: сквозной cutLoops + карман specs складываются", vMerge < vHoleOnly - 5, `${vMerge.toFixed(2)} < ${vHoleOnly.toFixed(2)}`);
+
+  const stlBlind = revKernel.exportStl([prBlind], [boxA], 1, {
+    revolve: { axis: "x", angleDeg: 360 },
+    cuts: [{ loop: boxA, depth: 3 }]
+  });
+  check("вращение: STL-экспорт с карманом не пуст", stlBlind.byteLength > 1000, `${stlBlind.byteLength} байт`);
+} else {
+  check("вращение: карманные вырезы (OCCT)", false, "OCCT не инициализирован");
+}
+
 let threwAxis = "";
 try {
   revKernel.revolveProfile(

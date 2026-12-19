@@ -123,6 +123,14 @@ export interface RevolveOptions {
   fillet?: number;
   /** Фаска всех рёбер, мм (OCCT). 0/undefined — без фаски; взаимоисключительно с fillet. */
   chamfer?: number;
+  /**
+   * Карманные вырезы/отверстия со своими глубинами (приоритет над общим
+   * cutDepth). Глубина считается от плоскости эскиза в сторону материала:
+   * ось x — в +z, ось y — в −z; 0 — сквозь. Требует OCCT.
+   */
+  cuts?: CutSpec[];
+  /** Общая глубина кармана для всех cutLoops; 0/undefined — сквозь. */
+  cutDepth?: number;
 }
 
 export interface ExportStepOptions extends ExtrudeOptions {
@@ -926,6 +934,17 @@ function runExport(
       const rawRings = [region.exterior, ...region.holes];
       const tools = buildCutTools(cutLoops);
       const rv = options?.revolve;
+      // Карманы вращения: сквозные инструменты из cutLoops (глубина 0) +
+      // карманные из options.cuts со своими глубинами. Без cuts единая
+      // legacy-глубина cutDepth для всех cutLoops.
+      let revDepths: number[] | undefined;
+      if (rv && options?.cuts && options.cuts.length > 0) {
+        const grouped = cutToolGroups(options.cuts, Number.POSITIVE_INFINITY);
+        revDepths = tools.map(() => 0).concat(grouped.depths);
+        tools.push(...grouped.tools);
+      } else if (rv && cutDepth > 0 && tools.length > 0) {
+        revDepths = tools.map(() => cutDepth);
+      }
       if (rv) {
         if (!Number.isFinite(rv.angleDeg) || rv.angleDeg <= 0 || rv.angleDeg > 360) {
           throw new Error("Угол вращения: от 0.1° до 360°");
@@ -947,7 +966,7 @@ function runExport(
         if (maxR < 1e-9) throw new Error("Профиль вырожден: нулевой радиус вращения");
         if (kind === "edges") {
           return occtListEdgePolylines(
-            { kind: "revolve", rings: rawRings, axis: rv.axis, angleDeg: rv.angleDeg },
+            { kind: "revolve", rings: rawRings, axis: rv.axis, angleDeg: rv.angleDeg, cutDepths: revDepths },
             tools.length > 0 ? tools : null
           );
         }
@@ -959,7 +978,8 @@ function runExport(
             tools.length > 0 ? tools : null,
             fillet,
             chamfer,
-            filletEdges
+            filletEdges,
+            revDepths
           );
         }
         return kind === "step"
@@ -970,7 +990,8 @@ function runExport(
               tools.length > 0 ? tools : null,
               fillet,
               chamfer,
-              filletEdges
+              filletEdges,
+              revDepths
             )
           : occtBuildRevolveIges(
               rawRings,
@@ -979,7 +1000,8 @@ function runExport(
               tools.length > 0 ? tools : null,
               fillet,
               chamfer,
-              filletEdges
+              filletEdges,
+              revDepths
             );
       }
       assertDepth(depth);
@@ -1569,6 +1591,20 @@ export function createLocalKernel(): CadKernel {
         throw new Error("Скругление и фаска одновременно не поддерживаются — оставьте одно значение");
       }
       const tools = buildCutTools(cutLoops);
+      // Карманы вращения: сквозные cutLoops (глубина 0) + карманные specs.
+      // При отсутствии specs — единая legacy-глубина cutDepth для cutLoops.
+      let cutDepths: number[] | undefined;
+      const cutDepthOpt = Number(options.cutDepth ?? 0);
+      if (!Number.isFinite(cutDepthOpt) || cutDepthOpt < 0) {
+        throw new Error("Глубина выреза: неотрицательное число (0 — сквозь)");
+      }
+      if (options.cuts && options.cuts.length > 0) {
+        const grouped = cutToolGroups(options.cuts, Number.POSITIVE_INFINITY);
+        cutDepths = tools.map(() => 0).concat(grouped.depths);
+        tools.push(...grouped.tools);
+      } else if (cutDepthOpt > 0 && tools.length > 0) {
+        cutDepths = tools.map(() => cutDepthOpt);
+      }
       if (fillet > 0 || chamfer > 0 || tools.length > 0) {
         if (!occtReady()) {
           throw new Error(
@@ -1583,13 +1619,25 @@ export function createLocalKernel(): CadKernel {
           angle,
           tools.length > 0 ? tools : null,
           fillet,
-          chamfer
+          chamfer,
+          cutDepths
         );
         return { mesh, outlineCount: 1, holeCount: region.holes.length, warnings };
       }
 
       const full = Math.abs(angle - 360) < 1e-9;
-      const steps = Math.max(4, Math.round((96 * angle) / 360));
+      // Плотность кольцевых шагов — по хорде 0.01 мм (та же точность, что
+      // отклонение тесселяции OCCT): объём JS-меша сходится с OCCT-мешем и
+      // переключение путей (появление выреза/скругления) не сдвигает объём.
+      const chordSteps =
+        maxR > 0.01
+          ? Math.ceil(Math.PI / Math.acos(Math.max(-1, 1 - 0.01 / maxR)))
+          : 96;
+      const steps = Math.max(
+        8,
+        Math.round((chordSteps * angle) / 360),
+        Math.round((96 * angle) / 360)
+      );
       const delta = ((angle * Math.PI) / 180) / steps;
       const rad = (angle * Math.PI) / 180;
       const rotate = (x: number, y: number, theta: number): [number, number, number] =>

@@ -195,7 +195,7 @@ app.innerHTML = `
         <div class="rowfield" id="chamferField" hidden title="Фаска всех рёбер (OCCT); взаимоисключительно со скруглением">Фаска, мм <input id="chamfer" type="number" min="0" step="0.5" value="0"></div>
         <div class="rowfield" id="sectionZField" hidden title="Позиция сечения по высоте: между 0 и глубиной лофта">z сечения, мм <input id="sectionZ" type="number" min="0.1" step="0.5"></div>
         <div class="rowfield" id="guidePlaneField" hidden title="Плоскость направляющей: XZ ведёт координату x вершин, YZ — координату y. Вертикальная ось эскиза — высота детали (z).">Плоскость <select id="guidePlane" aria-label="Плоскость направляющей"><option value="xz">XZ (ведёт x)</option><option value="yz">YZ (ведёт y)</option></select></div>
-        <div class="rowfield" id="cutDepthField" hidden title="0/пусто — вырез насквозь; &gt;0 — карманный вырез до этой глубины">Глубина выреза, мм <input id="cutDepth" type="number" min="0" step="0.5" placeholder="сквозь"></div>
+        <div class="rowfield" id="cutDepthField" hidden title="0/пусто — вырез насквозь; &gt;0 — карманный вырез до этой глубины. При вращении — от плоскости эскиза в сторону материала (ось X → +z, ось Y → −z)">Глубина выреза, мм <input id="cutDepth" type="number" min="0" step="0.5" placeholder="сквозь"></div>
         <div id="holeField" hidden title="Отверстия: X/Y в мм, диаметр, глубина от верха (0/пусто — насквозь)">
           <div class="small muted" style="margin:2px 0">Отверстия (X, Y, Ø, глуб.)</div>
           <div id="holeList"></div>
@@ -580,11 +580,12 @@ function enterEdgePickMode(): void {
   }
   try {
     const { loops } = extractProfileLoops(sketchBase);
-    const { specs: cutSpecs, loops: cutLoops } = currentCuts();
+    const { specs: cutSpecs, loops: cutLoops } =
+      currentOp() === "revolve" ? revolveCutArgs() : currentCuts();
     const baseLoops = currentOp() === "revolve" ? [...loops, ...throughHoleLoops()] : loops;
     edgePolylinesCache = kernel.listBodyEdges(baseLoops, cutLoops, extrudeDepth(), {
       ...(currentOp() === "revolve" ? { revolve: revolveParam() } : {}),
-      ...(currentOp() !== "revolve" && cutSpecs.length > 0 ? { cuts: cutSpecs } : {})
+      ...(cutSpecs.length > 0 ? { cuts: cutSpecs } : {})
     });
   } catch (err) {
     setStatus(`Выбор рёбер: ${(err as Error).message}`, "error");
@@ -721,6 +722,19 @@ function defaultHoleParams(index: number): { x: number; y: number; d: number; de
  * узлы kind=hole окружностями своей глубины. loops — только контуры выреза
  * (для вращения, где отверстия не применяются).
  */
+/**
+ * Аргументы выреза для вращения: сквозные контуры выреза идут отдельным
+ * списком (механизм профильных отверстий, работает и без OCCT), карманные
+ * вырезы/отверстия/экземпляры массива — specs со своими глубинами.
+ */
+function revolveCutArgs(): { specs: CutSpec[]; loops: ProfileLoop[] } {
+  const { specs, loops } = currentCuts();
+  return {
+    specs: specs.filter(sp => sp.depth > 0),
+    loops: cutDepthParam() > 0 ? [] : loops
+  };
+}
+
 function currentCuts(): { specs: CutSpec[]; loops: ProfileLoop[] } {
   const specs: CutSpec[] = [];
   const loops: ProfileLoop[] = [];
@@ -1468,7 +1482,7 @@ function syncOpControls(): void {
     chamferInput.value = String(chamferParam());
   }
   const hasCut = graph.nodes.some(n => n.kind === "cut");
-  cutDepthField.hidden = !inModel || op !== "prism" || !hasCut;
+  cutDepthField.hidden = !inModel || !(op === "prism" || op === "revolve") || !hasCut;
   if (document.activeElement !== cutDepthInput) {
     const cd = cutDepthParam();
     cutDepthInput.value = cd > 0 ? String(cd) : "";
@@ -2892,8 +2906,8 @@ function rebuildCore(): void {
   try {
     const depth = extrudeDepth();
     const cutNode = graph.nodes.find(n => n.kind === "cut");
-    const { specs: cutSpecs, loops: cutLoops } = currentCuts();
     const op = currentOp();
+    const { specs: cutSpecs, loops: cutLoops } = op === "revolve" ? revolveCutArgs() : currentCuts();
     const rv = revolveParam();
     const cutsUsable = cutSpecs.length > 0;
     let result;
@@ -2947,7 +2961,12 @@ function rebuildCore(): void {
     } else if (op === "revolve") {
       result = kernel.revolveProfile(
         [...loops, ...throughHoleLoops()],
-        { ...rv, fillet: filletParam(), chamfer: chamferParam() },
+        {
+          ...rv,
+          fillet: filletParam(),
+          chamfer: chamferParam(),
+          ...(cutSpecs.length > 0 ? { cuts: cutSpecs } : {})
+        },
         cutLoops
       );
     } else if (cutsUsable) {
@@ -2970,16 +2989,6 @@ function rebuildCore(): void {
     if (result.warnings.some(w => w.includes("Внешний контур пропущен"))) {
       modelExportBlock = "3D-экспорт запрещён: несколько отдельных контуров, тело построено не полностью. Разделите детали на проекты.";
     }
-    if (op === "revolve" && cutDepthParam() > 0) {
-      warn.push("карманный вырез недоступен для вращения — вырез сквозь");
-    }
-    const activeHoles = graph.nodes.filter(n => n.kind === "hole" && !n.suppressed);
-    const blindHoles = activeHoles.filter(h => holeParamsOf(h).depth > 0);
-    if (op === "revolve" && blindHoles.length > 0) {
-      warn.push(
-        `${blindHoles.length} карманных отверстий недоступны при вращении — только сквозь (глубина 0)`
-      );
-    }
     const cutDepthNow = cutDepthParam();
     const guidesActive = (() => {
       try {
@@ -2988,20 +2997,19 @@ function rebuildCore(): void {
         return -1; // направляющая с проблемами — ошибка всплывёт в статусе построения
       }
     })();
+    const activeHoles = graph.nodes.filter(n => n.kind === "hole" && !n.suppressed);
     const cutNote = op === "loft"
       ? (cutNode && !cutNode.suppressed
           ? ` · верхний профиль готов${sketchSections.length > 0 ? ` · сечений: ${sketchSections.length}` : ""}${guidesActive > 0 ? ` · направляющих: ${guidesActive}` : ""}${guidesActive < 0 ? " · ⚠ направляющая с ошибкой" : ""}`
           : " · верхний профиль отсутствует")
-      : cutLoops.length > 0
-        ? ` · вырезов: ${cutLoops.length}${cutDepthNow > 0 && op === "prism" ? `, карманный ${cutDepthNow} мм` : ""}`
+      : cutLoops.length > 0 || (op === "revolve" && cutDepthNow > 0)
+        ? ` · вырезов: ${Math.max(cutLoops.length, cutDepthNow > 0 ? 1 : 0)}${cutDepthNow > 0 ? `, карманный ${cutDepthNow} мм` : ""}`
         : cutNode && cutNode.suppressed
           ? " · вырез отключён"
           : "";
     const holeNote = (() => {
       if (activeHoles.length === 0) return "";
-      // При вращении применяются только сквозь-отверстия — показываем их.
-      const shown =
-        op === "revolve" ? activeHoles.filter(h => holeParamsOf(h).depth === 0) : activeHoles;
+      const shown = activeHoles;
       if (shown.length === 0) return "";
       const parts = shown.map(h => {
         const hp = holeParamsOf(h);
@@ -4494,13 +4502,14 @@ el<HTMLButtonElement>("#exportStep").addEventListener("click", () => {
       setStatus(`STEP лофт экспортирован (OCCT ThruSections): ${kb} КБ.`, "ok");
       return;
     }
-    const { specs: cutSpecs, loops: cutLoops } = currentCuts();
+    const { specs: cutSpecs, loops: cutLoops } =
+      currentOp() === "revolve" ? revolveCutArgs() : currentCuts();
     const baseLoops = currentOp() === "revolve" ? [...loops, ...throughHoleLoops()] : loops;
     const step = kernel.exportStep(baseLoops, cutLoops, extrudeDepth(), {
       fillet: filletParam(),
       chamfer: chamferParam(),
       ...(currentOp() === "revolve" ? { revolve: revolveParam() } : {}),
-      ...(currentOp() !== "revolve" && cutSpecs.length > 0 ? { cuts: cutSpecs } : {}),
+      ...(cutSpecs.length > 0 ? { cuts: cutSpecs } : {}),
       ...(filletEdgesParam().length > 0 ? { filletEdges: filletEdgesParam() } : {})
     });
     download(new Blob([step], { type: "application/step" }), "mechcraft-part.step");
@@ -4558,13 +4567,14 @@ el<HTMLButtonElement>("#exportStl").addEventListener("click", () => {
       setStatus(`STL лофт экспортирован (тесселяция OCCT): ${Math.max(1, Math.round(bytes.length / 1024))} КБ, треугольников: ${dv.getUint32(80, true)}.`, "ok");
       return;
     }
-    const { specs: cutSpecs, loops: cutLoops } = currentCuts();
+    const { specs: cutSpecs, loops: cutLoops } =
+      currentOp() === "revolve" ? revolveCutArgs() : currentCuts();
     const baseLoops = currentOp() === "revolve" ? [...loops, ...throughHoleLoops()] : loops;
     const bytes = kernel.exportStl(baseLoops, cutLoops, extrudeDepth(), {
       fillet: filletParam(),
       chamfer: chamferParam(),
       ...(currentOp() === "revolve" ? { revolve: revolveParam() } : {}),
-      ...(currentOp() !== "revolve" && cutSpecs.length > 0 ? { cuts: cutSpecs } : {}),
+      ...(cutSpecs.length > 0 ? { cuts: cutSpecs } : {}),
       ...(filletEdgesParam().length > 0 ? { filletEdges: filletEdgesParam() } : {})
     });
     download(new Blob([bytes.buffer as ArrayBuffer], { type: "model/stl" }), "mechcraft-part.stl");
@@ -4622,13 +4632,14 @@ el<HTMLButtonElement>("#exportIges").addEventListener("click", () => {
       setStatus(`IGES лофт экспортирован (OCCT ThruSections): ${kb} КБ.`, "ok");
       return;
     }
-    const { specs: cutSpecs, loops: cutLoops } = currentCuts();
+    const { specs: cutSpecs, loops: cutLoops } =
+      currentOp() === "revolve" ? revolveCutArgs() : currentCuts();
     const baseLoops = currentOp() === "revolve" ? [...loops, ...throughHoleLoops()] : loops;
     const iges = kernel.exportIges(baseLoops, cutLoops, extrudeDepth(), {
       fillet: filletParam(),
       chamfer: chamferParam(),
       ...(currentOp() === "revolve" ? { revolve: revolveParam() } : {}),
-      ...(currentOp() !== "revolve" && cutSpecs.length > 0 ? { cuts: cutSpecs } : {}),
+      ...(cutSpecs.length > 0 ? { cuts: cutSpecs } : {}),
       ...(filletEdgesParam().length > 0 ? { filletEdges: filletEdgesParam() } : {})
     });
     download(new Blob([iges], { type: "application/iges" }), "mechcraft-part.iges");

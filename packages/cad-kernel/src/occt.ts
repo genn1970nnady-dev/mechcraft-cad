@@ -102,7 +102,7 @@ function signedArea(ring: Ring): number {
  */
 type BodySpec =
   | { kind: "prism"; rings: Ring[]; depth: number; cutDepth?: number; cutDepths?: number[] }
-  | { kind: "revolve"; rings: Ring[]; axis: "x" | "y"; angleDeg: number }
+  | { kind: "revolve"; rings: Ring[]; axis: "x" | "y"; angleDeg: number; cutDepths?: number[] }
   | { kind: "loft"; sections: Array<{ ring: Ring; z: number }> };
 
 /**
@@ -323,8 +323,26 @@ function occtBuildWith<R>(
           toolZ = blind ? spec.depth - cd : -1;
           toolH = blind ? cd + 1 : spec.depth + 2;
         } else {
-          toolZ = revolveZ;
-          toolH = revolveH;
+          // Карман при вращении: глубина cd ровно от плоскости эскиза (z=0) в
+          // сторону материала — ось x уводит тело в +z, ось y в −z (направление
+          // обхода BRepPrimAPI_MakeRevol вокруг +x/+y). При частичном угле
+          // плоскость эскиза — реальная грань: заход 1 мм за неё (в пустоту)
+          // даёт чистый булев разрез. При 360° плоскость эскиза — экватор
+          // внутри материала, захода нет: инструмент строго [0, cd] / [−cd, 0].
+          const cd = spec.kind === "revolve" ? spec.cutDepths?.[ti] ?? 0 : 0;
+          if (cd > 0) {
+            const full = Math.abs(spec.angleDeg - 360) < 1e-7;
+            if (spec.axis === "y") {
+              toolZ = -cd;
+              toolH = full ? cd : cd + 1;
+            } else {
+              toolZ = full ? 0 : -1;
+              toolH = full ? cd : cd + 1;
+            }
+          } else {
+            toolZ = revolveZ;
+            toolH = revolveH;
+          }
         }
         const tool = makePrism(makeFace(toolRings[0], toolRings.slice(1), toolZ), toolH);
         shape = cutShapes(shape, tool);
@@ -533,14 +551,23 @@ export function occtBuildRevolveSolid(
   angleDeg: number,
   cutRings: Ring[][] | null,
   fillet: number,
-  chamfer = 0
+  chamfer = 0,
+  cutDepths?: number[] | null
 ): MeshData {
-  return occtBuildWith({ kind: "revolve", rings, axis, angleDeg }, cutRings, fillet, chamfer, occtTessellate);
+  return occtBuildWith(
+    { kind: "revolve", rings, axis, angleDeg, cutDepths: cutDepths ?? undefined },
+    cutRings,
+    fillet,
+    chamfer,
+    occtTessellate
+  );
 }
 
 function occtTessellate(O: Occt, T: TrashFn, shape: any): MeshData {
-  //4. Тесселяция
-  T(new O.BRepMesh_IncrementalMesh_2(shape, 0.05, false, 0.3, false));
+  //4. Тесселяция. Отклонение 0.01 мм: при 0.05 расщеплённые булевым разрезом
+  //    куски цилиндрических граней (карманные вырезы на вращении) получали
+  //    вырожденную триангуляцию — объём меша уходил на ~2-20 мм³ от BRep.
+  T(new O.BRepMesh_IncrementalMesh_2(shape, 0.01, false, 0.3, false));
   const loc = T(new O.TopLoc_Location_1());
   const positions: number[] = [];
   const normals: number[] = [];
@@ -706,9 +733,17 @@ export function occtBuildRevolveIges(
   cutRings: Ring[][] | null,
   fillet: number,
   chamfer = 0,
-  filletEdges?: number[] | null
+  filletEdges?: number[] | null,
+  cutDepths?: number[] | null
 ): string {
-  return occtBuildWith({ kind: "revolve", rings, axis, angleDeg }, cutRings, fillet, chamfer, occtWriteIges, filletEdges);
+  return occtBuildWith(
+    { kind: "revolve", rings, axis, angleDeg, cutDepths: cutDepths ?? undefined },
+    cutRings,
+    fillet,
+    chamfer,
+    occtWriteIges,
+    filletEdges
+  );
 }
 /** Тело вращения → текст STEP (ISO-10303-21, AP214, мм). */
 export function occtBuildRevolveStep(
@@ -718,9 +753,17 @@ export function occtBuildRevolveStep(
   cutRings: Ring[][] | null,
   fillet: number,
   chamfer = 0,
-  filletEdges?: number[] | null
+  filletEdges?: number[] | null,
+  cutDepths?: number[] | null
 ): string {
-  return occtBuildWith({ kind: "revolve", rings, axis, angleDeg }, cutRings, fillet, chamfer, occtWriteStep, filletEdges);
+  return occtBuildWith(
+    { kind: "revolve", rings, axis, angleDeg, cutDepths: cutDepths ?? undefined },
+    cutRings,
+    fillet,
+    chamfer,
+    occtWriteStep,
+    filletEdges
+  );
 }
 /** Лофт (N сечений с z-позициями) → текст STEP через ThruSections + STEPControl_Writer. */
 export function occtBuildLoftStep(
@@ -1002,9 +1045,17 @@ export function occtBuildRevolveStl(
   cutRings: Ring[][] | null,
   fillet: number,
   chamfer = 0,
-  filletEdges?: number[] | null
+  filletEdges?: number[] | null,
+  cutDepths?: number[] | null
 ): Uint8Array {
-  return occtBuildWith({ kind: "revolve", rings, axis, angleDeg }, cutRings, fillet, chamfer, occtWriteStl, filletEdges);
+  return occtBuildWith(
+    { kind: "revolve", rings, axis, angleDeg, cutDepths: cutDepths ?? undefined },
+    cutRings,
+    fillet,
+    chamfer,
+    occtWriteStl,
+    filletEdges
+  );
 }
 
 /** Лофт (N сечений с z-позициями) → бинарный STL через ThruSections. */
