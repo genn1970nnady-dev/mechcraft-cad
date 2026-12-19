@@ -2368,7 +2368,8 @@ const nzExpected = dzHoleDraw.frame.length + dzHoleDraw.title.lines.length +
   ["front", "top", "left"].reduce((acc, id) => {
     const v = dzHoleDraw.views[id];
     return acc + v.visible.length + v.hidden.length;
-  }, 0);
+  }, 0) +
+  dzHoleDraw.dims.reduce((acc, d) => acc + d.lines.length, 0);
 check("PDF: число сегментов в потоке = сегментам документа",
   nzCount(nzHoleStream, "m") === nzExpected && nzCount(nzHoleStream, "l") === nzExpected,
   `ops=${nzCount(nzHoleStream, "m")} expected=${nzExpected}`);
