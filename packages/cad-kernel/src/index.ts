@@ -575,6 +575,30 @@ function loopToRing(loop: ProfileLoop): Array<[number, number]> {
   return loop.kind === "circle" ? circleToPolygon(loop.center, loop.r) : loop.points;
 }
 
+/**
+ * Колонны привязки направляющей лофта: u-координаты вершин сечения после
+ * полигонизации loopToRing — ровно те значения, с которыми loftGuidesToSections
+ * сверяет старт направляющей (допуск LOFT_GUIDE_TOL = 0.25 мм). Для окружности
+ * это вершины 64-угольника: привязка работает у каждой из них.
+ */
+export function profileGuideColumns(
+  loop: ProfileLoop,
+  plane: "xz" | "yz"
+): { us: number[]; umin: number; umax: number } {
+  const seen = new Set<string>();
+  let umin = Infinity;
+  let umax = -Infinity;
+  for (const [x, y] of loopToRing(loop)) {
+    const u = plane === "xz" ? x : y;
+    if (!Number.isFinite(u)) continue;
+    seen.add(u.toFixed(6));
+    if (u < umin) umin = u;
+    if (u > umax) umax = u;
+  }
+  if (seen.size === 0) return { us: [], umin: 0, umax: 0 };
+  return { us: Array.from(seen, Number).sort((a, b) => a - b), umin, umax };
+}
+
 /** Ресемпл замкнутого кольца до m точек с равным шагом по длине дуги. */
 function resampleLoop(ring: Array<[number, number]>, m: number): Array<[number, number]> {
   const n = ring.length;

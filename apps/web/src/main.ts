@@ -6,6 +6,7 @@ import {
   initOcct,
   occtReady,
   occtModule,
+  profileGuideColumns,
   type CadKernel,
   type CutSpec,
   type LoftGuide,
@@ -1646,6 +1647,39 @@ function updateOverlay(): void {
       segs.push({ a: poly[i], b: poly[i + 1], color });
     }
   }
+  // Призрак привязки направляющей: колонны по вершинам нижнего сечения
+  // (та же полигонизация, что в проверке старта loftGuidesToSections) и
+  // уровни z=0 / z=depth. Рисуется тусклым серо-голубым, отличным от
+  // цветов геометрии эскиза.
+  let ghostColumns = 0;
+  if (editingGuideIdx !== null && currentOp() === "loft") {
+    try {
+      const { loops: baseLoops } = extractProfileLoops(sketchBase);
+      const guideEntry = sketchGuides[editingGuideIdx];
+      const guideNode = guideEntry
+        ? graph.nodes.find(n => n.id === guideEntry.nodeId)
+        : undefined;
+      const gPlane = guideNode?.parameters.plane === "yz" ? "yz" : "xz";
+      if (baseLoops.length > 0 && guideEntry) {
+        const cols = profileGuideColumns(baseLoops[0], gPlane);
+        if (cols.us.length > 0) {
+          const depth = extrudeDepth();
+          const pad = Math.max(2, (cols.umax - cols.umin) * 0.05);
+          const ghost: [number, number, number] = [0.42, 0.5, 0.62];
+          for (const u of cols.us) {
+            segs.push({ a: [u, 0], b: [u, depth], color: ghost });
+          }
+          segs.push({ a: [cols.umin - pad, 0], b: [cols.umax + pad, 0], color: ghost });
+          segs.push({ a: [cols.umin - pad, depth], b: [cols.umax + pad, depth], color: ghost });
+          ghostColumns = cols.us.length;
+        }
+      }
+    } catch {
+      // Призрак — подсказка, а не обязательный слой: пустой/невалидный
+      // нижний профиль не должен ломать редактирование направляющей.
+    }
+  }
+
   const ePos = new Float32Array(segs.length * 6);
   const eCol = new Float32Array(segs.length * 6);
   segs.forEach((s, i) => {
@@ -1658,6 +1692,12 @@ function updateOverlay(): void {
   edgeLines = new THREE.LineSegments(eGeo, edgeMaterial);
   edgeLines.renderOrder = 10;
   sketchGroup.add(edgeLines);
+  // Тестируемый шов: число колонн привязки видно из DOM (data-ghost-columns).
+  if (ghostColumns > 0) {
+    renderer.domElement.dataset.ghostColumns = String(ghostColumns);
+  } else {
+    delete renderer.domElement.dataset.ghostColumns;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -3606,7 +3646,7 @@ el<HTMLButtonElement>("#addGuide").addEventListener("click", () => {
   rebuild();
   setMode("sketch");
   setStatus(
-    `Направляющая ${k} (XZ): вертикальная ось эскиза — высота детали. Нарисуйте ломаную от z=0 до z=${extrudeDepth()} мм; начало — на контуре нижнего сечения.`,
+    `Направляющая ${k} (XZ): вертикальная ось эскиза — высота детали. Нарисуйте ломаную от z=0 до z=${extrudeDepth()} мм; серые колонны — вершины нижнего сечения, привяжите старт к одной из них.`,
     "ok"
   );
 });

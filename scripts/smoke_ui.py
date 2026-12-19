@@ -1302,10 +1302,16 @@ with sync_playwright() as p:
     )
     check("направляющая: поле плоскости видно", page.is_visible("#guidePlaneField"))
 
+    # Призрак привязки: колонны вершин нижнего сечения (data-ghost-columns)
+    gc_attr = page.get_attribute("#viewport canvas:not(#drawingCanvas)", "data-ghost-columns")
+    check("призрак: колонны нижнего сечения (2 у прямоугольника)", gc_attr == "2", str(gc_attr))
+
     page.select_option("#guidePlane", "yz")
     page.wait_for_timeout(600)
     tree_g2 = page.text_content("#tree") or ""
     check("направляющая: смена плоскости на YZ", "· YZ" in tree_g2, tree_g2[:160])
+    gc_yz = page.get_attribute("#viewport canvas:not(#drawingCanvas)", "data-ghost-columns")
+    check("призрак: колонны пересчитаны после смены плоскости", gc_yz == "2", str(gc_yz))
 
     page.click("#modeModel")
     page.wait_for_timeout(1200)

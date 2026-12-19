@@ -24,7 +24,12 @@ import {
   splineControlPolyline,
   hasSelfIntersection
 } from "../packages/sketch-solver/dist/index.js";
-import { createLocalKernel, initOcct, occtReady } from "../packages/cad-kernel/dist/index.js";
+import {
+  createLocalKernel,
+  initOcct,
+  occtReady,
+  profileGuideColumns,
+} from "../packages/cad-kernel/dist/index.js";
 import { buildDrawing, drawingToPdf } from "../packages/hlr/dist/index.js";
 import {
   expandPatternNodes,
@@ -2702,6 +2707,27 @@ check("лофт: вырожденный контур → отказ", lfThrew, "
 
   const head = new TextDecoder().decode(stlBox.slice(0, 9));
   check("STL заголовок MechCraft", head === "MechCraft", head);
+}
+
+// Колонны привязки направляющей (profileGuideColumns)
+{
+  const rect = { kind: "polygon", points: [[0, 0], [20, 0], [20, 10], [0, 10]] };
+  const colX = profileGuideColumns(rect, "xz");
+  check("колонны XZ прямоугольника: us=[0,20], границы 0..20",
+    JSON.stringify(colX.us) === "[0,20]" && colX.umin === 0 && colX.umax === 20,
+    JSON.stringify(colX));
+  const colY = profileGuideColumns(rect, "yz");
+  check("колонны YZ прямоугольника: us=[0,10] (берётся y)",
+    JSON.stringify(colY.us) === "[0,10]", JSON.stringify(colY.us));
+  const circ = { kind: "circle", center: [10, 10], r: 5 };
+  const colC = profileGuideColumns(circ, "xz");
+  check("колонны окружности: 33 различных x, umin≈5, umax≈15",
+    colC.us.length === 33 && Math.abs(colC.umin - 5) < 1e-6 && Math.abs(colC.umax - 15) < 1e-6,
+    `n=${colC.us.length} umin=${colC.umin.toFixed(3)} umax=${colC.umax.toFixed(3)}`);
+  const colCY = profileGuideColumns(circ, "yz");
+  check("колонны окружности YZ: 33 различных y, umin≈5, umax≈15",
+    colCY.us.length === 33 && Math.abs(colCY.umin - 5) < 1e-6,
+    `n=${colCY.us.length} umin=${colCY.umin.toFixed(3)}`);
 }
 
 // ---------------------------------------------------------------------------
