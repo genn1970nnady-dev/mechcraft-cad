@@ -2078,6 +2078,73 @@ check("мелкая деталь: масштаб увеличения 2:1",
   buildDrawing(dzTiny.mesh, {}).scaleLabel === "2:1",
   buildDrawing(dzTiny.mesh, {}).scaleLabel);
 
+// База главного вида: buildDrawing(mesh, {}, baseView) — собственный поворот
+// сетки (det=+1) приводит направление наблюдателя к +Y, проекционный код
+// не меняется, вид с выбранной базы не зеркалится.
+const dzFrontId = buildDrawing(dzBox.mesh, {}, "front");
+check("база: front тождественен вызову по умолчанию",
+  JSON.stringify(dzFrontId) === JSON.stringify(dzBoxDraw));
+// dzBox 60(X)×40(Y)×20(Z): главный вид = 60×20 (front/back), 40×20 (right/left),
+// 60×40 (top/bottom — на листе смотрим в план).
+const mainModelWH = (doc) => {
+  const segs = [...doc.views.front.visible, ...doc.views.front.hidden];
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (const seg of segs) {
+    minX = Math.min(minX, seg.a[0], seg.b[0]);
+    maxX = Math.max(maxX, seg.a[0], seg.b[0]);
+    minY = Math.min(minY, seg.a[1], seg.b[1]);
+    maxY = Math.max(maxY, seg.a[1], seg.b[1]);
+  }
+  return [(maxX - minX) / doc.views.front.s, (maxY - minY) / doc.views.front.s];
+};
+const baseCases = [
+  ["front", 60, 20], ["back", 60, 20], ["right", 40, 20],
+  ["left", 40, 20], ["top", 60, 40], ["bottom", 60, 40]
+];
+for (const [base, w, h] of baseCases) {
+  const doc = buildDrawing(dzBox.mesh, {}, base);
+  const [mw, mh] = mainModelWH(doc);
+  check(`база «${base}»: главный вид ${w}×${h}`,
+    Math.abs(mw - w) < 0.05 && Math.abs(mh - h) < 0.05,
+    `${mw.toFixed(2)}×${mh.toFixed(2)}`);
+  check(`база «${base}»: проекционная связь (сверху под главным, слева правее)`,
+    doc.views.top.cy < doc.views.front.cy - 1 && doc.views.left.cx > doc.views.front.cx + 1);
+}
+// Видимость относительно базы: выступ на грани +Y (ближней к наблюдателю
+// «спереди») видим на главном виде по умолчанию и скрыт с базе «сзади».
+const boxMesh = (x0, x1, y0, y1, z0, z1) => {
+  const v = [[x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0],
+             [x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]];
+  const f = [[0, 3, 2, 1], [4, 5, 6, 7], [0, 1, 5, 4], [1, 2, 6, 5], [2, 3, 7, 6], [3, 0, 4, 7]];
+  const idx = [];
+  for (const [a, b, c, d] of f) idx.push(a, b, c, a, c, d);
+  return { positions: new Float32Array(v.flat()), indices: new Uint32Array(idx) };
+};
+const glueMesh = (m1, m2) => {
+  const off = m1.positions.length / 3;
+  const pos = new Float32Array(m1.positions.length + m2.positions.length);
+  pos.set(m1.positions);
+  pos.set(m2.positions, m1.positions.length);
+  const idx = new Uint32Array(m1.indices.length + m2.indices.length);
+  idx.set(m1.indices);
+  const shifted = new Uint32Array(m2.indices.length);
+  for (let i = 0; i < m2.indices.length; i++) shifted[i] = m2.indices[i] + off;
+  idx.set(shifted, m1.indices.length);
+  return { positions: pos, indices: idx };
+};
+const bossBody = glueMesh(
+  boxMesh(-20, 20, -10, 10, 0, 10),
+  boxMesh(-4, 4, 10, 16, 3, 7)
+);
+const bossDef = buildDrawing(bossBody, {});
+const bossBack = buildDrawing(bossBody, {}, "back");
+check("база: выступ на ближней грани видим спереди (≥4 лишних видимых линий)",
+  bossDef.views.front.visible.length - bossBack.views.front.visible.length >= 4,
+  `${bossDef.views.front.visible.length} vs ${bossBack.views.front.visible.length}`);
+check("база: тот же выступ сзади — скрытые линии",
+  bossBack.views.front.hidden.length > 0,
+  `h=${bossBack.views.front.hidden.length}`);
+
 const tbDraw = dzHoleDraw.title;
 const hasCorner = (x, y) =>
   tbDraw.lines.some(s =>

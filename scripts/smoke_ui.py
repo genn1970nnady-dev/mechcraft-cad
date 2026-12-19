@@ -1715,6 +1715,27 @@ with sync_playwright() as p:
     door_volume = volume_of(page.text_content("#readout") or "")
     check("дверная панель DXF: 8 линий и отверстие", "8 линий" in door_status and "1 окружность" in door_status, door_status)
     check("дверная панель DXF: объём тестовой призмы", door_volume is not None and abs(door_volume - door_expected) < 100, f"{door_volume} vs {door_expected}")
+
+    # Чертёж по выбранной базе: селектор базы главного вида перестраивает
+    # три вида (панель 900×2000×12 — заметно асимметрична по X/Y/Z).
+    page.click("#modeDrawing")
+    page.wait_for_timeout(500)
+    check("чертёж: селектор базы виден", page.is_visible("#drawingBaseField"))
+    check("чертёж: база по умолчанию — спереди", page.input_value("#drawingBase") == "front")
+    page.select_option("#drawingBase", "top")
+    page.wait_for_timeout(600)
+    st_base = page.text_content("#status") or ""
+    check("чертёж: смена базы перестраивает проекции", "база главного вида — сверху" in st_base, st_base[:180])
+    with page.expect_download(timeout=60000) as dl:
+        page.click("#drawingPdf")
+    check("чертёж: PDF с выбранной базой", open(dl.value.path(), "rb").read(5) == b"%PDF-", "pdf")
+    page.select_option("#drawingBase", "front")
+    page.wait_for_timeout(600)
+    st_back = page.text_content("#status") or ""
+    check("чертёж: возврат к базе «спереди»", "база главного вида — спереди" in st_back, st_back[:180])
+    page.click("#modeModel")
+    page.wait_for_timeout(400)
+    check("чертёж: селектор базы скрыт в модели", not page.is_visible("#drawingBaseField"))
     with page.expect_download() as dl:
         page.click("#save")
     door_project_path = dl.value.path()

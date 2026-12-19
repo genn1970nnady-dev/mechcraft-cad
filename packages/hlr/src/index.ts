@@ -26,6 +26,43 @@ export type Vec3 = [number, number, number];
 
 export type ViewId = "front" | "top" | "left";
 
+/**
+ * База главного вида: с какой стороны мира находится наблюдатель главного
+ * вида (спереди — по умолчанию, ось +Y к наблюдателю). Остальные два вида
+ * (сверху под главным, слева справа) строятся относительно базы, как того
+ * требует проекционная связь ГОСТ 2.305.
+ */
+export type BaseViewId = "front" | "back" | "left" | "right" | "top" | "bottom";
+
+/**
+ * Собственные повороты (det=+1), приводящие направление наблюдателя базы к
+ * +Y: проекционный код остаётся неизменным, вид с выбранной базы не
+ * зеркалится. front — тождество (историческое поведение).
+ */
+const BASE_ROTATIONS: Record<BaseViewId, (q: Vec3) => Vec3> = {
+  front: q => [q[0], q[1], q[2]],
+  back: q => [-q[0], -q[1], q[2]],
+  right: q => [-q[1], q[0], q[2]],
+  left: q => [q[1], -q[0], q[2]],
+  top: q => [q[0], q[2], -q[1]],
+  bottom: q => [q[0], -q[2], q[1]]
+};
+
+/** Сетка, повёрнутая под выбранную базу (копия, вход не мутируется). */
+function rotateMeshForBase(mesh: HlrMesh, base: BaseViewId): HlrMesh {
+  if (base === "front") return mesh;
+  const rot = BASE_ROTATIONS[base];
+  const src = mesh.positions;
+  const out = new Float32Array(src.length);
+  for (let i = 0; i + 2 < src.length; i += 3) {
+    const [x, y, z] = rot([src[i], src[i + 1], src[i + 2]]);
+    out[i] = x;
+    out[i + 1] = y;
+    out[i + 2] = z;
+  }
+  return { positions: out, indices: mesh.indices };
+}
+
 /** Минимальный вход: позиции и индексы треугольников (MeshData совместим). */
 export interface HlrMesh {
   positions: Float32Array;
@@ -399,8 +436,12 @@ function scaleLabel(s: number): string {
  * справа (проекционная связь), масштаб из ряда ГОСТ, рамка и основная
  * надпись. Сегменты видов возвращаются уже в координатах листа (мм).
  */
-export function buildDrawing(mesh: HlrMesh, info: TitleBlockInfo = {}): DrawingDoc {
-  const edges = extractFeatureEdges(mesh);
+export function buildDrawing(
+  mesh: HlrMesh,
+  info: TitleBlockInfo = {},
+  baseView: BaseViewId = "front"
+): DrawingDoc {
+  const edges = extractFeatureEdges(rotateMeshForBase(mesh, baseView));
   let diag = 1;
   {
     const p = mesh.positions;

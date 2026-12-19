@@ -33,7 +33,7 @@ import {
   type FeatureNode
 } from "@mechcraft/feature-graph";
 import { parseProject, serializeProject, type ProjectDoc } from "@mechcraft/project-format";
-import { buildDrawing, drawingToPdf, type DrawingDoc, type Seg2, type ViewId } from "@mechcraft/hlr";
+import { buildDrawing, drawingToPdf, type DrawingDoc, type Seg2, type ViewId, type BaseViewId } from "@mechcraft/hlr";
 import {
   addConstraint,
   arcPolyline,
@@ -81,6 +81,16 @@ app.innerHTML = `
         <label id="stlAsciiField" title="ASCII-STL: текстовый формат — читается редактором и диффами, крупнее бинарного в ~5 раз. Снят — бинарный STL" class="tbloption"><input type="checkbox" id="stlAscii"> ASCII</label>
         <button id="drawingDxf" title="Экспорт чертежа в DXF (мм, слои VISIBLE/HIDDEN/FRAME/TITLE)" disabled>DXF чертежа</button>
         <button id="drawingPdf" title="Экспорт чертежа в векторный PDF (A4 альбомный, мм → pt, штриховые скрытые линии)" disabled>PDF чертежа</button>
+        <label id="drawingBaseField" title="База главного вида: с какой стороны наблюдатель. Вид сверху строится под главным, вид слева — справа, проекционная связь ГОСТ 2.305 сохраняется" hidden>База
+          <select id="drawingBase">
+            <option value="front">Спереди</option>
+            <option value="back">Сзади</option>
+            <option value="left">Слева</option>
+            <option value="right">Справа</option>
+            <option value="top">Сверху</option>
+            <option value="bottom">Снизу</option>
+          </select>
+        </label>
         <input id="fileInput" type="file" accept=".json,application/json">
       </div>
     </header>
@@ -290,6 +300,8 @@ camera.position.set(145, -160, 125);
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 viewport.appendChild(renderer.domElement);
+/** База главного вида чертежа (сторона наблюдателя); по умолчанию — спереди. */
+let drawingBaseView: BaseViewId = "front";
 const drawingCanvas = document.createElement("canvas");
 drawingCanvas.id = "drawingCanvas";
 drawingCanvas.style.cssText = "position:absolute;inset:0;display:none;z-index:1";
@@ -1520,6 +1532,9 @@ function updateActionButtons(): void {
   on("#cTangent", lines.length === 1 && circles.length === 1 && selection.size === 2);
   el<HTMLButtonElement>("#drawingDxf").disabled = mode !== "drawing" || drawingDoc === null;
   el<HTMLButtonElement>("#drawingPdf").disabled = mode !== "drawing" || drawingDoc === null;
+  el<HTMLElement>("#drawingBaseField").hidden = mode !== "drawing";
+  const baseSel = el<HTMLSelectElement>("#drawingBase");
+  if (baseSel.value !== drawingBaseView) baseSel.value = drawingBaseView;
   on("#cParallel", lines.length === 2 && selection.size === 2);
   on("#cPerp", lines.length === 2 && selection.size === 2);
   on("#cSymmetric", points.length === 2 && lines.length === 1 && selection.size === 3);
@@ -1907,6 +1922,36 @@ function fitSketchView(): void {
 // Режимы и инструменты
 // ---------------------------------------------------------------------------
 
+/** Пересборка чертежа из текущего тела с выбранной базой главного вида. */
+function rebuildDrawingDoc(): void {
+  if (!currentMeshData || modelExportBlock) return;
+  const m = kernel.measure(currentMeshData);
+  drawingDoc = buildDrawing(
+    currentMeshData,
+    {
+      name: "Деталь",
+      material: MATERIALS[material]?.name ?? "",
+      massG: (m.volume / 1000) * (MATERIALS[material]?.density ?? 1),
+      author: "—",
+      date: new Date().toISOString().slice(0, 10)
+    },
+    drawingBaseView
+  );
+  renderDrawingCanvas();
+  const baseNames: Record<BaseViewId, string> = {
+    front: "спереди",
+    back: "сзади",
+    left: "слева",
+    right: "справа",
+    top: "сверху",
+    bottom: "снизу"
+  };
+  setStatus(
+    `Чертёж построен: база главного вида — ${baseNames[drawingBaseView]}, три вида по ГОСТ 2.305, масштаб ${drawingDoc?.scaleLabel ?? "1:1"}. «DXF чертежа» — экспорт, ESC — к модели.`,
+    "ok"
+  );
+}
+
 function setMode(next: "model" | "sketch" | "drawing"): void {
   if (mode === next) return;
   mode = next;
@@ -1927,15 +1972,7 @@ function setMode(next: "model" | "sketch" | "drawing"): void {
       hintEl.textContent = modeHint("model");
       return;
     }
-    const m = kernel.measure(currentMeshData);
-    drawingDoc = buildDrawing(currentMeshData, {
-      name: "Деталь",
-      material: MATERIALS[material]?.name ?? "",
-      massG: (m.volume / 1000) * (MATERIALS[material]?.density ?? 1),
-      author: "—",
-      date: new Date().toISOString().slice(0, 10)
-    });
-    renderDrawingCanvas();
+    rebuildDrawingDoc();
   }
   syncVisibility();
   if (mode === "sketch") fitSketchView();
@@ -4411,6 +4448,13 @@ el<HTMLButtonElement>("#save").addEventListener("click", saveProject);
 el<HTMLButtonElement>("#exportDxf").addEventListener("click", exportDxf);
 el<HTMLButtonElement>("#modeDrawing").addEventListener("click", () => setMode("drawing"));
 el<HTMLButtonElement>("#drawingDxf").addEventListener("click", exportDrawingDxf);
+el<HTMLSelectElement>("#drawingBase").addEventListener("change", () => {
+  if (mode !== "drawing") return;
+  drawingBaseView = el<HTMLSelectElement>("#drawingBase").value as BaseViewId;
+  if (!currentMeshData || modelExportBlock) return;
+  rebuildDrawingDoc();
+});
+
 el<HTMLButtonElement>("#drawingPdf").addEventListener("click", exportDrawingPdf);
 el<HTMLButtonElement>("#importDxf").addEventListener("click", () => dxfInput.click());
 dxfInput.addEventListener("change", async () => {
