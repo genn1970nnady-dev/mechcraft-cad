@@ -2248,6 +2248,33 @@ check("изометрия: выступ на ближней грани виде�
     const distF = Math.hypot(tipF[0] - dt.views.front.cx, tipF[1] - dt.views.front.cy);
     check("Ø-вынос: база «сверху» — окружности в главном виде", Math.abs(distF - rsF) < 0.05,
       `${distF.toFixed(2)} vs ${rsF.toFixed(2)}`);
+
+    // Глубина глухого отверстия в тексте выноса: «Ø8 гл.5»; сквозное — без гл.
+    const dhBlind = buildDrawing(dzHole.mesh, {}, "front", false, [{ x: 30, y: 20, r: 4, depth: 5 }]);
+    check("Ø-вынос: глухое отверстие — «Ø8 гл.5»",
+      dhBlind.dims[2].text.text === "Ø8 гл.5", dhBlind.dims[2].text.text);
+    const dhThrough = buildDrawing(dzHole.mesh, {}, "front", false, [{ x: 30, y: 20, r: 4 }]);
+    check("Ø-вынос: сквозное — «Ø8» без глубины",
+      dhThrough.dims[2].text.text === "Ø8", dhThrough.dims[2].text.text);
+
+    // R-вынос дуги: стрелка в якорь (точка на дуге), лидер наружу от центра.
+    const dArc = buildDrawing(dzHole.mesh, {}, "front", false, [], [
+      { ax: 45, ay: 20, cx: 35, cy: 20, r: 10 }
+    ]);
+    const arcDim = dArc.dims.find(d => d.text.text === "R10");
+    check("R-вынос: текст R10 в размерах",
+      arcDim !== undefined, JSON.stringify(dArc.dims.map(d => d.text.text)));
+    if (arcDim) {
+      const tipA = arcDim.lines[0].a;
+      const ex = dArc.views.top.cx + (45 - 30) * dArc.views.top.s;
+      const ey = dArc.views.top.cy + (20 - 20) * dArc.views.top.s;
+      check("R-вынос: стрелка в якорь дуги (проекция точки на дуге)",
+        Math.abs(tipA[0] - ex) < 0.05 && Math.abs(tipA[1] - ey) < 0.05,
+        `${tipA[0].toFixed(2)},${tipA[1].toFixed(2)} vs ${ex.toFixed(2)},${ey.toFixed(2)}`);
+      const dxOut = arcDim.lines[0].b[0] - tipA[0];
+      check("R-вынос: лидер направлен наружу от центра дуги", dxOut > 0, `dx=${dxOut.toFixed(2)}`);
+      check("R-вынос: две линии (лидер + полка)", arcDim.lines.length === 2);
+    }
   }
 }
 

@@ -1935,24 +1935,56 @@ function rebuildDrawingDoc(): void {
   // Отверстия для диаметральных выносов: узлы hole + круги внутренних
   // контуров эскиза и эскиза выреза (для вращения контуры не годятся —
   // они вращаются, а не проецируются окружностями).
-  const holes: Array<{ x: number; y: number; r: number }> = [];
+  const holes: Array<{ x: number; y: number; r: number; depth?: number }> = [];
   const holeSeen = new Set<string>();
-  const pushHole = (x: number, y: number, r: number): void => {
+  const pushHole = (x: number, y: number, r: number, depth?: number): void => {
     const k = `${x.toFixed(2)}_${y.toFixed(2)}_${r.toFixed(2)}`;
     if (!holeSeen.has(k)) {
       holeSeen.add(k);
-      holes.push({ x, y, r });
+      holes.push({ x, y, r, ...(depth && depth > 0 ? { depth } : {}) });
     }
   };
+  const cutDepthNow = currentOp() === "revolve" ? 0 : cutDepthParam();
   for (const n of graph.nodes) {
     if (n.kind !== "hole" || n.suppressed) continue;
     try {
       const hp = holeParamsOf(n);
-      pushHole(hp.x, hp.y, hp.d / 2);
+      pushHole(hp.x, hp.y, hp.d / 2, hp.depth);
     } catch {
       // отверстие с некорректными параметрами — вынос не ставим
     }
   }
+  // R-выносы дуг эскиза: центр и радиус из трёх точек (a, m на дуге, b).
+  const arcs: Array<{ ax: number; ay: number; cx: number; cy: number; r: number }> = [];
+  const arcSeen = new Set<string>();
+  const pushArc = (ax: number, ay: number, cx: number, cy: number, r: number): void => {
+    const k = `${ax.toFixed(2)}_${ay.toFixed(2)}_${r.toFixed(2)}`;
+    if (!arcSeen.has(k)) {
+      arcSeen.add(k);
+      arcs.push({ ax, ay, cx, cy, r });
+    }
+  };
+  const collectArcs = (): void => {
+    for (const arc of sketch.arcs ?? []) {
+      const pa = findPoint(sketch, arc.a);
+      const pm = findPoint(sketch, arc.m);
+      const pb = findPoint(sketch, arc.b);
+      if (!pa || !pm || !pb) continue;
+      const d = 2 * (pa.x * (pm.y - pb.y) + pm.x * (pb.y - pa.y) + pb.x * (pa.y - pm.y));
+      if (Math.abs(d) < 1e-9) continue; // вырожденная дуга
+      const ux =
+        ((pa.x * pa.x + pa.y * pa.y) * (pm.y - pb.y) +
+          (pm.x * pm.x + pm.y * pm.y) * (pb.y - pa.y) +
+          (pb.x * pb.x + pb.y * pb.y) * (pa.y - pm.y)) / d;
+      const uy =
+        ((pa.x * pa.x + pa.y * pa.y) * (pb.x - pm.x) +
+          (pm.x * pm.x + pm.y * pm.y) * (pa.x - pb.x) +
+          (pb.x * pb.x + pb.y * pb.y) * (pm.x - pa.x)) / d;
+      const r = Math.hypot(pm.x - ux, pm.y - uy);
+      if (r > 1e-6 && Number.isFinite(r)) pushArc(pm.x, pm.y, ux, uy, r);
+    }
+  };
+  collectArcs();
   if (currentOp() !== "revolve") {
     // Круги внутренних контуров: extractProfileLoops возвращает круги первыми
     // (порядок не «внешний первым»), поэтому внешний контур определяем по
@@ -1979,8 +2011,12 @@ function rebuildDrawingDoc(): void {
     if (sketchCut) {
       const { loops: cutLoops } = extractProfileLoops(sketchCut);
       for (const l of cutLoops) {
-        if (l.kind === "circle") pushHole(l.center[0], l.center[1], l.r);
+        if (l.kind === "circle") pushHole(l.center[0], l.center[1], l.r, cutDepthNow);
       }
+      const savedSketch = sketch;
+      sketch = sketchCut;
+      collectArcs();
+      sketch = savedSketch;
     }
   }
   drawingDoc = buildDrawing(
@@ -1994,7 +2030,8 @@ function rebuildDrawingDoc(): void {
     },
     drawingBaseView,
     drawingIsoEnabled,
-    holes
+    holes,
+    arcs
   );
   renderDrawingCanvas();
   (window as unknown as { __drawingDoc?: unknown }).__drawingDoc = drawingDoc;

@@ -95,10 +95,21 @@ export interface DimItem {
   text: TextItem;
 }
 
-/** Отверстие для диаметрального выноса: центр в эскизных XY и радиус, мм модели. */
+/** Отверстие для диаметрального выноса: центр в эскизных XY, радиус и глубина (мм модели). */
 export interface HoleDim {
   x: number;
   y: number;
+  r: number;
+  /** Глубина глухого отверстия/кармана; 0 или undefined — сквозное. */
+  depth?: number;
+}
+
+/** Радиусный вынос дуги контура: якорь на дуге, центр и радиус, мм модели. */
+export interface ArcDim {
+  ax: number;
+  ay: number;
+  cx: number;
+  cy: number;
   r: number;
 }
 
@@ -465,7 +476,8 @@ export function buildDrawing(
   info: TitleBlockInfo = {},
   baseView: BaseViewId = "front",
   iso = false,
-  holes: HoleDim[] = []
+  holes: HoleDim[] = [],
+  arcs: ArcDim[] = []
 ): DrawingDoc {
   const edges = extractFeatureEdges(rotateMeshForBase(mesh, baseView));
   let diag = 1;
@@ -586,9 +598,9 @@ export function buildDrawing(
   }
   // Диаметральные выносы «Ød»: отверстие проецируется окружностью в тот вид,
   // чья ось «к наблюдателю» совпадает с осью отверстия (после поворота базы).
-  if (holes.length > 0) {
+  if (holes.length > 0 || arcs.length > 0) {
     const rot = BASE_ROTATIONS[baseView];
-    const faceOn: Record<ViewId, Array<{ hx: number; hy: number; r: number }>> = {
+    const faceOn: Record<ViewId, Array<{ hx: number; hy: number; r: number; depth?: number }>> = {
       front: [], top: [], left: []
     };
     for (const h of holes) {
@@ -598,46 +610,98 @@ export function buildDrawing(
       for (const view of ["front", "top", "left"] as ViewId[]) {
         if (Math.abs(dot3(VIEW_AXES[view].w, n)) > 0.999) {
           const [u, v] = uv(view, c);
-          faceOn[view].push({ hx: u, hy: v, r: h.r });
+          faceOn[view].push({ hx: u, hy: v, r: h.r, depth: h.depth });
           break;
         }
       }
     }
-    const addCallouts = (
-      list: Array<{ hx: number; hy: number; r: number }>,
+    const pushCallout = (
       bb: { cu: number; cv: number },
       cx: number,
-      cy: number
+      cy: number,
+      hx: number,
+      hy: number,
+      tipx: number,
+      tipy: number,
+      outx: number,
+      outy: number,
+      text: string
     ): void => {
-      list.forEach((h, i) => {
-        const sx = cx + (h.hx - bb.cu) * scale;
-        const sy = cy + (h.hy - bb.cv) * scale;
-        const rs = h.r * scale;
-        // Лидер под 45° к окружности, полка 16 мм; направление чередуется,
-        // чтобы выносы соседних отверстий не накладывались.
-        const dir = i % 2 === 0 ? 1 : -1;
-        const tipx = sx + dir * rs * Math.SQRT1_2;
-        const tipy = sy + rs * Math.SQRT1_2;
-        const kx = tipx + dir * 8;
-        const ky = tipy + 8;
-        dims.push({
-          lines: [
-            { a: [tipx, tipy], b: [kx, ky] },
-            { a: [kx, ky], b: [kx + dir * 16, ky] }
-          ],
-          text: {
-            x: kx + dir * 1,
-            y: ky + 2,
-            size: 5,
-            text: `Ø${dimValue(2 * h.r)}`,
-            align: dir === 1 ? "left" : "right"
-          }
-        });
+      const sx = cx + (hx - bb.cu) * scale;
+      const sy = cy + (hy - bb.cv) * scale;
+      const tipx2 = sx + (tipx - hx) * scale;
+      const tipy2 = sy + (tipy - hy) * scale;
+      const kx = tipx2 + outx * 8;
+      const ky = tipy2 + outy * 8;
+      const sdir = outx >= 0 ? 1 : -1;
+      dims.push({
+        lines: [
+          { a: [tipx2, tipy2], b: [kx, ky] },
+          { a: [kx, ky], b: [kx + sdir * 16, ky] }
+        ],
+        text: {
+          x: kx + sdir * 1,
+          y: ky + 2,
+          size: 5,
+          text,
+          align: sdir === 1 ? "left" : "right"
+        }
       });
     };
-    if (faceOn.front.length > 0) addCallouts(faceOn.front, bf, cf.cx, cf.cy);
-    if (faceOn.top.length > 0) addCallouts(faceOn.top, bt, ct.cx, ct.cy);
-    if (faceOn.left.length > 0) addCallouts(faceOn.left, bl, cl.cx, cl.cy);
+    faceOn.front.forEach((h, i) => {
+      const dir = i % 2 === 0 ? 1 : -1;
+      pushCallout(
+        bf, cf.cx, cf.cy, h.hx, h.hy,
+        h.hx + dir * h.r * Math.SQRT1_2, h.hy + h.r * Math.SQRT1_2,
+        dir * Math.SQRT1_2, Math.SQRT1_2,
+        `Ø${dimValue(2 * h.r)}${h.depth && h.depth > 0 ? ` гл.${dimValue(h.depth)}` : ""}`
+      );
+    });
+    faceOn.top.forEach((h, i) => {
+      const dir = i % 2 === 0 ? 1 : -1;
+      pushCallout(
+        bt, ct.cx, ct.cy, h.hx, h.hy,
+        h.hx + dir * h.r * Math.SQRT1_2, h.hy + h.r * Math.SQRT1_2,
+        dir * Math.SQRT1_2, Math.SQRT1_2,
+        `Ø${dimValue(2 * h.r)}${h.depth && h.depth > 0 ? ` гл.${dimValue(h.depth)}` : ""}`
+      );
+    });
+    faceOn.left.forEach((h, i) => {
+      const dir = i % 2 === 0 ? 1 : -1;
+      pushCallout(
+        bl, cl.cx, cl.cy, h.hx, h.hy,
+        h.hx + dir * h.r * Math.SQRT1_2, h.hy + h.r * Math.SQRT1_2,
+        dir * Math.SQRT1_2, Math.SQRT1_2,
+        `Ø${dimValue(2 * h.r)}${h.depth && h.depth > 0 ? ` гл.${dimValue(h.depth)}` : ""}`
+      );
+    });
+    // R-выносы дуг: стрелка — в сам якорь (точка на дуге), лидер наружу
+    // по радиальному направлению.
+    for (const a of arcs) {
+      if (!(a.r > 0)) continue;
+      const c = rot([a.ax, a.ay, 0]);
+      const n = rot([0, 0, 1]);
+      for (const view of ["front", "top", "left"] as ViewId[]) {
+        if (Math.abs(dot3(VIEW_AXES[view].w, n)) > 0.999) {
+          const [u, v] = uv(view, c);
+          const bbv = view === "front" ? bf : view === "top" ? bt : bl;
+          const cvx = view === "front" ? cf.cx : view === "top" ? ct.cx : cl.cx;
+          const cvy = view === "front" ? cf.cy : view === "top" ? ct.cy : cl.cy;
+          // Наружное направление дуги: от центра дуги к якорю (центр дуги
+          // лежит в XY-плоскости до поворота; после поворота проекция центра
+          // смещается тем же преобразованием).
+          const cc = rot([a.cx, a.cy, 0]);
+          const [uc, vc] = uv(view, cc);
+          let dx = u - uc;
+          let dy = v - vc;
+          const dl = Math.hypot(dx, dy) || 1;
+          dx /= dl;
+          dy /= dl;
+          pushCallout(bbv, cvx, cvy, u, v, u, v, dx, dy, `R${dimValue(a.r)}`);
+          break;
+        }
+      }
+    }
   }
   const place = (
     segs: Seg2[],
