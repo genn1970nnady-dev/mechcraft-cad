@@ -509,6 +509,8 @@ with sync_playwright() as p:
     else:
         check("IGES-файл прочитан", False, "файл недоступен")
 
+
+
     # Вращение + активный вырез: статус (вырез применяется) и поле скругления
     page.click("#opRevolve")
     page.wait_for_timeout(2500)
@@ -678,7 +680,10 @@ with sync_playwright() as p:
     # ── Дуги эскиза ────────────────────────────────────────────────
     # Рисование дуги: инструмент «Дуга», 3 клика (начало → конец → изгиб).
     page.click("#new")
-    page.wait_for_timeout(500)
+    page.wait_for_function(
+        "() => (document.getElementById('status')?.textContent || '').includes('Новый проект')",
+        timeout=20000,
+    )
     page.click("#modeSketch")
     page.wait_for_timeout(400)
     page.click('button[data-tool="arc"]')
@@ -1337,6 +1342,44 @@ with sync_playwright() as p:
     check("направляющая: удаление", "Направляющая удалена" in st_g4, st_g4[:140])
     tree_g4 = page.text_content("#tree") or ""
     check("направляющая: узла больше нет", "Направляющая 1" not in tree_g4, tree_g4[:140])
+    # Экспорт STL по кнопке (бинарный, тесселяция OCCT) + объём по треугольникам
+    stl_btn = page.locator("#exportStl")
+    check("кнопка «Экспорт STL» в тулбаре", stl_btn.count() == 1)
+    with page.expect_download(timeout=120000) as dls:
+        stl_btn.click()
+    dls_val = dls.value
+    check(
+        "STL скачан (part или loft по режиму)",
+        dls_val.suggested_filename in ("mechcraft-part.stl", "mechcraft-loft.stl"),
+        f"suggested={dls_val.suggested_filename}",
+    )
+    sp = dls_val.path()
+    if sp:
+        import struct
+        raw = open(sp, "rb").read()
+        check("STL: заголовок ≥84 байт", len(raw) >= 84, f"{len(raw)} Б")
+        check("STL: заголовок MechCraft", raw[:9] == b"MechCraft", repr(raw[:9]))
+        (ntri,) = struct.unpack("<I", raw[80:84])
+        check("STL: треугольники есть", ntri > 0, f"{ntri}")
+        stl_vol = 0.0
+        for t in range(ntri):
+            off = 84 + t * 50
+            vals = struct.unpack("<9f", raw[off + 12:off + 48])
+            ax, ay, az, bx, by, bz, cx, cy, cz = vals
+            stl_vol += (
+                ax * (by * cz - bz * cy)
+                - ay * (bx * cz - bz * cx)
+                + az * (bx * cy - by * cx)
+            ) / 6
+        stl_vol = abs(stl_vol)
+        ro_v = volume_of(page.text_content("#readout") or "")
+        check(
+            "STL: объём совпадает с телом (±5%)",
+            ro_v is not None and abs(stl_vol - ro_v) / ro_v < 0.05,
+            f"stl={stl_vol:.1f} тело={ro_v}",
+        )
+    else:
+        check("STL-файл прочитан", False, "файл недоступен")
     mobile_page = browser.new_page(viewport={"width": 1440, "height": 900})
     mobile_page.add_init_script("""window.MechCraftAndroid = { save: (name, mime, data) => { window.__saved = {name, mime, data}; } };""")
     mobile_page.goto(URL, wait_until="networkidle")

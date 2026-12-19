@@ -2646,6 +2646,64 @@ check("лофт: вырожденный контур → отказ", lfThrew, "
   check("направляющие + промежуточные сечения → отказ", gThrew, "throw");
 }
 
+// STL-экспорт (бинарный, тесселяция OCCT)
+{
+  const stlInfo = bytes => {
+    const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const n = dv.getUint32(80, true);
+    let vol = 0;
+    let xmin = Infinity;
+    for (let t = 0; t < n; t++) {
+      const off = 84 + t * 50;
+      // 9 координат: 3 вершины по 3 float32 (шаг 4 байта)
+      const v = [];
+      for (let vi = 0; vi < 9; vi++) v.push(dv.getFloat32(off + 12 + vi * 4, true));
+      const [ax, ay, az, bx, by, bz, cx, cy, cz] = v;
+      vol += (ax * (by * cz - bz * cy) - ay * (bx * cz - bz * cx) + az * (bx * cy - by * cx)) / 6;
+      for (const X of [ax, bx, cx]) if (X < xmin) xmin = X;
+    }
+    return { n, vol: Math.abs(vol), xmin, size: bytes.byteLength };
+  };
+  const rect = { kind: "polygon", points: [[0, 0], [20, 0], [20, 20], [0, 20]] };
+  const stlBox = lfKernel.exportStl([rect], [], 10, {});
+  const info = stlInfo(stlBox);
+  check("STL призма: 12 треугольников, объём 4000±0.5, размер 684 Б",
+    info.n === 12 && Math.abs(info.vol - 4000) < 0.5 && info.size === 684,
+    `n=${info.n} vol=${info.vol.toFixed(2)} size=${info.size}`);
+
+  const stlFil = lfKernel.exportStl([rect], [], 10, { fillet: 3 });
+  const infoFil = stlInfo(stlFil);
+  check("STL скругление r3: объём между 3600 и 4000",
+    infoFil.vol > 3600 && infoFil.vol < 4000, `vol=${infoFil.vol.toFixed(1)}`);
+
+  const stlE = lfKernel.exportStl([rect], [], 10, { fillet: 3, filletEdges: [0, 4] });
+  const infoE = stlInfo(stlE);
+  check("STL выбранные рёбра: объём между полным скруглением и базой",
+    infoE.vol > infoFil.vol && infoE.vol < info.vol, `vol=${infoE.vol.toFixed(1)}`);
+
+  const cylProf = { kind: "polygon", points: [[0, 0], [15, 0], [15, 10], [0, 10]] };
+  const stlRev = lfKernel.exportStl([cylProf], [], 15, { revolve: { axis: "x", angleDeg: 360 } });
+  const infoRev = stlInfo(stlRev);
+  check("STL вращение (цилиндр r10 h15): ±2% от 4712.39",
+    Math.abs(infoRev.vol - 4712.39) / 4712.39 < 0.02, `vol=${infoRev.vol.toFixed(1)}`);
+
+  const stlG = lfKernel.exportStl([], [], 10, {
+    loft: { bottom: rect, top: rect, guides: [{ plane: "xz", points: [[0, 0], [-4, 5], [0, 10]] }] }
+  });
+  const infoG = stlInfo(stlG);
+  check("STL лофт с направляющей: выгиб x ≈ −3.6±0.6",
+    Math.abs(infoG.xmin - -3.64) < 0.6, `xmin=${infoG.xmin.toFixed(2)}`);
+
+  const stepTxt = lfKernel.exportStep([rect], [], 10, {});
+  const stlImp = lfKernel.exportImportedStl(stepTxt, "step");
+  const infoImp = stlInfo(stlImp);
+  check("STL из импорта STEP: объём 4000±0.5",
+    Math.abs(infoImp.vol - 4000) < 0.5, `vol=${infoImp.vol.toFixed(2)}`);
+
+  const head = new TextDecoder().decode(stlBox.slice(0, 9));
+  check("STL заголовок MechCraft", head === "MechCraft", head);
+}
+
 // ---------------------------------------------------------------------------
 console.log("13. Свободная перестройка цепочек (moveFeatureTo, reorderChain)");
 // ---------------------------------------------------------------------------

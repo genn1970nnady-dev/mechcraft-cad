@@ -76,6 +76,7 @@ app.innerHTML = `
         <button id="stl" class="primary">Экспорт STL</button>
         <button id="exportStep" title="Экспорт тела в STEP (B-rep, OCCT, мм)">Экспорт STEP</button>
         <button id="exportIges" title="Экспорт тела в IGES (B-rep, OCCT, мм)">Экспорт IGES</button>
+        <button id="exportStl" title="Экспорт тела в бинарный STL (тесселяция OCCT, мм) — для 3D-печати">Экспорт STL</button>
         <button id="drawingDxf" title="Экспорт чертежа в DXF (мм, слои VISIBLE/HIDDEN/FRAME/TITLE)" disabled>DXF чертежа</button>
         <button id="drawingPdf" title="Экспорт чертежа в векторный PDF (A4 альбомный, мм → pt, штриховые скрытые линии)" disabled>PDF чертежа</button>
         <input id="fileInput" type="file" accept=".json,application/json">
@@ -3076,9 +3077,11 @@ function newProject(): void {
   syncDepthInput();
   renderAll();
   syncVisibility();
-  setStatus("Новый проект. Предыдущий можно вернуть кнопкой отмены. Нарисуйте контур в режиме эскиза.");
   renderReadout();
   commitHistory();
+  // Статус — последним: финальный commitHistory не должен затирать
+  // понятное сообщение сырым счётчиком истории.
+  setStatus("Новый проект. Предыдущий можно вернуть кнопкой отмены. Нарисуйте контур в режиме эскиза.");
 }
 
 function applyProject(doc: ProjectDoc, migratedFrom?: number): void {
@@ -4465,6 +4468,70 @@ el<HTMLButtonElement>("#exportStep").addEventListener("click", () => {
     setStatus(`STEP экспортирован: ${kb} КБ.`, "ok");
   } catch (err) {
     setStatus(err instanceof Error ? err.message : "Ошибка STEP-экспорта", "error");
+  }
+});
+
+el<HTMLButtonElement>("#exportStl").addEventListener("click", () => {
+  if (!mayExportModel()) return;
+  try {
+    const importNode = graph.nodes.find(n => n.kind === "import");
+    if (importNode && !importNode.suppressed) {
+      const fmt = String(importNode.parameters.format) === "iges" ? "iges" : "step";
+      const src = String(importNode.parameters.source ?? "");
+      const bytes = kernel.exportImportedStl(src, fmt);
+      download(new Blob([bytes.buffer as ArrayBuffer], { type: "model/stl" }), "mechcraft-part.stl");
+      const kb = Math.max(1, Math.round(bytes.length / 1024));
+      setStatus(`STL экспортирован (из импорта): ${kb} КБ, треугольников: ${new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(80, true)}.`, "ok");
+      return;
+    }
+    const { loops } = extractProfileLoops(sketchBase);
+    if (loops.length === 0) {
+      setStatus("Нет контура для STL-экспорта.", "error");
+      return;
+    }
+    if (currentOp() === "loft") {
+      if (!sketchCut) {
+        throw new Error("Для экспорта лофта нужен верхний профиль — нарисуйте контур в Эскизе 2");
+      }
+      const { loops: loftTop } = extractProfileLoops(sketchCut);
+      if (loftTop.length === 0) {
+        throw new Error("Верхний профиль лофта пуст — нарисуйте замкнутый контур в Эскизе 2");
+      }
+      const bytes = kernel.exportStl([], [], extrudeDepth(), {
+        loft: {
+          bottom: loops[0],
+          top: loftTop[0],
+          sections: activeSections()
+            .filter(x => !x.node.suppressed)
+            .map(x => {
+              const { loops: secL } = extractProfileLoops(x.e.sketch);
+              if (secL.length === 0) {
+                throw new Error(`Сечение «${x.node.label}» пусто — экспорт невозможен`);
+              }
+              return { loop: secL[0], z: sectionZOf(x.node.id) };
+            }),
+          ...(currentLoftGuides().length > 0 ? { guides: currentLoftGuides() } : {})
+        }
+      });
+      download(new Blob([bytes.buffer as ArrayBuffer], { type: "model/stl" }), "mechcraft-loft.stl");
+      const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      setStatus(`STL лофт экспортирован (тесселяция OCCT): ${Math.max(1, Math.round(bytes.length / 1024))} КБ, треугольников: ${dv.getUint32(80, true)}.`, "ok");
+      return;
+    }
+    const { specs: cutSpecs, loops: cutLoops } = currentCuts();
+    const baseLoops = currentOp() === "revolve" ? [...loops, ...throughHoleLoops()] : loops;
+    const bytes = kernel.exportStl(baseLoops, cutLoops, extrudeDepth(), {
+      fillet: filletParam(),
+      chamfer: chamferParam(),
+      ...(currentOp() === "revolve" ? { revolve: revolveParam() } : {}),
+      ...(currentOp() !== "revolve" && cutSpecs.length > 0 ? { cuts: cutSpecs } : {}),
+      ...(filletEdgesParam().length > 0 ? { filletEdges: filletEdgesParam() } : {})
+    });
+    download(new Blob([bytes.buffer as ArrayBuffer], { type: "model/stl" }), "mechcraft-part.stl");
+    const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    setStatus(`STL экспортирован: ${Math.max(1, Math.round(bytes.length / 1024))} КБ, треугольников: ${dv.getUint32(80, true)}.`, "ok");
+  } catch (err) {
+    setStatus(err instanceof Error ? err.message : "Ошибка STL-экспорта", "error");
   }
 });
 

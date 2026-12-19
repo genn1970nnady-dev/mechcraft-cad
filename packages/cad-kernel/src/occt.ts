@@ -918,6 +918,100 @@ export function occtImportMeshText(text: string, format: "step" | "iges"): MeshD
 }
 
 /** Импортированное тело → текст STEP/IGES (roundtrip-экспорт). */
+/**
+ * Меш OCCT-тесселяции → бинарный STL (мм, little-endian): 80-байтовый
+ * заголовок, uint32 число треугольников, по 50 байт на треугольник
+ * (нормаль + 3 вершины float32 + uint16 атрибут). Нормали — по граням.
+ */
+export function occtMeshToStl(
+  mesh: MeshData,
+  name = "MechCraft CAD 1.2 Parametric Core"
+): Uint8Array {
+  const idx = mesh.indices;
+  const pos = mesh.positions;
+  const nTri = Math.floor(idx.length / 3);
+  const out = new ArrayBuffer(84 + nTri * 50);
+  const dv = new DataView(out);
+  const header = name.slice(0, 39);
+  for (let i = 0; i < header.length; i++) dv.setUint8(i, header.charCodeAt(i));
+  dv.setUint32(80, nTri, true);
+  let off = 84;
+  for (let t = 0; t < nTri; t++) {
+    const a = idx[t * 3] * 3;
+    const b = idx[t * 3 + 1] * 3;
+    const c = idx[t * 3 + 2] * 3;
+    const ax = pos[a], ay = pos[a + 1], az = pos[a + 2];
+    const bx = pos[b], by = pos[b + 1], bz = pos[b + 2];
+    const cx = pos[c], cy = pos[c + 1], cz = pos[c + 2];
+    const e1x = bx - ax, e1y = by - ay, e1z = bz - az;
+    const e2x = cx - ax, e2y = cy - ay, e2z = cz - az;
+    let nx = e1y * e2z - e1z * e2y;
+    let ny = e1z * e2x - e1x * e2z;
+    let nz = e1x * e2y - e1y * e2x;
+    const len = Math.hypot(nx, ny, nz) || 1;
+    nx /= len; ny /= len; nz /= len;
+    dv.setFloat32(off, nx, true);
+    dv.setFloat32(off + 4, ny, true);
+    dv.setFloat32(off + 8, nz, true);
+    dv.setFloat32(off + 12, ax, true);
+    dv.setFloat32(off + 16, ay, true);
+    dv.setFloat32(off + 20, az, true);
+    dv.setFloat32(off + 24, bx, true);
+    dv.setFloat32(off + 28, by, true);
+    dv.setFloat32(off + 32, bz, true);
+    dv.setFloat32(off + 36, cx, true);
+    dv.setFloat32(off + 40, cy, true);
+    dv.setFloat32(off + 44, cz, true);
+    dv.setUint16(off + 48, 0, true);
+    off += 50;
+  }
+  return new Uint8Array(out);
+}
+
+/** Тесселяция солида → бинарный STL. */
+function occtWriteStl(O: Occt, T: TrashFn, shape: any): Uint8Array {
+  return occtMeshToStl(occtTessellate(O, T, shape));
+}
+
+/** Призма → бинарный STL (все опции призмы: вырезы, скругления, фаски). */
+export function occtBuildStl(
+  rings: Ring[],
+  depth: number,
+  cutRings: Ring[][] | null,
+  fillet: number,
+  cutDepth = 0,
+  chamfer = 0,
+  cutDepths?: number[],
+  filletEdges?: number[] | null
+): Uint8Array {
+  return occtBuildWith(
+    { kind: "prism", rings, depth, cutDepth, cutDepths },
+    cutRings,
+    fillet,
+    chamfer,
+    occtWriteStl,
+    filletEdges
+  );
+}
+
+/** Тело вращения → бинарный STL. */
+export function occtBuildRevolveStl(
+  rings: Ring[],
+  axis: "x" | "y",
+  angleDeg: number,
+  cutRings: Ring[][] | null,
+  fillet: number,
+  chamfer = 0,
+  filletEdges?: number[] | null
+): Uint8Array {
+  return occtBuildWith({ kind: "revolve", rings, axis, angleDeg }, cutRings, fillet, chamfer, occtWriteStl, filletEdges);
+}
+
+/** Лофт (N сечений с z-позициями) → бинарный STL через ThruSections. */
+export function occtBuildLoftStl(sections: Array<{ ring: Ring; z: number }>): Uint8Array {
+  return occtBuildWith({ kind: "loft", sections }, null, 0, 0, occtWriteStl);
+}
+
 export function occtExportImportedText(
   text: string,
   format: "step" | "iges",
@@ -927,4 +1021,9 @@ export function occtExportImportedText(
     const shape = occtImportShape(O, T, text, format);
     return out === "step" ? occtWriteStep(O, T, shape) : occtWriteIges(O, T, shape);
   });
+}
+
+/** Импортированное тело (STEP/IGES-текст) → бинарный STL. */
+export function occtExportImportedStl(text: string, format: "step" | "iges"): Uint8Array {
+  return withOcct((O, T) => occtWriteStl(O, T, occtImportShape(O, T, text, format)));
 }

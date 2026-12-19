@@ -28,14 +28,18 @@ import {
   occtBuildSolid,
   occtBuildStep,
   occtBuildIges,
+  occtBuildStl,
   occtBuildLoftStep,
   occtBuildLoftIges,
+  occtBuildLoftStl,
   occtListEdgePolylines,
   occtBuildRevolveSolid,
   occtBuildRevolveStep,
   occtBuildRevolveIges,
+  occtBuildRevolveStl,
   occtImportMeshText,
   occtExportImportedText,
+  occtExportImportedStl,
   occtModule,
 } from "./occt.js";
 export { initOcct, occtReady, occtModule };
@@ -236,6 +240,18 @@ export interface CadKernel {
   importShapeText(text: string, format: "step" | "iges"): ExtrudeResult;
   /** Импортированное тело → текст STEP/IGES (roundtrip-экспорт). */
   exportImported(text: string, format: "step" | "iges", out: "step" | "iges"): string;
+  /**
+   * Бинарный STL (мм) из текущего тела: призма/вращение/лофт с теми же
+   * опциями, что и STEP-экспорт (вырезы, скругления, фаски, направляющие).
+   */
+  exportStl(
+    baseLoops: ProfileLoop[],
+    cutLoops: ProfileLoop[],
+    depth: number,
+    options?: ExportStepOptions
+  ): Uint8Array;
+  /** Импортированное тело (STEP/IGES-текст) → бинарный STL. */
+  exportImportedStl(text: string, format: "step" | "iges"): Uint8Array;
 }
 
 const CIRCLE_SEGMENTS = 64;
@@ -779,8 +795,8 @@ function runExport(
   cutLoops: ProfileLoop[],
   depth: number,
   options: ExportStepOptions | undefined,
-  kind: "step" | "iges" | "edges"
-): string | number[][][] {
+  kind: "step" | "iges" | "edges" | "stl"
+): string | number[][][] | Uint8Array {
       if (Number(options?.taperDeg ?? 0) > 0) {
         throw new Error(
           `${kind.toUpperCase()}-экспорт при конусности не поддерживается — экспортируйте без сужения`
@@ -788,9 +804,11 @@ function runExport(
       }
       if (!occtReady()) {
         throw new Error(
-          kind === "step"
-            ? "STEP-экспорт требует OCCT-движок — OCCT не загружен"
-            : "IGES-экспорт требует OCCT-движок — OCCT не загружен"
+          kind === "iges"
+            ? "IGES-экспорт требует OCCT-движок — OCCT не загружен"
+            : kind === "stl"
+              ? "STL-экспорт требует OCCT-движок — OCCT не загружен"
+              : "STEP-экспорт требует OCCT-движок — OCCT не загружен"
         );
       }
       const loftSpec = options?.loft;
@@ -842,6 +860,7 @@ function runExport(
         if (kind === "edges") {
           return occtListEdgePolylines({ kind: "loft", sections }, null);
         }
+        if (kind === "stl") return occtBuildLoftStl(sections);
         return kind === "step"
           ? occtBuildLoftStep(sections)
           : occtBuildLoftIges(sections);
@@ -908,6 +927,17 @@ function runExport(
             tools.length > 0 ? tools : null
           );
         }
+        if (kind === "stl") {
+          return occtBuildRevolveStl(
+            rawRings,
+            rv.axis,
+            rv.angleDeg,
+            tools.length > 0 ? tools : null,
+            fillet,
+            chamfer,
+            filletEdges
+          );
+        }
         return kind === "step"
           ? occtBuildRevolveStep(
               rawRings,
@@ -940,6 +970,18 @@ function runExport(
         return occtListEdgePolylines(
           { kind: "prism", rings: rawRings, depth },
           expTools.length > 0 ? expTools : null
+        );
+      }
+      if (kind === "stl") {
+        return occtBuildStl(
+          rawRings,
+          depth,
+          expTools.length > 0 ? expTools : null,
+          fillet,
+          cutDepth,
+          chamfer,
+          expDepths,
+          filletEdges
         );
       }
       return kind === "step"
@@ -1397,6 +1439,22 @@ export function createLocalKernel(): CadKernel {
       options?: ExportStepOptions
     ): string {
       return runExport(baseLoops, cutLoops, depth, options, "iges") as string;
+    },
+
+    exportStl(
+      baseLoops: ProfileLoop[],
+      cutLoops: ProfileLoop[],
+      depth: number,
+      options?: ExportStepOptions
+    ): Uint8Array {
+      return runExport(baseLoops, cutLoops, depth, options, "stl") as Uint8Array;
+    },
+
+    exportImportedStl(text: string, format: "step" | "iges"): Uint8Array {
+      if (!occtReady()) {
+        throw new Error("STL-экспорт требует OCCT-движок — OCCT не загружен");
+      }
+      return occtExportImportedStl(text, format === "iges" ? "iges" : "step");
     },
 
     listBodyEdges(
