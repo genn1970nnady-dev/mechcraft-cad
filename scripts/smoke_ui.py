@@ -1757,6 +1757,24 @@ with sync_playwright() as p:
     check("размеры: слой DIMENSION в DXF", "\nDIMENSION\n" in dxf_dim.replace("\r\n", "\n"), "слой")
     check("размеры: текст 900 в DXF", "\n1\n900\n" in dxf_dim.replace("\r\n", "\n"), "текст 900")
     check("размеры: Ø-вынос отверстия в DXF (%%c16)", "\n1\n%%c16\n" in dxf_dim.replace("\r\n", "\n"), "%%c16")
+
+    # Пользовательский масштаб: 1:1 для панели 900×2000 не помещается —
+    # зажим по ряду ГОСТ вниз до 1:20 с предупреждением; PDF экспортируется.
+    check("чертёж: селектор масштаба виден", page.is_visible("#drawingScaleField"))
+    check("чертёж: масштаб по умолчанию — авто", page.input_value("#drawingScale") == "auto")
+    page.select_option("#drawingScale", "1")
+    page.wait_for_timeout(700)
+    st_scale = page.text_content("#status") or ""
+    check("чертёж: зажим масштаба с предупреждением",
+          "запрошен 1:1 — не помещается" in st_scale and "масштаб 1:20" in st_scale, st_scale[:200])
+    with page.expect_download(timeout=60000) as dl:
+        page.click("#drawingPdf")
+    check("чертёж: PDF со зажатым масштабом", open(dl.value.path(), "rb").read(5) == b"%PDF-", "pdf")
+    page.select_option("#drawingScale", "auto")
+    page.wait_for_timeout(700)
+    st_auto = page.text_content("#status") or ""
+    check("чертёж: возврат к авто без предупреждения",
+          "масштаб 1:20" in st_auto and "не помещается" not in st_auto, st_auto[:200])
     page.click("#modeModel")
     page.wait_for_timeout(400)
     check("чертёж: селектор базы скрыт в модели", not page.is_visible("#drawingBaseField"))

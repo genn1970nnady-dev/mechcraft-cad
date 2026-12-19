@@ -141,6 +141,8 @@ export interface DrawingDoc {
   views: Record<ViewId, DrawingView> & { iso?: DrawingView };
   /** Габаритные размеры главного вида (ширина и высота в мм модели). */
   dims: DimItem[];
+  /** true — запрошенный масштаб не поместился и уменьшен по ряду ГОСТ. */
+  scaleClamped?: boolean;
   /** Всего рёбер признаков в модели. */
   edgeCount: number;
 }
@@ -457,7 +459,9 @@ const SCALE_ROW = [2, 1, 0.5, 0.4, 0.25, 0.2, 0.1, 0.05, 0.04, 0.025, 0.02, 0.01
 
 function scaleLabel(s: number): string {
   if (s >= 1 - 1e-9) return `${Math.round(s)}:1`;
-  return `1:${Math.round(1 / s)}`;
+  // 100/s через округление: 1/0.4 = 2.4999… в double, надо «1:2.5», не «1:2».
+  const inv = Math.round(100 / s) / 100;
+  return `1:${Number.isInteger(inv) ? inv : inv.toFixed(1)}`;
 }
 
 /**
@@ -477,7 +481,8 @@ export function buildDrawing(
   baseView: BaseViewId = "front",
   iso = false,
   holes: HoleDim[] = [],
-  arcs: ArcDim[] = []
+  arcs: ArcDim[] = [],
+  scaleOverride: number | null = null
 ): DrawingDoc {
   const edges = extractFeatureEdges(rotateMeshForBase(mesh, baseView));
   let diag = 1;
@@ -535,13 +540,30 @@ export function buildDrawing(
   const fitH = areaY1 - areaY0;
   const sFit = totalW > 0 && totalH > 0 ? Math.min(fitW / totalW, fitH / totalH) : 1;
   let scale = SCALE_ROW[0];
-  for (const s of SCALE_ROW) {
-    if (s <= sFit + 1e-9) {
-      scale = s;
-      break;
+  let scaleClamped = false;
+  if (scaleOverride !== null && SCALE_ROW.includes(scaleOverride)) {
+    // Явный масштаб пользователя; если не помещается — вниз по ряду ГОСТ.
+    scale = scaleOverride;
+    const fits = (v: number): boolean =>
+      totalW * v <= fitW + 1e-9 && totalH * v <= fitH + 1e-9;
+    if (!fits(scale)) {
+      for (const s of SCALE_ROW) {
+        if (s < scale && fits(s)) {
+          scale = s;
+          break;
+        }
+      }
+      scaleClamped = true;
     }
+  } else {
+    for (const s of SCALE_ROW) {
+      if (s <= sFit + 1e-9) {
+        scale = s;
+        break;
+      }
+    }
+    if (sFit < SCALE_ROW[SCALE_ROW.length - 1]) scale = SCALE_ROW[SCALE_ROW.length - 1];
   }
-  if (sFit < SCALE_ROW[SCALE_ROW.length - 1]) scale = SCALE_ROW[SCALE_ROW.length - 1];
   const usedW = totalW * scale;
   const clusterX0 = areaX0 + (fitW - usedW) / 2;
   const clusterTop = areaY1;
@@ -831,6 +853,7 @@ export function buildDrawing(
     sheetH: SHEET_H,
     scale,
     scaleLabel: scaleLabel(scale),
+    scaleClamped,
     frame,
     title: { lines: tl, texts },
     views,

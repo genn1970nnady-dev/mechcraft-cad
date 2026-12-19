@@ -2276,6 +2276,36 @@ check("изометрия: выступ на ближней грани виде�
       check("R-вынос: две линии (лидер + полка)", arcDim.lines.length === 2);
     }
   }
+
+  // Пользовательский масштаб: явное значение из ряда ГОСТ, зажим вниз с флагом.
+  check("масштаб: dzTiny 1:1 по запросу (авто дал бы 2:1)",
+    buildDrawing(dzTiny.mesh, {}, "front", false, [], [], 1).scaleLabel === "1:1" &&
+    buildDrawing(dzTiny.mesh, {}, "front", false, [], [], 1).scaleClamped === false);
+  check("масштаб: dzHole 1:2 по запросу, без зажима",
+    buildDrawing(dzHole.mesh, {}, "front", false, [], [], 0.5).scaleLabel === "1:2" &&
+    buildDrawing(dzHole.mesh, {}, "front", false, [], [], 0.5).scaleClamped === false);
+  {
+    const dzClamped = buildDrawing(dzBig.mesh, {}, "front", false, [], [], 2);
+    check("масштаб: dzBig 2:1 не помещается → зажат до 1:4 с флагом",
+      dzClamped.scaleLabel === "1:4" && dzClamped.scaleClamped === true,
+      `${dzClamped.scaleLabel} clamped=${dzClamped.scaleClamped}`);
+    const inF = (seg) => seg.a[0] >= 19.9 && seg.a[0] <= 292.1 && seg.a[1] >= 4.9 && seg.a[1] <= 205.1 &&
+      seg.b[0] >= 19.9 && seg.b[0] <= 292.1 && seg.b[1] >= 4.9 && seg.b[1] <= 205.1;
+    const okDims = dzClamped.dims.flatMap(d => d.lines).every(inF);
+    check("масштаб: зажатый чертёж весь в рамке (виды и размеры)", inFrame(dzClamped) && okDims);
+  }
+  {
+    // sFit между 0.5 и 0.4 → авто выбирает 0.4, подпись должна быть «1:2.5».
+    const dz25 = kernel.extrudeProfile(
+      [{ kind: "polygon", points: [[0, 0], [550, 0], [550, 20], [0, 20]] }],
+      20
+    );
+    check("масштаб: подпись 1:2.5 корректна (fix Math.round(2.5)=3)",
+      buildDrawing(dz25.mesh, {}).scaleLabel === "1:2.5",
+      buildDrawing(dz25.mesh, {}).scaleLabel);
+  }
+  check("масштаб: переопределение вне ряда игнорируется (авто)",
+    buildDrawing(dzBox.mesh, {}, "front", false, [], [], 0.7).scaleLabel === buildDrawing(dzBox.mesh, {}).scaleLabel);
 }
 
 const tbDraw = dzHoleDraw.title;

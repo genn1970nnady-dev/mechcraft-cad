@@ -91,6 +91,23 @@ app.innerHTML = `
             <option value="bottom">Снизу</option>
           </select>
         </label>
+        <label id="drawingScaleField" title="Масштаб чертежа из ряда ГОСТ 2.302. «Авто» — подбор по листу. Если явный масштаб не помещается, он уменьшается по ряду с предупреждением" hidden>Масштаб
+          <select id="drawingScale">
+            <option value="auto">Авто</option>
+            <option value="2">2:1</option>
+            <option value="1">1:1</option>
+            <option value="0.5">1:2</option>
+            <option value="0.4">1:2.5</option>
+            <option value="0.25">1:4</option>
+            <option value="0.2">1:5</option>
+            <option value="0.1">1:10</option>
+            <option value="0.05">1:20</option>
+            <option value="0.04">1:25</option>
+            <option value="0.025">1:40</option>
+            <option value="0.02">1:50</option>
+            <option value="0.01">1:100</option>
+          </select>
+        </label>
         <label id="drawingIsoField" title="Добавить прямоугольную изометрию по ГОСТ 2.317 (наблюдатель в октанте +X+Y+Z) четвёртым видом" hidden><input type="checkbox" id="drawingIso"> Изометрия</label>
         <input id="fileInput" type="file" accept=".json,application/json">
       </div>
@@ -305,6 +322,8 @@ viewport.appendChild(renderer.domElement);
 let drawingBaseView: BaseViewId = "front";
 /** Изометрия (ГОСТ 2.317) четвёртым видом на чертеже; по умолчанию выключена. */
 let drawingIsoEnabled = false;
+/** Явный масштаб чертежа (ряд ГОСТ 2.302); null — авто-подбор по листу. */
+let drawingScaleOverride: number | null = null;
 const drawingCanvas = document.createElement("canvas");
 drawingCanvas.id = "drawingCanvas";
 drawingCanvas.style.cssText = "position:absolute;inset:0;display:none;z-index:1";
@@ -1537,6 +1556,10 @@ function updateActionButtons(): void {
   el<HTMLButtonElement>("#drawingPdf").disabled = mode !== "drawing" || drawingDoc === null;
   el<HTMLElement>("#drawingBaseField").hidden = mode !== "drawing";
   el<HTMLElement>("#drawingIsoField").hidden = mode !== "drawing";
+  el<HTMLElement>("#drawingScaleField").hidden = mode !== "drawing";
+  const scaleSel = el<HTMLSelectElement>("#drawingScale");
+  const scaleVal = drawingScaleOverride === null ? "auto" : String(drawingScaleOverride);
+  if (scaleSel.value !== scaleVal) scaleSel.value = scaleVal;
   const baseSel = el<HTMLSelectElement>("#drawingBase");
   if (baseSel.value !== drawingBaseView) baseSel.value = drawingBaseView;
   const isoBox = el<HTMLInputElement>("#drawingIso");
@@ -1928,6 +1951,11 @@ function fitSketchView(): void {
 // Режимы и инструменты
 // ---------------------------------------------------------------------------
 
+/** Подпись явного масштаба (для предупреждения о зажиме). */
+function drawingScaleLabel(v: number): string {
+  return v >= 1 - 1e-9 ? `${Math.round(v)}:1` : `1:${Math.round(100 / v) / 100}`;
+}
+
 /** Пересборка чертежа из текущего тела с выбранной базой главного вида. */
 function rebuildDrawingDoc(): void {
   if (!currentMeshData || modelExportBlock) return;
@@ -2031,10 +2059,15 @@ function rebuildDrawingDoc(): void {
     drawingBaseView,
     drawingIsoEnabled,
     holes,
-    arcs
+    arcs,
+    drawingScaleOverride
   );
   renderDrawingCanvas();
   (window as unknown as { __drawingDoc?: unknown }).__drawingDoc = drawingDoc;
+  const clampNote =
+    drawingDoc?.scaleClamped && drawingScaleOverride !== null
+      ? ` (запрошен ${drawingScaleLabel(drawingScaleOverride)} — не помещается)`
+      : "";
   const baseNames: Record<BaseViewId, string> = {
     front: "спереди",
     back: "сзади",
@@ -2044,7 +2077,7 @@ function rebuildDrawingDoc(): void {
     bottom: "снизу"
   };
   setStatus(
-    `Чертёж построен: база главного вида — ${baseNames[drawingBaseView]}, три вида по ГОСТ 2.305${drawingIsoEnabled ? " + изометрия ГОСТ 2.317" : ""}, масштаб ${drawingDoc?.scaleLabel ?? "1:1"}. «DXF чертежа» — экспорт, ESC — к модели.`,
+    `Чертёж построен: база главного вида — ${baseNames[drawingBaseView]}, три вида по ГОСТ 2.305${drawingIsoEnabled ? " + изометрия ГОСТ 2.317" : ""}, масштаб ${drawingDoc?.scaleLabel ?? "1:1"}${clampNote}. «DXF чертежа» — экспорт, ESC — к модели.`,
     "ok"
   );
 }
@@ -2088,7 +2121,7 @@ function setMode(next: "model" | "sketch" | "drawing"): void {
               ? "Направляющая лофта: ломаная отрезками; вертикальная ось эскиза — высота детали (z)."
               : "Режим эскиза: рисуйте, выбирайте точки и накладывайте ограничения."
         : mode === "drawing"
-          ? `Чертёж построен: база главного вида — ${({ front: "спереди", back: "сзади", left: "слева", right: "справа", top: "сверху", bottom: "снизу" } as Record<BaseViewId, string>)[drawingBaseView]}, три вида по ГОСТ 2.305${drawingIsoEnabled ? " + изометрия ГОСТ 2.317" : ""}, масштаб ${drawingDoc?.scaleLabel ?? "1:1"}. «DXF чертежа» — экспорт, ESC — к модели.`
+          ? `Чертёж построен: база главного вида — ${({ front: "спереди", back: "сзади", left: "слева", right: "справа", top: "сверху", bottom: "снизу" } as Record<BaseViewId, string>)[drawingBaseView]}, три вида по ГОСТ 2.305${drawingIsoEnabled ? " + изометрия ГОСТ 2.317" : ""}, масштаб ${drawingDoc?.scaleLabel ?? "1:1"}${drawingDoc?.scaleClamped && drawingScaleOverride !== null ? ` (запрошен ${drawingScaleLabel(drawingScaleOverride)} — не помещается)` : ""}. «DXF чертежа» — экспорт, ESC — к модели.`
           : "Режим 3D: изменяйте размеры справа — тело пересоберётся."
     );
   }
@@ -4582,6 +4615,14 @@ el<HTMLSelectElement>("#drawingBase").addEventListener("change", () => {
 el<HTMLInputElement>("#drawingIso").addEventListener("change", () => {
   if (mode !== "drawing") return;
   drawingIsoEnabled = el<HTMLInputElement>("#drawingIso").checked;
+  if (!currentMeshData || modelExportBlock) return;
+  rebuildDrawingDoc();
+});
+
+el<HTMLSelectElement>("#drawingScale").addEventListener("change", () => {
+  if (mode !== "drawing") return;
+  const raw = el<HTMLSelectElement>("#drawingScale").value;
+  drawingScaleOverride = raw === "auto" ? null : Number(raw);
   if (!currentMeshData || modelExportBlock) return;
   rebuildDrawingDoc();
 });
