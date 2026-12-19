@@ -158,6 +158,8 @@ export interface ExportStepOptions extends ExtrudeOptions {
    * при экспорте каждый контур становится инструментом своей глубины.
    */
   cuts?: CutSpec[];
+  /** STL: true — ASCII-текст (крупнее, читается редактором); false/undefined — бинарный. */
+  stlAscii?: boolean;
 }
 
 export interface CadKernel {
@@ -259,7 +261,7 @@ export interface CadKernel {
     options?: ExportStepOptions
   ): Uint8Array;
   /** Импортированное тело (STEP/IGES-текст) → бинарный STL. */
-  exportImportedStl(text: string, format: "step" | "iges"): Uint8Array;
+  exportImportedStl(text: string, format: "step" | "iges", ascii?: boolean): Uint8Array;
 }
 
 const CIRCLE_SEGMENTS = 64;
@@ -610,6 +612,10 @@ export function profileGuideColumns(
 /** Ресемпл замкнутого кольца до m точек с равным шагом по длине дуги. */
 function resampleLoop(ring: Array<[number, number]>, m: number): Array<[number, number]> {
   const n = ring.length;
+  // Тождество при m=n: равнодуговое перераспределение теряло углы контура,
+  // не попавшие на сетку k·per/n (прямоугольник 20×10 превращался в ромб
+  // площадью 150 вместо 200 — лофт/экспорт искажали тело на четверть объёма).
+  if (m === n) return ring;
   const segLens: number[] = [];
   let per = 0;
   for (let i = 0; i < n; i++) {
@@ -892,7 +898,7 @@ function runExport(
         if (kind === "edges") {
           return occtListEdgePolylines({ kind: "loft", sections }, null);
         }
-        if (kind === "stl") return occtBuildLoftStl(sections);
+        if (kind === "stl") return occtBuildLoftStl(sections, options?.stlAscii === true);
         return kind === "step"
           ? occtBuildLoftStep(sections)
           : occtBuildLoftIges(sections);
@@ -979,7 +985,8 @@ function runExport(
             fillet,
             chamfer,
             filletEdges,
-            revDepths
+            revDepths,
+            options?.stlAscii === true
           );
         }
         return kind === "step"
@@ -1027,7 +1034,8 @@ function runExport(
           cutDepth,
           chamfer,
           expDepths,
-          filletEdges
+          filletEdges,
+          options?.stlAscii === true
         );
       }
       return kind === "step"
@@ -1496,11 +1504,11 @@ export function createLocalKernel(): CadKernel {
       return runExport(baseLoops, cutLoops, depth, options, "stl") as Uint8Array;
     },
 
-    exportImportedStl(text: string, format: "step" | "iges"): Uint8Array {
+    exportImportedStl(text: string, format: "step" | "iges", ascii?: boolean): Uint8Array {
       if (!occtReady()) {
         throw new Error("STL-экспорт требует OCCT-движок — OCCT не загружен");
       }
-      return occtExportImportedStl(text, format === "iges" ? "iges" : "step");
+      return occtExportImportedStl(text, format === "iges" ? "iges" : "step", ascii === true);
     },
 
     listBodyEdges(

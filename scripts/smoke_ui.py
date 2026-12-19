@@ -1386,6 +1386,8 @@ with sync_playwright() as p:
     tree_g4 = page.text_content("#tree") or ""
     check("направляющая: узла больше нет", "Направляющая 1" not in tree_g4, tree_g4[:140])
     # Экспорт STL по кнопке (бинарный, тесселяция OCCT) + объём по треугольникам
+    stl_bin_ntri = None
+    stl_bin_vol = None
     stl_btn = page.locator("#exportStl")
     check("кнопка «Экспорт STL» в тулбаре", stl_btn.count() == 1)
     with page.expect_download(timeout=120000) as dls:
@@ -1421,8 +1423,51 @@ with sync_playwright() as p:
             ro_v is not None and abs(stl_vol - ro_v) / ro_v < 0.05,
             f"stl={stl_vol:.1f} тело={ro_v}",
         )
+        stl_bin_ntri = ntri
+        stl_bin_vol = stl_vol
     else:
         check("STL-файл прочитан", False, "файл недоступен")
+
+    # ASCII-STL: чекбокс → текстовый «solid…endsolid», те же треугольники,
+    # тот же объём; статус помечает ASCII; после — чекбокс снят.
+    check("STL: чекбокс ASCII есть и по умолчанию снят",
+          page.is_visible("#stlAsciiField") and not page.is_checked("#stlAscii"))
+    page.check("#stlAscii")
+    page.wait_for_timeout(300)
+    with page.expect_download(timeout=120000) as dlsa:
+        page.click("#exportStl")
+    da = dlsa.value
+    spa = da.path()
+    check("ASCII-STL: скачан", spa is not None, str(spa))
+    if spa:
+        import struct as _st
+        text = open(spa, "rb").read().decode("ascii", errors="replace")
+        check("ASCII-STL: начинается с solid", text.startswith("solid "), repr(text[:12]))
+        check("ASCII-STL: endsolid в конце",
+              text.rstrip().splitlines()[-1].startswith("endsolid"), repr(text[-40:]))
+        n_fac = text.count("facet normal")
+        check("ASCII-STL: треугольников как в бинарном",
+              stl_bin_ntri is not None and n_fac == stl_bin_ntri,
+              f"ascii={n_fac} bin={stl_bin_ntri}")
+        vol_a = 0.0
+        cur = []
+        for line in text.splitlines():
+            t = line.strip()
+            if t.startswith("vertex "):
+                cur.append([float(x) for x in t[7:].split()])
+                if len(cur) == 3:
+                    (ax, ay, az), (bx, by, bz), (cx, cy, cz) = cur
+                    vol_a += (ax * (by * cz - bz * cy) - ay * (bx * cz - bz * cx)
+                              + az * (bx * cy - by * cx)) / 6
+                    cur = []
+        vol_a = abs(vol_a)
+        check("ASCII-STL: объём совпадает с бинарным (±0.1%)",
+              stl_bin_vol is not None and abs(vol_a - stl_bin_vol) / stl_bin_vol < 0.001,
+              f"ascii={vol_a:.1f} bin={stl_bin_vol:.1f}")
+        st_a = page.text_content("#status") or ""
+        check("ASCII-STL: статус помечает ASCII", "ASCII" in st_a, st_a[:160])
+    page.uncheck("#stlAscii")
+    page.wait_for_timeout(300)
     mobile_page = browser.new_page(viewport={"width": 1440, "height": 900})
     mobile_page.add_init_script("""window.MechCraftAndroid = { save: (name, mime, data) => { window.__saved = {name, mime, data}; } };""")
     mobile_page.goto(URL, wait_until="networkidle")

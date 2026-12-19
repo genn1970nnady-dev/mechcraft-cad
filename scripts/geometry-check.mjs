@@ -866,6 +866,66 @@ if (occtReady()) {
     cuts: [{ loop: boxA, depth: 3 }]
   });
   check("вращение: STL-экспорт с карманом не пуст", stlBlind.byteLength > 1000, `${stlBlind.byteLength} байт`);
+
+  // ASCII-STL: опция stlAscii — валидный «solid…endsolid», то же число
+  // треугольников, что у бинарного, объём по вершинам сходится с телом.
+  const parseAsciiStl = bytes => {
+    const text = new TextDecoder().decode(bytes);
+    if (!text.startsWith("solid ")) return null;
+    const tris = [];
+    let cur = [];
+    for (const raw of text.split("\n")) {
+      const line = raw.trim();
+      if (line.startsWith("vertex ")) {
+        const [x, y, z] = line.slice(7).trim().split(/\s+/).map(Number);
+        cur.push([x, y, z]);
+        if (cur.length === 3) {
+          tris.push(cur);
+          cur = [];
+        }
+      }
+    }
+    return text.includes("endsolid") ? tris : null;
+  };
+  const asciiVol = tris =>
+    Math.abs(tris.reduce((acc, [A, B, C]) =>
+      acc + (A[0]*(B[1]*C[2]-C[1]*B[2]) - A[1]*(B[0]*C[2]-C[0]*B[2]) + A[2]*(B[0]*C[1]-C[0]*B[1])) / 6, 0));
+  const binCount = bytes => new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(80, true);
+
+  const prAsc = { kind: "polygon", points: [[0, 0], [20, 0], [20, 10], [0, 10]] };
+  const ascPrism = revKernel.exportStl([prAsc], [boxA], 20, { cuts: [{ loop: boxA, depth: 3 }], stlAscii: true });
+  const ascPrismTris = parseAsciiStl(ascPrism);
+  check("ASCII-STL: призма — валидный solid", Array.isArray(ascPrismTris) && ascPrismTris.length > 0, `${ascPrism.byteLength} байт`);
+  const ascPrismBin = revKernel.exportStl([prAsc], [boxA], 20, { cuts: [{ loop: boxA, depth: 3 }] });
+  check("ASCII-STL: призма — треугольников как в бинарном", ascPrismTris && ascPrismTris.length === binCount(ascPrismBin), `asc=${ascPrismTris?.length} bin=${binCount(ascPrismBin)}`);
+  const vAscPrism = ascPrismTris ? asciiVol(ascPrismTris) : 0;
+  check("ASCII-STL: призма с карманом ≈ 3988", Math.abs(vAscPrism - 3988) / 3988 < 0.005, vAscPrism.toFixed(2));
+
+  const ascRev = revKernel.exportStl([prBlind], [], 1, { revolve: { axis: "x", angleDeg: 360 }, stlAscii: true });
+  const ascRevTris = parseAsciiStl(ascRev);
+  const vAscRev = ascRevTris ? asciiVol(ascRevTris) : 0;
+  check("ASCII-STL: вращение — цилиндр ≈ 6283.19", Math.abs(vAscRev - 6283.185) / 6283.185 < 0.005, vAscRev.toFixed(2));
+
+  const ascLoft = revKernel.exportStl([], [], 10, {
+    stlAscii: true,
+    loft: { bottom: { kind: "polygon", points: [[0, 0], [20, 0], [20, 10], [0, 10]] }, top: { kind: "polygon", points: [[0, 0], [20, 0], [20, 10], [0, 10]] } }
+  });
+  const ascLoftTris = parseAsciiStl(ascLoft);
+  const vAscLoft = ascLoftTris ? asciiVol(ascLoftTris) : 0;
+  check("ASCII-STL: лофт одинаковых прямоугольников ≈ 2000", Math.abs(vAscLoft - 2000) / 2000 < 0.01, vAscLoft.toFixed(2));
+
+  // Регрессия resampleLoop(m=n): лофт одинаковых прямоугольников (углы не на
+  // равнодуговой сетке) — призма 4000, а не искажённый ромб-1500.
+  const rectL = { kind: "polygon", points: [[0, 0], [20, 0], [20, 10], [0, 10]] };
+  const vJsRect = revKernel.measure(revKernel.loftProfile(rectL, rectL, 10).mesh).volume;
+  check("лофт одинаковых прямоугольников: призма 2000 (JS)", Math.abs(vJsRect - 2000) / 2000 < 0.005, vJsRect.toFixed(2));
+  const stepRect = revKernel.exportStep([rectL], [], 10, { loft: { bottom: rectL, top: rectL } });
+  const rtRect = revKernel.importShapeText(stepRect, "step");
+  const vRtRect = revKernel.measure(rtRect.mesh).volume;
+  check("лофт одинаковых прямоугольников: STEP-roundtrip ≈ 2000", Math.abs(vRtRect - 2000) / 2000 < 0.01, vRtRect.toFixed(2));
+
+  const binDefault = revKernel.exportStl([prAsc], [], 20);
+  check("ASCII-STL: без опции — бинарный заголовок", binDefault[0] === 0x4d && binDefault[80 + 0] !== undefined && !(new TextDecoder().decode(binDefault.slice(0, 6)) === "solid "), "заголовок MechCraft сохранён");
 } else {
   check("вращение: карманные вырезы (OCCT)", false, "OCCT не инициализирован");
 }

@@ -1012,8 +1012,53 @@ export function occtMeshToStl(
 }
 
 /** Тесселяция солида → бинарный STL. */
-function occtWriteStl(O: Occt, T: TrashFn, shape: any): Uint8Array {
-  return occtMeshToStl(occtTessellate(O, T, shape));
+/** Число с ≤6 знаками после точки, без хвостовых нулей (единый формат ASCII-STL). */
+function stlAsciiNum(v: number): string {
+  let s = v.toFixed(6);
+  s = s.replace(/(\.\d*?)0+$/, "$1").replace(/\.$/, "");
+  return s === "-0" ? "0" : s;
+}
+
+/** Меш → ASCII-STL («solid … endfacet … endsolid») — читается текстовым редактором и диффами. */
+export function occtMeshToStlAscii(
+  mesh: MeshData,
+  name = "MechCraft CAD 1.2 Parametric Core"
+): Uint8Array {
+  const idx = mesh.indices;
+  const pos = mesh.positions;
+  const nTri = Math.floor(idx.length / 3);
+  const safe = name.replace(/[^\x20-\x7e]/g, " ").trim() || "mesh";
+  const f = stlAsciiNum;
+  const lines: string[] = [`solid ${safe}`];
+  for (let t = 0; t < nTri; t++) {
+    const a = idx[t * 3] * 3;
+    const b = idx[t * 3 + 1] * 3;
+    const c = idx[t * 3 + 2] * 3;
+    const ax = pos[a], ay = pos[a + 1], az = pos[a + 2];
+    const bx = pos[b], by = pos[b + 1], bz = pos[b + 2];
+    const cx = pos[c], cy = pos[c + 1], cz = pos[c + 2];
+    const e1x = bx - ax, e1y = by - ay, e1z = bz - az;
+    const e2x = cx - ax, e2y = cy - ay, e2z = cz - az;
+    let nx = e1y * e2z - e1z * e2y;
+    let ny = e1z * e2x - e1x * e2z;
+    let nz = e1x * e2y - e1y * e2x;
+    const len = Math.hypot(nx, ny, nz) || 1;
+    nx /= len; ny /= len; nz /= len;
+    lines.push(`  facet normal ${f(nx)} ${f(ny)} ${f(nz)}`);
+    lines.push("    outer loop");
+    lines.push(`      vertex ${f(ax)} ${f(ay)} ${f(az)}`);
+    lines.push(`      vertex ${f(bx)} ${f(by)} ${f(bz)}`);
+    lines.push(`      vertex ${f(cx)} ${f(cy)} ${f(cz)}`);
+    lines.push("    endloop");
+    lines.push("  endfacet");
+  }
+  lines.push(`endsolid ${safe}`);
+  return new TextEncoder().encode(lines.join("\n") + "\n");
+}
+
+function occtWriteStl(O: Occt, T: TrashFn, shape: any, ascii = false): Uint8Array {
+  const mesh = occtTessellate(O, T, shape);
+  return ascii ? occtMeshToStlAscii(mesh) : occtMeshToStl(mesh);
 }
 
 /** Призма → бинарный STL (все опции призмы: вырезы, скругления, фаски). */
@@ -1025,14 +1070,15 @@ export function occtBuildStl(
   cutDepth = 0,
   chamfer = 0,
   cutDepths?: number[],
-  filletEdges?: number[] | null
+  filletEdges?: number[] | null,
+  ascii = false
 ): Uint8Array {
   return occtBuildWith(
     { kind: "prism", rings, depth, cutDepth, cutDepths },
     cutRings,
     fillet,
     chamfer,
-    occtWriteStl,
+    (O, T, shape) => occtWriteStl(O, T, shape, ascii),
     filletEdges
   );
 }
@@ -1046,21 +1092,31 @@ export function occtBuildRevolveStl(
   fillet: number,
   chamfer = 0,
   filletEdges?: number[] | null,
-  cutDepths?: number[] | null
+  cutDepths?: number[] | null,
+  ascii = false
 ): Uint8Array {
   return occtBuildWith(
     { kind: "revolve", rings, axis, angleDeg, cutDepths: cutDepths ?? undefined },
     cutRings,
     fillet,
     chamfer,
-    occtWriteStl,
+    (O, T, shape) => occtWriteStl(O, T, shape, ascii),
     filletEdges
   );
 }
 
 /** Лофт (N сечений с z-позициями) → бинарный STL через ThruSections. */
-export function occtBuildLoftStl(sections: Array<{ ring: Ring; z: number }>): Uint8Array {
-  return occtBuildWith({ kind: "loft", sections }, null, 0, 0, occtWriteStl);
+export function occtBuildLoftStl(
+  sections: Array<{ ring: Ring; z: number }>,
+  ascii = false
+): Uint8Array {
+  return occtBuildWith(
+    { kind: "loft", sections },
+    null,
+    0,
+    0,
+    (O, T, shape) => occtWriteStl(O, T, shape, ascii)
+  );
 }
 
 export function occtExportImportedText(
@@ -1075,6 +1131,10 @@ export function occtExportImportedText(
 }
 
 /** Импортированное тело (STEP/IGES-текст) → бинарный STL. */
-export function occtExportImportedStl(text: string, format: "step" | "iges"): Uint8Array {
-  return withOcct((O, T) => occtWriteStl(O, T, occtImportShape(O, T, text, format)));
+export function occtExportImportedStl(
+  text: string,
+  format: "step" | "iges",
+  ascii = false
+): Uint8Array {
+  return withOcct((O, T) => occtWriteStl(O, T, occtImportShape(O, T, text, format), ascii));
 }

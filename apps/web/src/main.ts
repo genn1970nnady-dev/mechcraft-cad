@@ -77,7 +77,8 @@ app.innerHTML = `
         <button id="stl" class="primary">Экспорт STL</button>
         <button id="exportStep" title="Экспорт тела в STEP (B-rep, OCCT, мм)">Экспорт STEP</button>
         <button id="exportIges" title="Экспорт тела в IGES (B-rep, OCCT, мм)">Экспорт IGES</button>
-        <button id="exportStl" title="Экспорт тела в бинарный STL (тесселяция OCCT, мм) — для 3D-печати">Экспорт STL</button>
+        <button id="exportStl" title="Экспорт тела в STL (тесселяция OCCT, мм) — для 3D-печати">Экспорт STL</button>
+        <label id="stlAsciiField" title="ASCII-STL: текстовый формат — читается редактором и диффами, крупнее бинарного в ~5 раз. Снят — бинарный STL" class="tbloption"><input type="checkbox" id="stlAscii"> ASCII</label>
         <button id="drawingDxf" title="Экспорт чертежа в DXF (мм, слои VISIBLE/HIDDEN/FRAME/TITLE)" disabled>DXF чертежа</button>
         <button id="drawingPdf" title="Экспорт чертежа в векторный PDF (A4 альбомный, мм → pt, штриховые скрытые линии)" disabled>PDF чертежа</button>
         <input id="fileInput" type="file" accept=".json,application/json">
@@ -249,6 +250,7 @@ const filletField = el<HTMLDivElement>("#filletField");
 const filletInput = el<HTMLInputElement>("#fillet");
 const cutDepthField = el<HTMLDivElement>("#cutDepthField");
 const cutDepthInput = el<HTMLInputElement>("#cutDepth");
+const stlAsciiInput = el<HTMLInputElement>("#stlAscii");
 const holeField = el<HTMLDivElement>("#holeField");
 const holeList = el<HTMLDivElement>("#holeList");
 const patternList = el<HTMLDivElement>("#patternList");
@@ -4527,10 +4529,14 @@ el<HTMLButtonElement>("#exportStl").addEventListener("click", () => {
     if (importNode && !importNode.suppressed) {
       const fmt = String(importNode.parameters.format) === "iges" ? "iges" : "step";
       const src = String(importNode.parameters.source ?? "");
-      const bytes = kernel.exportImportedStl(src, fmt);
+      const ascii = stlAsciiInput.checked;
+      const bytes = kernel.exportImportedStl(src, fmt, ascii);
       download(new Blob([bytes.buffer as ArrayBuffer], { type: "model/stl" }), "mechcraft-part.stl");
       const kb = Math.max(1, Math.round(bytes.length / 1024));
-      setStatus(`STL экспортирован (из импорта): ${kb} КБ, треугольников: ${new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(80, true)}.`, "ok");
+      const tri = ascii
+        ? (new TextDecoder().decode(bytes).match(/facet normal/g) ?? []).length
+        : new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(80, true);
+      setStatus(`STL (${ascii ? "ASCII" : "бинарный"}) экспортирован (из импорта): ${kb} КБ, треугольников: ${tri}.`, "ok");
       return;
     }
     const { loops } = extractProfileLoops(sketchBase);
@@ -4546,7 +4552,9 @@ el<HTMLButtonElement>("#exportStl").addEventListener("click", () => {
       if (loftTop.length === 0) {
         throw new Error("Верхний профиль лофта пуст — нарисуйте замкнутый контур в Эскизе 2");
       }
+      const ascii = stlAsciiInput.checked;
       const bytes = kernel.exportStl([], [], extrudeDepth(), {
+        stlAscii: ascii,
         loft: {
           bottom: loops[0],
           top: loftTop[0],
@@ -4563,14 +4571,18 @@ el<HTMLButtonElement>("#exportStl").addEventListener("click", () => {
         }
       });
       download(new Blob([bytes.buffer as ArrayBuffer], { type: "model/stl" }), "mechcraft-loft.stl");
-      const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-      setStatus(`STL лофт экспортирован (тесселяция OCCT): ${Math.max(1, Math.round(bytes.length / 1024))} КБ, треугольников: ${dv.getUint32(80, true)}.`, "ok");
+      const tri = ascii
+        ? (new TextDecoder().decode(bytes).match(/facet normal/g) ?? []).length
+        : new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(80, true);
+      setStatus(`STL (${ascii ? "ASCII" : "бинарный"}) лофт экспортирован (тесселяция OCCT): ${Math.max(1, Math.round(bytes.length / 1024))} КБ, треугольников: ${tri}.`, "ok");
       return;
     }
     const { specs: cutSpecs, loops: cutLoops } =
       currentOp() === "revolve" ? revolveCutArgs() : currentCuts();
     const baseLoops = currentOp() === "revolve" ? [...loops, ...throughHoleLoops()] : loops;
+    const ascii = stlAsciiInput.checked;
     const bytes = kernel.exportStl(baseLoops, cutLoops, extrudeDepth(), {
+      stlAscii: ascii,
       fillet: filletParam(),
       chamfer: chamferParam(),
       ...(currentOp() === "revolve" ? { revolve: revolveParam() } : {}),
@@ -4578,8 +4590,10 @@ el<HTMLButtonElement>("#exportStl").addEventListener("click", () => {
       ...(filletEdgesParam().length > 0 ? { filletEdges: filletEdgesParam() } : {})
     });
     download(new Blob([bytes.buffer as ArrayBuffer], { type: "model/stl" }), "mechcraft-part.stl");
-    const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    setStatus(`STL экспортирован: ${Math.max(1, Math.round(bytes.length / 1024))} КБ, треугольников: ${dv.getUint32(80, true)}.`, "ok");
+    const tri = ascii
+      ? (new TextDecoder().decode(bytes).match(/facet normal/g) ?? []).length
+      : new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(80, true);
+    setStatus(`STL (${ascii ? "ASCII" : "бинарный"}) экспортирован: ${Math.max(1, Math.round(bytes.length / 1024))} КБ, треугольников: ${tri}.`, "ok");
   } catch (err) {
     setStatus(err instanceof Error ? err.message : "Ошибка STL-экспорта", "error");
   }
