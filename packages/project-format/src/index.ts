@@ -22,6 +22,13 @@ export interface SketchDoc extends Sketch {
   name: string;
 }
 
+/** Настройки чертежа, сохраняемые вместе с проектом (опционально, v2). */
+export interface DrawingSettings {
+  baseView?: "front" | "back" | "left" | "right" | "top" | "bottom";
+  iso?: boolean;
+  scale?: number | null;
+}
+
 export interface ProjectDoc {
   schema: typeof PROJECT_SCHEMA;
   schemaVersion: typeof PROJECT_SCHEMA_VERSION;
@@ -29,6 +36,8 @@ export interface ProjectDoc {
   document: ProjectDocument;
   /** Код материала (например PLA), см. приложение. */
   material?: string;
+  /** Настройки чертежа; отсутствие — настройки по умолчанию. */
+  drawing?: DrawingSettings;
   sketches: SketchDoc[];
   features: FeatureNode[];
 }
@@ -153,6 +162,19 @@ export function parseProject(text: string): ParsedProject {
         createdWith: typeof document.createdWith === "string" ? document.createdWith : "MechCraft CAD"
       },
       material: typeof raw.material === "string" ? raw.material : undefined,
+      drawing: (() => {
+        const d = isRecord(raw.drawing) ? raw.drawing : {};
+        const out: DrawingSettings = {};
+        const views = ["front", "back", "left", "right", "top", "bottom"] as const;
+        if (views.includes(d.baseView as (typeof views)[number])) {
+          out.baseView = d.baseView as DrawingSettings["baseView"];
+        }
+        if (d.iso === true) out.iso = true;
+        if (d.scale === null || (typeof d.scale === "number" && Number.isFinite(d.scale))) {
+          out.scale = d.scale as number | null;
+        }
+        return Object.keys(out).length > 0 ? out : undefined;
+      })(),
       sketches,
       features
     }

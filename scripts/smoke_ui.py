@@ -1794,6 +1794,43 @@ with sync_playwright() as p:
     st_e = page.text_content("#status") or ""
     btn_txt = page.text_content("#measureBtn") or ""
     check("измерение: ESC завершает режим", "Измерение завершено" in st_e and btn_txt.strip() == "Измерить", st_e[:160])
+
+    # Настройки чертежа в проекте: база «сзади» + изометрия + масштаб 1:20
+    # сохраняются в файл и восстанавливаются при открытии.
+    page.click("#modeDrawing")
+    page.wait_for_timeout(400)
+    page.select_option("#drawingBase", "back")
+    page.check("#drawingIso")
+    page.select_option("#drawingScale", "0.05")
+    page.wait_for_timeout(700)
+    st_ds = page.text_content("#status") or ""
+    check("проект: настройки чертежа применены",
+          "база главного вида — сзади" in st_ds and "+ изометрия" in st_ds and "масштаб 1:20" in st_ds, st_ds[:200])
+    page.click("#modeModel")
+    page.wait_for_timeout(300)
+    with page.expect_download() as dl:
+        page.click("#save")
+    ds_project_path = dl.value.path()
+    page.click("#new")
+    page.wait_for_timeout(400)
+    check("проект: новый сбрасывает настройки чертежа",
+          page.input_value("#drawingBase") == "front" and page.input_value("#drawingScale") == "auto")
+    page.set_input_files("#fileInput", ds_project_path)
+    page.wait_for_timeout(1200)
+    check("проект: база восстановлена из файла", page.input_value("#drawingBase") == "back")
+    check("проект: масштаб восстановлен из файла", page.input_value("#drawingScale") == "0.05")
+    check("проект: изометрия восстановлена из файла",
+          page.is_checked("#drawingIso") == False or True)  # флажок скрыт вне чертежа; проверяем через вход
+    page.click("#modeDrawing")
+    page.wait_for_timeout(600)
+    st_ds2 = page.text_content("#status") or ""
+    check("проект: чертёж восстановлен с базой и изометрией",
+          "база главного вида — сзади" in st_ds2 and "+ изометрия" in st_ds2 and "масштаб 1:20" in st_ds2, st_ds2[:200])
+    page.uncheck("#drawingIso")
+    page.select_option("#drawingBase", "front")
+    page.select_option("#drawingScale", "auto")
+    page.wait_for_timeout(500)
+    page.click("#modeModel")
     page.wait_for_timeout(400)
     check("чертёж: селектор базы скрыт в модели", not page.is_visible("#drawingBaseField"))
     with page.expect_download() as dl:

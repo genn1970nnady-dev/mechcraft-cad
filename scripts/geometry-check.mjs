@@ -2006,6 +2006,33 @@ console.log("");
   );
 }
 
+// Настройки чертежа в проекте: roundtrip сохраняет базу/изометрию/масштаб,
+// старые файлы без поля drawing открываются с настройками по умолчанию.
+{
+  const projSet = {
+    schema: "mechcraft.project",
+    schemaVersion: 2,
+    units: "mm",
+    document: { name: "T", createdWith: "X" },
+    drawing: { baseView: "top", iso: true, scale: 0.05 },
+    sketches: [],
+    features: []
+  };
+  const back1 = parseProject(JSON.stringify(projSet)).doc;
+  check("проект: настройки чертежа переживают roundtrip",
+    back1.drawing?.baseView === "top" && back1.drawing?.iso === true && back1.drawing?.scale === 0.05,
+    JSON.stringify(back1.drawing));
+  const projNo = { ...projSet, drawing: undefined };
+  const back2 = parseProject(JSON.stringify(projNo)).doc;
+  check("проект: без drawing — настройки undefined (дефолты)",
+    back2.drawing === undefined, JSON.stringify(back2.drawing));
+  const projBad = { ...projSet, drawing: { baseView: "sideways", iso: "yes", scale: "wide" } };
+  const back3 = parseProject(JSON.stringify(projBad)).doc;
+  check("проект: мусорные значения настройки отбрасываются",
+    back3.drawing?.baseView === undefined && back3.drawing?.iso === undefined && back3.drawing?.scale === undefined,
+    JSON.stringify(back3.drawing));
+}
+
 
 // ---------------------------------------------------------------------------
 console.log("7. Чертёж (HLR): виды по ГОСТ 2.305, скрытые линии, штамп");

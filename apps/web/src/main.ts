@@ -3364,6 +3364,11 @@ function currentProject(): ProjectDoc {
     units: "mm",
     document: { name: "Новый проект", createdWith: "MechCraft CAD 1.2 Parametric Core" },
     material,
+    drawing: {
+      baseView: drawingBaseView,
+      ...(drawingIsoEnabled ? { iso: true } : {}),
+      scale: drawingScaleOverride
+    },
     sketches: [
       { id: "sketch-1", name: "Эскиз 1", ...sketchBase },
       ...(sketchCut ? [{ id: "sketch-2", name: "Эскиз 2 · вырез", ...sketchCut }] : []),
@@ -3417,6 +3422,9 @@ function newProject(): void {
   sketchCut = null;
   sketchSections = [];
   sketchGuides = [];
+  drawingBaseView = "front";
+  drawingIsoEnabled = false;
+  drawingScaleOverride = null;
   editingSectionIdx = null;
   editingGuideIdx = null;
   editingCut = false;
@@ -3440,6 +3448,13 @@ function applyProject(doc: ProjectDoc, migratedFrom?: number): void {
   cancelPending();
   material = doc.material && MATERIALS[doc.material] ? doc.material : "PLA";
   materialSelect.value = material;
+  // Настройки чертежа: отсутствие в файле — значения по умолчанию.
+  drawingBaseView = doc.drawing?.baseView ?? "front";
+  drawingIsoEnabled = doc.drawing?.iso === true;
+  drawingScaleOverride =
+    typeof doc.drawing?.scale === "number" && Number.isFinite(doc.drawing.scale)
+      ? doc.drawing.scale
+      : null;
   const sketchDoc = doc.sketches[0];
   sketchBase = sketchDoc
     ? {
