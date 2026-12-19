@@ -300,6 +300,46 @@ with sync_playwright() as p:
     page.wait_for_timeout(400)
     status_cut = page.text_content("#status") or ""
     check("статус: вырез применён", "вырезов: 1" in status_cut, status_cut)
+
+    # Живой призрак: перетаскивание вершины эскиза пересобирает тело ещё до
+    # отпускания кнопки (rAF-пересборка без записи истории); шов — data-ghost-volume.
+    ro_before = volume_of(page.text_content("#readout") or "")
+    page.click('button[data-tool="select"]')
+    page.mouse.move(cx2 - 60, cy2 - 45)
+    page.mouse.down()
+    for i in range(1, 6):
+        page.mouse.move(cx2 - 60 - i * 7, cy2 - 45 - i * 5)
+        page.wait_for_timeout(70)
+    gv = page.get_attribute("body", "data-ghost-volume")
+    check("живой призрак: объём обновляется при драге", gv is not None, str(gv))
+    if gv:
+        check(
+            "живой призрак: объём изменился относительно коммита",
+            ro_before is not None and abs(float(gv) - ro_before) > 0.5,
+            f"live={gv} commit={ro_before}",
+        )
+    page.mouse.up()
+    page.wait_for_timeout(400)
+    check(
+        "живой призрак: шов очищен после отпускания",
+        page.get_attribute("body", "data-ghost-volume") is None,
+    )
+    ro_after = volume_of(page.text_content("#readout") or "")
+    if gv:
+        check(
+            "живой призрак: коммит совпал с последним живым объёмом",
+            ro_after is not None and abs(float(gv) - ro_after) < 0.5,
+            f"{gv} → {ro_after}",
+        )
+    page.keyboard.press("Control+z")
+    page.wait_for_timeout(400)
+    ro_revert = volume_of(page.text_content("#readout") or "")
+    check(
+        "живой призрак: перетаскивание откачено (объём как до драга)",
+        ro_revert is not None and ro_before is not None and abs(ro_revert - ro_before) < 0.5,
+        f"{ro_revert} vs {ro_before}",
+    )
+
     page.click("#modeModel")
     page.wait_for_timeout(600)
     ro1 = page.text_content("#readout") or ""
@@ -334,6 +374,7 @@ with sync_playwright() as p:
         v_redo is not None and v1 is not None and abs(v_redo - v1) < 1.0,
         f"{v_redo} vs {v1}",
     )
+
 
     # Подавление выреза (◉ → ○) и обратно
     page.click('.treemute[data-suppress="cut"]')

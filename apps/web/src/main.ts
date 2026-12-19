@@ -884,6 +884,7 @@ function setActiveSketch(cut: boolean, sectionIdx: number | null = null, guideId
           : sketchBase;
   selection.clear();
   dimsSignature = "";
+  cancelLiveGhost();
   syncVisibility();
   renderAll();
 }
@@ -1909,6 +1910,7 @@ function fitSketchView(): void {
 function setMode(next: "model" | "sketch" | "drawing"): void {
   if (mode === next) return;
   mode = next;
+  cancelLiveGhost();
   if (mode === "model" && (editingCut || editingSectionIdx !== null)) setActiveSketch(false);
   if (edgePickMode && mode !== "model") exitEdgePickMode();
   cancelPending();
@@ -1961,7 +1963,10 @@ function setMode(next: "model" | "sketch" | "drawing"): void {
 
 function syncVisibility(): void {
   const hasSolid = currentMeshData !== null;
-  const ghost = mode === "sketch" && (editingCut || editingSectionIdx !== null) && hasSolid;
+  // Призрак тела под любым редактируемым эскизом (базовый, вырез, сечение,
+  // направляющая) — как в «тяжёлых» CAD: контур рисуют поверх полупрозрачного
+  // тела, а не в пустоте.
+  const ghost = mode === "sketch" && hasSolid;
   sketchGroup.visible = mode === "sketch" || !hasSolid;
   if (solidMesh) {
     solidMesh.visible = mode === "model" || ghost;
@@ -2293,6 +2298,22 @@ function commitSpline(): void {
 // Перетаскивание точек
 // ---------------------------------------------------------------------------
 
+/** Отложенный rAF-пересбор тела во время драга (не чаще кадра). */
+let ghostRaf = 0;
+function scheduleLiveGhost(): void {
+  if (ghostRaf) return;
+  ghostRaf = requestAnimationFrame(() => {
+    ghostRaf = 0;
+    rebuildCore(true);
+  });
+}
+function cancelLiveGhost(): void {
+  if (ghostRaf) {
+    cancelAnimationFrame(ghostRaf);
+    ghostRaf = 0;
+  }
+}
+
 function movePoint(id: string, world: THREE.Vector3): void {
   const p = findPoint(sketch, id);
   if (!p) return;
@@ -2300,6 +2321,8 @@ function movePoint(id: string, world: THREE.Vector3): void {
   p.y = world.y;
   solveSketch(sketch);
   updateOverlay();
+  // Живой призрак: тело следует за вершиной ещё до отпускания кнопки.
+  scheduleLiveGhost();
 }
 
 function snapDraggedPoint(id: string): boolean {
@@ -2795,12 +2818,19 @@ function redo(): void {
   if (historyIndex < history.length - 1) restoreHistory(historyIndex + 1);
 }
 
-function rebuildCore(): void {
+/**
+ * Пересборка тела. live=true — «живой призрак» во время перетаскивания вершины
+ * эскиза: тело пересобирается из текущего эскиза, но без записи истории,
+ * без статусов/дерева и без затирания последнего хорошего тела при переходных
+ * ошибках (пустой контур и т.п.).
+ */
+function rebuildCore(live = false): void {
   // При изменении модели закрываем старый чертёж, чтобы не экспортировать устаревший вид.
-  if (mode === "drawing") setMode("model");
+  if (!live && mode === "drawing") setMode("model");
   modelExportBlock = null;
   const evaluation = evaluateFeatureGraph(graph);
   if (!evaluation.valid) {
+    if (live) return;
     clearSolid();
     syncVisibility();
     setStatus(`Граф операций: ${evaluation.issues.map(i => i.message).join("; ")}`, "error");
@@ -2818,6 +2848,7 @@ function rebuildCore(): void {
   ) {
     const cutSolve = solveSketch(sketchCut);
     if (!cutSolve.ok) {
+      if (live) return;
       clearSolid();
       syncVisibility();
       setStatus("Эскиз выреза: конфликт ограничений — исправьте размеры.", "error");
@@ -2830,6 +2861,7 @@ function rebuildCore(): void {
   updateOverlay();
 
   if (!solveResult.ok) {
+    if (live) return;
     clearSolid();
     syncVisibility();
     const kinds = solveResult.conflicts.length;
@@ -2848,6 +2880,7 @@ function rebuildCore(): void {
   // Импорт STEP/IGES: терминальное тело из файла — приоритет над эскизным телом.
   const importNode = graph.nodes.find(n => n.kind === "import");
   if (importNode && !importNode.suppressed) {
+    if (live) return; // тело импорта не зависит от эскиза
     try {
       const fmt: "step" | "iges" =
         String(importNode.parameters.format) === "iges" ? "iges" : "step";
@@ -2879,6 +2912,7 @@ function rebuildCore(): void {
 
   const extrudeNode = graph.nodes.find(n => n.kind === "extrude" || n.kind === "body");
   if (extrudeNode?.suppressed) {
+    if (live) return;
     clearSolid();
     syncVisibility();
     setStatus("Выдавливание подавлено — тело скрыто.");
@@ -2890,6 +2924,7 @@ function rebuildCore(): void {
 
   const { loops, issues } = extractProfileLoops(sketchBase);
   if (loops.length === 0) {
+    if (live) return;
     clearSolid();
     syncVisibility();
     setStatus(
@@ -2985,6 +3020,13 @@ function rebuildCore(): void {
     }
     applyMesh(result.mesh);
     syncVisibility();
+    if (live) {
+      // Тестируемый шов: объём живого призрака во время перетаскивания (DOM).
+      document.body.dataset.ghostVolume = kernel.measure(result.mesh).volume.toFixed(1);
+    } else {
+      delete document.body.dataset.ghostVolume;
+    }
+    if (live) return;
     const dofText =
       solveResult.dof === 0 ? "эскиз полностью определён" : `свобод: ${solveResult.dof}`;
     const warn = [...issues, ...result.warnings, ...loftExtraWarn];
@@ -3038,6 +3080,7 @@ function rebuildCore(): void {
       "ok"
     );
   } catch (err) {
+    if (live) return; // переходная ошибка при драге — держим последний призрак
     clearSolid();
     syncVisibility();
     setStatus(err instanceof Error ? err.message : String(err), "error");
@@ -3049,6 +3092,7 @@ function rebuildCore(): void {
 }
 
 function rebuild(): void {
+  cancelLiveGhost();
   rebuildCore();
   commitHistory();
 }
