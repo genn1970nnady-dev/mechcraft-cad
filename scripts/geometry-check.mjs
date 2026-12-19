@@ -2221,6 +2221,34 @@ check("изометрия: выступ на ближней грани виде�
   check("размеры: мелкая деталь 12 и 5",
     buildDrawing(dzTiny.mesh, {}).dims[0].text.text === "12" &&
     buildDrawing(dzTiny.mesh, {}).dims[1].text.text === "5");
+
+  // Диаметральные выносы «Ød»: отверстие проецируется окружностью в вид,
+  // соосный с ним; лидер под 45° с полкой, направление чередуется.
+  {
+    const dh = buildDrawing(dzHole.mesh, {}, "front", false, [{ x: 30, y: 20, r: 4 }]);
+    check("Ø-вынос: третий размер с текстом Ø8",
+      dh.dims.length === 3 && dh.dims[2].text.text === "Ø8",
+      JSON.stringify(dh.dims.map(d => d.text.text)));
+    const tip = dh.dims[2].lines[0].a;
+    const rs = 4 * dh.views.top.s;
+    const dist = Math.hypot(tip[0] - dh.views.top.cx, tip[1] - dh.views.top.cy);
+    check("Ø-вынос: стрелка на окружности (радиус × s)", Math.abs(dist - rs) < 0.05,
+      `${dist.toFixed(2)} vs ${rs.toFixed(2)}`);
+    check("Ø-вынос: две линии (лидер + полка)", dh.dims[2].lines.length === 2);
+    const two = buildDrawing(dzHole.mesh, {}, "front", false, [
+      { x: 15, y: 20, r: 2 }, { x: 45, y: 20, r: 2 }
+    ]);
+    check("Ø-вынос: два отверстия — 4 размера, полки в разные стороны",
+      two.dims.length === 4 &&
+      two.dims[2].lines[1].b[0] > two.dims[2].lines[1].a[0] &&
+      two.dims[3].lines[1].b[0] < two.dims[3].lines[1].a[0]);
+    const dt = buildDrawing(dzHole.mesh, {}, "top", false, [{ x: 30, y: 20, r: 4 }]);
+    const tipF = dt.dims[2].lines[0].a;
+    const rsF = 4 * dt.views.front.s;
+    const distF = Math.hypot(tipF[0] - dt.views.front.cx, tipF[1] - dt.views.front.cy);
+    check("Ø-вынос: база «сверху» — окружности в главном виде", Math.abs(distF - rsF) < 0.05,
+      `${distF.toFixed(2)} vs ${rsF.toFixed(2)}`);
+  }
 }
 
 const tbDraw = dzHoleDraw.title;

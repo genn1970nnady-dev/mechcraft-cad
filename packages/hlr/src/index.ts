@@ -95,6 +95,13 @@ export interface DimItem {
   text: TextItem;
 }
 
+/** Отверстие для диаметрального выноса: центр в эскизных XY и радиус, мм модели. */
+export interface HoleDim {
+  x: number;
+  y: number;
+  r: number;
+}
+
 export interface DrawingView {
   visible: Seg2[];
   hidden: Seg2[];
@@ -457,7 +464,8 @@ export function buildDrawing(
   mesh: HlrMesh,
   info: TitleBlockInfo = {},
   baseView: BaseViewId = "front",
-  iso = false
+  iso = false,
+  holes: HoleDim[] = []
 ): DrawingDoc {
   const edges = extractFeatureEdges(rotateMeshForBase(mesh, baseView));
   let diag = 1;
@@ -575,6 +583,61 @@ export function buildDrawing(
         text: { x: dx - 3, y: cf.cy, size: 5, text: dimValue(bf.h), align: "center", rotated: true }
       });
     }
+  }
+  // Диаметральные выносы «Ød»: отверстие проецируется окружностью в тот вид,
+  // чья ось «к наблюдателю» совпадает с осью отверстия (после поворота базы).
+  if (holes.length > 0) {
+    const rot = BASE_ROTATIONS[baseView];
+    const faceOn: Record<ViewId, Array<{ hx: number; hy: number; r: number }>> = {
+      front: [], top: [], left: []
+    };
+    for (const h of holes) {
+      if (!(h.r > 0)) continue;
+      const c = rot([h.x, h.y, 0]);
+      const n = rot([0, 0, 1]);
+      for (const view of ["front", "top", "left"] as ViewId[]) {
+        if (Math.abs(dot3(VIEW_AXES[view].w, n)) > 0.999) {
+          const [u, v] = uv(view, c);
+          faceOn[view].push({ hx: u, hy: v, r: h.r });
+          break;
+        }
+      }
+    }
+    const addCallouts = (
+      list: Array<{ hx: number; hy: number; r: number }>,
+      bb: { cu: number; cv: number },
+      cx: number,
+      cy: number
+    ): void => {
+      list.forEach((h, i) => {
+        const sx = cx + (h.hx - bb.cu) * scale;
+        const sy = cy + (h.hy - bb.cv) * scale;
+        const rs = h.r * scale;
+        // Лидер под 45° к окружности, полка 16 мм; направление чередуется,
+        // чтобы выносы соседних отверстий не накладывались.
+        const dir = i % 2 === 0 ? 1 : -1;
+        const tipx = sx + dir * rs * Math.SQRT1_2;
+        const tipy = sy + rs * Math.SQRT1_2;
+        const kx = tipx + dir * 8;
+        const ky = tipy + 8;
+        dims.push({
+          lines: [
+            { a: [tipx, tipy], b: [kx, ky] },
+            { a: [kx, ky], b: [kx + dir * 16, ky] }
+          ],
+          text: {
+            x: kx + dir * 1,
+            y: ky + 2,
+            size: 5,
+            text: `Ø${dimValue(2 * h.r)}`,
+            align: dir === 1 ? "left" : "right"
+          }
+        });
+      });
+    };
+    if (faceOn.front.length > 0) addCallouts(faceOn.front, bf, cf.cx, cf.cy);
+    if (faceOn.top.length > 0) addCallouts(faceOn.top, bt, ct.cx, ct.cy);
+    if (faceOn.left.length > 0) addCallouts(faceOn.left, bl, cl.cx, cl.cy);
   }
   const place = (
     segs: Seg2[],

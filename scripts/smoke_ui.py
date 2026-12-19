@@ -1756,6 +1756,7 @@ with sync_playwright() as p:
     dxf_dim = open(dl.value.path(), encoding="utf-8", errors="replace").read()
     check("размеры: слой DIMENSION в DXF", "\nDIMENSION\n" in dxf_dim.replace("\r\n", "\n"), "слой")
     check("размеры: текст 900 в DXF", "\n1\n900\n" in dxf_dim.replace("\r\n", "\n"), "текст 900")
+    check("размеры: Ø-вынос отверстия в DXF (%%c16)", "\n1\n%%c16\n" in dxf_dim.replace("\r\n", "\n"), "%%c16")
     page.click("#modeModel")
     page.wait_for_timeout(400)
     check("чертёж: селектор базы скрыт в модели", not page.is_visible("#drawingBaseField"))

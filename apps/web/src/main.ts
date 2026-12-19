@@ -1932,6 +1932,57 @@ function fitSketchView(): void {
 function rebuildDrawingDoc(): void {
   if (!currentMeshData || modelExportBlock) return;
   const m = kernel.measure(currentMeshData);
+  // Отверстия для диаметральных выносов: узлы hole + круги внутренних
+  // контуров эскиза и эскиза выреза (для вращения контуры не годятся —
+  // они вращаются, а не проецируются окружностями).
+  const holes: Array<{ x: number; y: number; r: number }> = [];
+  const holeSeen = new Set<string>();
+  const pushHole = (x: number, y: number, r: number): void => {
+    const k = `${x.toFixed(2)}_${y.toFixed(2)}_${r.toFixed(2)}`;
+    if (!holeSeen.has(k)) {
+      holeSeen.add(k);
+      holes.push({ x, y, r });
+    }
+  };
+  for (const n of graph.nodes) {
+    if (n.kind !== "hole" || n.suppressed) continue;
+    try {
+      const hp = holeParamsOf(n);
+      pushHole(hp.x, hp.y, hp.d / 2);
+    } catch {
+      // отверстие с некорректными параметрами — вынос не ставим
+    }
+  }
+  if (currentOp() !== "revolve") {
+    // Круги внутренних контуров: extractProfileLoops возвращает круги первыми
+    // (порядок не «внешний первым»), поэтому внешний контур определяем по
+    // площади — самую большую петлю не дублируем Ø-выносом (есть габарит).
+    const { loops: baseLoops } = extractProfileLoops(sketchBase);
+    const loopArea = (l: ProfileLoop): number => {
+      if (l.kind === "circle") return Math.PI * l.r * l.r;
+      let a = 0;
+      const pts = l.points;
+      for (let i = 0; i < pts.length; i++) {
+        const p = pts[i];
+        const q = pts[(i + 1) % pts.length];
+        a += p[0] * q[1] - q[0] * p[1];
+      }
+      return Math.abs(a) / 2;
+    };
+    let maxArea = 0;
+    for (const l of baseLoops) maxArea = Math.max(maxArea, loopArea(l));
+    for (const l of baseLoops) {
+      if (l.kind === "circle" && loopArea(l) < maxArea - 1e-6) {
+        pushHole(l.center[0], l.center[1], l.r);
+      }
+    }
+    if (sketchCut) {
+      const { loops: cutLoops } = extractProfileLoops(sketchCut);
+      for (const l of cutLoops) {
+        if (l.kind === "circle") pushHole(l.center[0], l.center[1], l.r);
+      }
+    }
+  }
   drawingDoc = buildDrawing(
     currentMeshData,
     {
@@ -1942,9 +1993,11 @@ function rebuildDrawingDoc(): void {
       date: new Date().toISOString().slice(0, 10)
     },
     drawingBaseView,
-    drawingIsoEnabled
+    drawingIsoEnabled,
+    holes
   );
   renderDrawingCanvas();
+  (window as unknown as { __drawingDoc?: unknown }).__drawingDoc = drawingDoc;
   const baseNames: Record<BaseViewId, string> = {
     front: "спереди",
     back: "сзади",
@@ -1998,7 +2051,7 @@ function setMode(next: "model" | "sketch" | "drawing"): void {
               ? "Направляющая лофта: ломаная отрезками; вертикальная ось эскиза — высота детали (z)."
               : "Режим эскиза: рисуйте, выбирайте точки и накладывайте ограничения."
         : mode === "drawing"
-          ? `Чертёж построен: три вида по ГОСТ 2.305, масштаб ${drawingDoc?.scaleLabel ?? "1:1"}. «DXF чертежа» — экспорт, ESC — к модели.`
+          ? `Чертёж построен: база главного вида — ${({ front: "спереди", back: "сзади", left: "слева", right: "справа", top: "сверху", bottom: "снизу" } as Record<BaseViewId, string>)[drawingBaseView]}, три вида по ГОСТ 2.305${drawingIsoEnabled ? " + изометрия ГОСТ 2.317" : ""}, масштаб ${drawingDoc?.scaleLabel ?? "1:1"}. «DXF чертежа» — экспорт, ESC — к модели.`
           : "Режим 3D: изменяйте размеры справа — тело пересоберётся."
     );
   }
@@ -4223,7 +4276,7 @@ function exportDrawingDxf(): void {
     out.push(
       "0", "TEXT", "8", "DIMENSION",
       "10", num(t.x), "20", num(t.y),
-      "40", num(t.size), "1", t.text,
+      "40", num(t.size), "1", t.text.replace("Ø", "%%c"),
       "50", t.rotated ? "90" : "0",
       "72", "1",
       "11", num(t.x), "21", num(t.y)

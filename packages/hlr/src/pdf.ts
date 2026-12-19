@@ -27,7 +27,8 @@ function translit(s: string): string {
       out += t
         ? (ch === lower ? t : t.charAt(0).toUpperCase() + t.slice(1))
         : "";
-    } else if (ch.charCodeAt(0) < 128) {
+    } else if (ch.charCodeAt(0) < 256) {
+      // Latin-1 (например Ø для диаметров) есть в WinAnsiEncoding.
       out += ch;
     } else {
       out += "?";
