@@ -48,6 +48,175 @@ const BASE_ROTATIONS: Record<BaseViewId, (q: Vec3) => Vec3> = {
   bottom: q => [q[0], -q[2], q[1]]
 };
 
+/**
+ * Клип меша полупространством y ≤ at (разрез: половина между зрителем и
+ * плоскостью убирается). Пересекающие треугольники режутся по Sutherland–
+ * Hodgman; контур разреза становится граничными рёбрами и рисуется сам.
+ */
+function clipMeshY(m: HlrMesh, at: number): HlrMesh {
+  const p = m.positions;
+  const outPos: number[] = Array.from(p);
+  const outIdx: number[] = [];
+  for (let t = 0; t + 2 < m.indices.length; t += 3) {
+    const i0 = m.indices[t];
+    const i1 = m.indices[t + 1];
+    const i2 = m.indices[t + 2];
+    const ys = [p[i0 * 3 + 1], p[i1 * 3 + 1], p[i2 * 3 + 1]];
+    if (ys[0] <= at + 1e-9 && ys[1] <= at + 1e-9 && ys[2] <= at + 1e-9) {
+      outIdx.push(i0, i1, i2);
+      continue;
+    }
+    if (ys[0] > at + 1e-9 && ys[1] > at + 1e-9 && ys[2] > at + 1e-9) continue;
+    const poly: Array<[number, number, number]> = [];
+    for (let k = 0; k < 3; k++) {
+      const ia = [i0, i1, i2][k];
+      const ib = [i0, i1, i2][(k + 1) % 3];
+      const pa: [number, number, number] = [p[ia * 3], p[ia * 3 + 1], p[ia * 3 + 2]];
+      const pb: [number, number, number] = [p[ib * 3], p[ib * 3 + 1], p[ib * 3 + 2]];
+      const ina = pa[1] <= at + 1e-9;
+      const inb = pb[1] <= at + 1e-9;
+      if (ina) poly.push(pa);
+      if (ina !== inb) {
+        const tt = (at - pa[1]) / (pb[1] - pa[1]);
+        poly.push([pa[0] + tt * (pb[0] - pa[0]), at, pa[2] + tt * (pb[2] - pa[2])]);
+      }
+    }
+    if (poly.length >= 3) {
+      const ids = poly.map(q => {
+        outPos.push(q[0], q[1], q[2]);
+        return outPos.length / 3 - 1;
+      });
+      for (let k = 1; k + 1 < ids.length; k++) outIdx.push(ids[0], ids[k], ids[k + 1]);
+    }
+  }
+  return { positions: new Float32Array(outPos), indices: new Uint32Array(outIdx) };
+}
+
+/**
+ * Замкнутые контуры сечения плоскостью y = at: отрезки пересечения
+ * треугольников с плоскостью, сшитые в полилинии. Точки — [x, z] (uv
+ * главного вида без пересчёта: u = x, v = z).
+ */
+function planePolygonsY(m: HlrMesh, at: number): Array<Array<[number, number]>> {
+  const p = m.positions;
+  const segs: Array<[number, number, number, number]> = [];
+  for (let t = 0; t + 2 < m.indices.length; t += 3) {
+    const tri = [m.indices[t], m.indices[t + 1], m.indices[t + 2]];
+    const ys = tri.map(k => p[k * 3 + 1]);
+    const mn = Math.min(ys[0], ys[1], ys[2]);
+    const mx = Math.max(ys[0], ys[1], ys[2]);
+    if (!(mn < at - 1e-9 && mx > at + 1e-9)) continue;
+    const pts: Array<[number, number]> = [];
+    for (let k = 0; k < 3; k++) {
+      const ia = tri[k];
+      const ib = tri[(k + 1) % 3];
+      const ya = p[ia * 3 + 1];
+      const yb = p[ib * 3 + 1];
+      if ((ya < at) !== (yb < at)) {
+        const tt = (at - ya) / (yb - ya);
+        pts.push([
+          p[ia * 3] + tt * (p[ib * 3] - p[ia * 3]),
+          p[ia * 3 + 2] + tt * (p[ib * 3 + 2] - p[ia * 3 + 2])
+        ]);
+      }
+    }
+    if (pts.length === 2 && Math.hypot(pts[1][0] - pts[0][0], pts[1][1] - pts[0][1]) > 1e-7) {
+      segs.push([pts[0][0], pts[0][1], pts[1][0], pts[1][1]]);
+    }
+  }
+  const qk = (v: number): number => Math.round(v * 1e5);
+  const key = (x: number, z: number): string => `${qk(x)}_${qk(z)}`;
+  const same = (a: [number, number], b: [number, number]): boolean =>
+    key(a[0], a[1]) === key(b[0], b[1]);
+  const used = new Uint8Array(segs.length);
+  const loops: Array<Array<[number, number]>> = [];
+  for (let s0 = 0; s0 < segs.length; s0++) {
+    if (used[s0]) continue;
+    used[s0] = 1;
+    const loop: Array<[number, number]> = [[segs[s0][0], segs[s0][1]], [segs[s0][2], segs[s0][3]]];
+    let guard = segs.length + 2;
+    while (guard-- > 0) {
+      const tail = loop[loop.length - 1];
+      if (same(tail, loop[0])) break;
+      let found = false;
+      for (let idx = 0; idx < segs.length; idx++) {
+        if (used[idx]) continue;
+        const sg = segs[idx];
+        if (key(sg[0], sg[1]) === key(tail[0], tail[1])) {
+          loop.push([sg[2], sg[3]]);
+          used[idx] = 1;
+          found = true;
+          break;
+        }
+        if (key(sg[2], sg[3]) === key(tail[0], tail[1])) {
+          loop.push([sg[0], sg[1]]);
+          used[idx] = 1;
+          found = true;
+          break;
+        }
+      }
+      if (!found) break;
+    }
+    if (loop.length >= 4 && same(loop[loop.length - 1], loop[0])) loops.push(loop);
+  }
+  return loops;
+}
+
+/**
+ * Штриховка 45° (ГОСТ 2.306): отрезки семейства x − y = c внутри контуров,
+ * сквозная чётно-нечётная пара по отсортированным пересечениям. Шаг — в
+ * единицах uv (мм модели), подаётся как 3/scale для 3 мм на листе.
+ */
+function hatchSegments45(
+  loops: Array<Array<[number, number]>>,
+  spacing: number
+): Seg2[] {
+  if (loops.length === 0 || !(spacing > 0)) return [];
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const L of loops) {
+    for (const q of L) {
+      minX = Math.min(minX, q[0]);
+      maxX = Math.max(maxX, q[0]);
+      minY = Math.min(minY, q[1]);
+      maxY = Math.max(maxY, q[1]);
+    }
+  }
+  if (!Number.isFinite(minX)) return [];
+  const out: Seg2[] = [];
+  const c0 = Math.ceil((minX - maxY) / spacing - 1e-9) * spacing;
+  for (let c = c0; c <= maxX - minY + 1e-9; c += spacing) {
+    const pts: Array<[number, number]> = [];
+    for (const L of loops) {
+      for (let k = 0; k < L.length; k++) {
+        const a = L[k];
+        const b = L[(k + 1) % L.length];
+        const d = b[0] - a[0] - (b[1] - a[1]);
+        if (Math.abs(d) < 1e-12) continue;
+        const tt = (c - (a[0] - a[1])) / d;
+        if (tt < -1e-9 || tt > 1 + 1e-9) continue;
+        pts.push([a[0] + tt * (b[0] - a[0]), a[1] + tt * (b[1] - a[1])]);
+      }
+    }
+    pts.sort((q1, q2) => q1[0] + q1[1] - (q2[0] + q2[1]));
+    const uniq: Array<[number, number]> = [];
+    for (const q of pts) {
+      if (uniq.length > 0 && Math.abs(q[0] + q[1] - (uniq[uniq.length - 1][0] + uniq[uniq.length - 1][1])) < 1e-7) {
+        continue;
+      }
+      uniq.push(q);
+    }
+    for (let k = 0; k + 1 < uniq.length; k += 2) {
+      const a = uniq[k];
+      const b = uniq[k + 1];
+      if (Math.hypot(b[0] - a[0], b[1] - a[1]) > 1e-6) out.push({ a, b });
+    }
+  }
+  return out;
+}
+
 /** Сетка, повёрнутая под выбранную базу (копия, вход не мутируется). */
 function rotateMeshForBase(mesh: HlrMesh, base: BaseViewId): HlrMesh {
   if (base === "front") return mesh;
@@ -143,6 +312,10 @@ export interface DrawingDoc {
   dims: DimItem[];
   /** true — запрошенный масштаб не поместился и уменьшен по ряду ГОСТ. */
   scaleClamped?: boolean;
+  /** Буквенные обозначения разреза: «А» у стрелок следа и «А-А» над видом. */
+  labels?: TextItem[];
+  /** Диапазон положения секущей плоскости по оси взгляда (мм модели). */
+  sectionRange?: [number, number];
   /** Всего рёбер признаков в модели. */
   edgeCount: number;
 }
@@ -482,9 +655,14 @@ export function buildDrawing(
   iso = false,
   holes: HoleDim[] = [],
   arcs: ArcDim[] = [],
-  scaleOverride: number | null = null
+  scaleOverride: number | null = null,
+  section: { at: number } | null = null
 ): DrawingDoc {
-  const edges = extractFeatureEdges(rotateMeshForBase(mesh, baseView));
+  // Единый поворот под базу: и рёбра, и сетка окклюзии из одного
+  // пространства (раньше сетка окклюзии бралась неповернутой — при
+  // базе ≠ front скрытые линии считались по чужой геометрии).
+  const rot = rotateMeshForBase(mesh, baseView);
+  const edges = extractFeatureEdges(rot);
   let diag = 1;
   {
     const p = mesh.positions;
@@ -498,9 +676,32 @@ export function buildDrawing(
     left: { visible: [], hidden: [] },
     iso: { visible: [], hidden: [] }
   };
+  // Разрез: секущая плоскость ⊥ оси взгляда главного вида; убирается
+  // половина между зрителем и плоскостью (y ≤ at в повёрнутом теле).
+  let meshFront = rot;
+  let edgesFront = edges;
+  let sectionLoops: Array<Array<[number, number]>> = [];
+  let sectionAt = NaN;
+  if (section && Number.isFinite(section.at)) {
+    let ry0 = Infinity;
+    let ry1 = -Infinity;
+    {
+      const rp = rot.positions;
+      for (let i = 0; i + 2 < rp.length; i += 3) {
+        ry0 = Math.min(ry0, rp[i + 1]);
+        ry1 = Math.max(ry1, rp[i + 1]);
+      }
+    }
+    const span = Math.max(ry1 - ry0, 1e-6);
+    sectionAt = Math.min(Math.max(section.at, ry0 + span * 1e-3), ry1 - span * 1e-3);
+    meshFront = clipMeshY(rot, sectionAt);
+    edgesFront = extractFeatureEdges(meshFront);
+    sectionLoops = planePolygonsY(rot, sectionAt);
+  }
   for (const view of (iso ? ["front", "top", "left", "iso"] : ["front", "top", "left"]) as ProjView[]) {
-    const ve = edgesForView(view, edges);
-    raw[view] = hiddenLineSegments(mesh, view, ve, diag);
+    const useSection = view === "front" && Number.isFinite(sectionAt);
+    const ve = edgesForView(view, useSection ? edgesFront : edges);
+    raw[view] = hiddenLineSegments(useSection ? meshFront : rot, view, ve, diag);
   }
   // Габариты видов в uv (мм модели).
   const bboxOf = (segs: Seg2[]): { w: number; h: number; cu: number; cv: number } => {
@@ -725,6 +926,46 @@ export function buildDrawing(
       }
     }
   }
+  // Штриховка сечения (45°, шаг 3 мм на листе) в главный вид.
+  const labels: TextItem[] = [];
+  if (Number.isFinite(sectionAt)) {
+    const hatch = hatchSegments45(sectionLoops, 3 / scale);
+    raw.front.visible.push(...hatch);
+    // След секущей плоскости на виде сверху: линия, стрелки вниз
+    // (направление взгляда), буквы «А»; над главным видом — «А-А».
+    const t0 = bt.cu - bt.w / 2;
+    const t1 = bt.cu + bt.w / 2;
+    raw.top.visible.push({ a: [t0, sectionAt], b: [t1, sectionAt] });
+    const arrowL = 5 / scale;
+    const arrowW = 1.5 / scale;
+    for (const ex of [t0, t1]) {
+      raw.top.visible.push({ a: [ex, sectionAt], b: [ex - arrowW, sectionAt - arrowL] });
+      raw.top.visible.push({ a: [ex, sectionAt], b: [ex + arrowW, sectionAt - arrowL] });
+    }
+    labels.push(
+      {
+        x: ct.cx + (t0 - bt.cu) * scale - 3,
+        y: ct.cy + (sectionAt - bt.cv) * scale + 1,
+        size: 7,
+        text: "А",
+        align: "right"
+      },
+      {
+        x: ct.cx + (t1 - bt.cu) * scale + 3,
+        y: ct.cy + (sectionAt - bt.cv) * scale + 1,
+        size: 7,
+        text: "А",
+        align: "left"
+      },
+      {
+        x: cf.cx,
+        y: cf.cy + (bf.h * scale) / 2 + 4,
+        size: 7,
+        text: "А-А",
+        align: "center"
+      }
+    );
+  }
   const place = (
     segs: Seg2[],
     bb: { cu: number; cv: number },
@@ -854,6 +1095,21 @@ export function buildDrawing(
     scale,
     scaleLabel: scaleLabel(scale),
     scaleClamped,
+    ...(labels.length > 0 ? { labels } : {}),
+    ...(Number.isFinite(sectionAt)
+      ? {
+          sectionRange: (() => {
+            let a = Infinity;
+            let b = -Infinity;
+            const rp = rot.positions;
+            for (let i = 0; i + 2 < rp.length; i += 3) {
+              a = Math.min(a, rp[i + 1]);
+              b = Math.max(b, rp[i + 1]);
+            }
+            return [a, b] as [number, number];
+          })()
+        }
+      : {}),
     frame,
     title: { lines: tl, texts },
     views,

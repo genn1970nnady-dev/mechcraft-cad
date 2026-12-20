@@ -1853,6 +1853,31 @@ with sync_playwright() as p:
     page.click("#modeModel")
     page.fill("#fillet", "0")
     page.wait_for_timeout(700)
+
+    # Разрез А-А: чекбокс + положение, штриховка и подпись в DXF, PDF.
+    page.click("#modeDrawing")
+    page.wait_for_timeout(400)
+    check("разрез: чекбокс виден", page.is_visible("#drawingSectionField"))
+    page.check("#drawingSection")
+    page.wait_for_timeout(900)
+    st_sec = page.text_content("#status") or ""
+    check("разрез: статус с А-А и штриховкой",
+          "разрез А-А" in st_sec and "заштриховано" in st_sec, st_sec[:200])
+    check("разрез: поле положения видимо с min/max",
+          page.is_visible("#drawingSectionY") and page.input_value("#drawingSectionY") != "")
+    with page.expect_download(timeout=60000) as dl:
+        page.click("#drawingDxf")
+    dxf_sec = open(dl.value.path(), encoding="utf-8", errors="replace").read().replace("\r\n", "\n")
+    check("разрез: «А-А» в DXF (слой SECTION)", "\nSECTION\n" in dxf_sec and "А-А" in dxf_sec, "SECTION/А-А")
+    with page.expect_download(timeout=60000) as dl:
+        page.click("#drawingPdf")
+    check("разрез: PDF с разрезом", open(dl.value.path(), "rb").read(5) == b"%PDF-", "pdf")
+    page.uncheck("#drawingSection")
+    page.wait_for_timeout(700)
+    st_off = page.text_content("#status") or ""
+    check("разрез: выключение возвращает обычный вид",
+          "разрез А-А" not in st_off and "Чертёж построен" in st_off, st_off[:160])
+    page.click("#modeModel")
     page.wait_for_timeout(400)
     check("чертёж: селектор базы скрыт в модели", not page.is_visible("#drawingBaseField"))
     with page.expect_download() as dl:

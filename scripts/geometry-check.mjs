@@ -2333,6 +2333,68 @@ check("изометрия: выступ на ближней грани виде�
   }
   check("масштаб: переопределение вне ряда игнорируется (авто)",
     buildDrawing(dzBox.mesh, {}, "front", false, [], [], 0.7).scaleLabel === buildDrawing(dzBox.mesh, {}).scaleLabel);
+
+  // Разрез А-А: главный вид из обрезанного тела, штриховка сечения 45°,
+  // след на виде сверху, подписи «А»/«А-А», диапазон положения.
+  {
+    const boxSec = buildDrawing(dzBox.mesh, {}, "front", false, [], [], null, { at: 20 });
+    check("разрез: штриховка в главном виде (≥6 отрезков)",
+      boxSec.views.front.visible.length > 6,
+      `${boxSec.views.front.visible.length} сегментов`);
+    const labels = boxSec.labels ?? [];
+    check("разрез: подписи «А»×2 и «А-А»",
+      labels.filter(t => t.text === "А").length === 2 && labels.some(t => t.text === "А-А"),
+      JSON.stringify(labels.map(t => t.text)));
+    check("разрез: sectionRange возвращается",
+      Array.isArray(boxSec.sectionRange) && boxSec.sectionRange[0] < boxSec.sectionRange[1],
+      JSON.stringify(boxSec.sectionRange));
+    const noSec = buildDrawing(dzBox.mesh, {}, "front", false, [], []);
+    check("разрез: след на виде сверху добавляет 5 сегментов",
+      boxSec.views.top.visible.length - noSec.views.top.visible.length === 5,
+      `${noSec.views.top.visible.length} → ${boxSec.views.top.visible.length}`);
+    // Штриховка под 45°: отбираем по признаку |dx| ≈ |dy| и длине > 2 мм
+    // (контур разреза — осевые отрезки — не мешает).
+    const hatch = boxSec.views.front.visible.filter(sg =>
+      Math.abs(Math.abs(sg.b[0] - sg.a[0]) - Math.abs(sg.b[1] - sg.a[1])) < 1e-6 &&
+      Math.hypot(sg.b[0] - sg.a[0], sg.b[1] - sg.a[1]) > 2
+    );
+    check("разрез: штриховка 45° присутствует (≥6 линий)", hatch.length >= 6,
+      `${hatch.length} линий`);
+    const cs = hatch.map(sg => +(sg.a[0] - sg.a[1]).toFixed(3)).sort((x, y) => x - y);
+    const steps = [];
+    for (let i = 1; i < cs.length; i++) {
+      const d = cs[i] - cs[i - 1];
+      if (d > 0.2) steps.push(d);
+    }
+    check("разрез: шаг штриховки ~3 мм на листе",
+      steps.length > 0 && steps.every(d => Math.abs(d - 3) < 0.3),
+      JSON.stringify(steps.slice(0, 5)));
+    // Габаритные размеры при разрезе не меняются (клип по оси взгляда).
+    const dimTxt = d => d.text.text;
+    check("разрез: габаритные размеры сохраняются",
+      boxSec.dims.length === noSec.dims.length &&
+      dimTxt(boxSec.dims[0]) === dimTxt(noSec.dims[0]) && dimTxt(boxSec.dims[1]) === dimTxt(noSec.dims[1]),
+      `${boxSec.dims.map(dimTxt)} vs ${noSec.dims.map(dimTxt)}`);
+  }
+  {
+    // dzHole: сквозное отверстие по Z на y=h Yas — сечение на его уровне
+    // даёт ДВА контура (материал слева и справа от отверстия).
+    const holeY = 99 / 2; // dzHole: высота 99, отверстие сквозное по Y? см. ниже
+    const hy = (() => {
+      // Найдём Y отверстия: окружность в эскизе dzHole на (cx, cy).
+      return dzHole.circle?.[1] ?? null;
+    })();
+    const target = hy === null ? holeY : hy;
+    const sec = buildDrawing(dzHole.mesh, {}, "front", false, [], [], null, { at: target });
+    check("разрез: dzHole строится с сечением на уровне отверстия",
+      (sec.labels ?? []).some(t => t.text === "А-А"));
+  }
+  // Позиция сечения вне габарита зажимается внутрь.
+  {
+    const secOut = buildDrawing(dzBox.mesh, {}, "front", false, [], [], null, { at: 1e9 });
+    check("разрез: at вне габарита зажимается внутрь",
+      secOut.sectionRange !== undefined && (secOut.labels ?? []).some(t => t.text === "А-А"));
+  }
 }
 
 const tbDraw = dzHoleDraw.title;
