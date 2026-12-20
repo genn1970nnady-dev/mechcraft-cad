@@ -334,6 +334,8 @@ let drawingScaleOverride: number | null = null;
 let drawingSectionOn = false;
 let drawingSectionAt: number | null = null;
 let drawingSectionMode: "full" | "half" = "full";
+/** Сколько отверстий в текущем чертеже (для статуса осевых линий). */
+let drawingHolesCount = 0;
 const drawingCanvas = document.createElement("canvas");
 drawingCanvas.id = "drawingCanvas";
 drawingCanvas.style.cssText = "position:absolute;inset:0;display:none;z-index:1";
@@ -2288,8 +2290,10 @@ function rebuildDrawingDoc(): void {
   const sectionNote = drawingSectionOn
     ? `, ${drawingSectionMode === "half" ? "половинный разрез" : "разрез"} А-А (y = ${(drawingSectionAt ?? drawingSectionMid()).toFixed(1)} мм), сечение заштриховано`
     : "";
+  drawingHolesCount = holes.length;
+  const axesNote = holes.length > 0 ? ", осевые линии отверстий" : "";
   setStatus(
-    `Чертёж построен: база главного вида — ${baseNames[drawingBaseView]}, три вида по ГОСТ 2.305${drawingIsoEnabled ? " + изометрия ГОСТ 2.317" : ""}${sectionNote}, масштаб ${drawingDoc?.scaleLabel ?? "1:1"}${clampNote}. «DXF чертежа» — экспорт, ESC — к модели.`,
+    `Чертёж построен: база главного вида — ${baseNames[drawingBaseView]}, три вида по ГОСТ 2.305${drawingIsoEnabled ? " + изометрия ГОСТ 2.317" : ""}${sectionNote}${axesNote}, масштаб ${drawingDoc?.scaleLabel ?? "1:1"}${clampNote}. «DXF чертежа» — экспорт, ESC — к модели.`,
     "ok"
   );
 }
@@ -2334,7 +2338,7 @@ function setMode(next: "model" | "sketch" | "drawing"): void {
               ? "Направляющая лофта: ломаная отрезками; вертикальная ось эскиза — высота детали (z)."
               : "Режим эскиза: рисуйте, выбирайте точки и накладывайте ограничения."
         : mode === "drawing"
-          ? `Чертёж построен: база главного вида — ${({ front: "спереди", back: "сзади", left: "слева", right: "справа", top: "сверху", bottom: "снизу" } as Record<BaseViewId, string>)[drawingBaseView]}, три вида по ГОСТ 2.305${drawingIsoEnabled ? " + изометрия ГОСТ 2.317" : ""}${drawingSectionOn ? `, ${drawingSectionMode === "half" ? "половинный разрез" : "разрез"} А-А (y = ${(drawingSectionAt ?? drawingSectionMid()).toFixed(1)} мм), сечение заштриховано` : ""}, масштаб ${drawingDoc?.scaleLabel ?? "1:1"}${drawingDoc?.scaleClamped && drawingScaleOverride !== null ? ` (запрошен ${drawingScaleLabel(drawingScaleOverride)} — не помещается)` : ""}. «DXF чертежа» — экспорт, ESC — к модели.`
+          ? `Чертёж построен: база главного вида — ${({ front: "спереди", back: "сзади", left: "слева", right: "справа", top: "сверху", bottom: "снизу" } as Record<BaseViewId, string>)[drawingBaseView]}, три вида по ГОСТ 2.305${drawingIsoEnabled ? " + изометрия ГОСТ 2.317" : ""}${drawingSectionOn ? `, ${drawingSectionMode === "half" ? "половинный разрез" : "разрез"} А-А (y = ${(drawingSectionAt ?? drawingSectionMid()).toFixed(1)} мм), сечение заштриховано` : ""}${drawingHolesCount > 0 ? ", осевые линии отверстий" : ""}, масштаб ${drawingDoc?.scaleLabel ?? "1:1"}${drawingDoc?.scaleClamped && drawingScaleOverride !== null ? ` (запрошен ${drawingScaleLabel(drawingScaleOverride)} — не помещается)` : ""}. «DXF чертежа» — экспорт, ESC — к модели.`
           : "Режим 3D: изменяйте размеры справа — тело пересоберётся."
     );
   }
@@ -4580,6 +4584,7 @@ function renderDrawingCanvas(): void {
     doc.views.iso ? ["front", "top", "left", "iso" as ViewId] : ["front", "top", "left"];
   for (const v of viewIds) {
     drawSegs(doc.views[v].hidden, "#2e2e2e", 1.2, [6, 4]);
+    drawSegs(doc.views[v].axes ?? [], "#151515", 1.0, [7, 2, 1.2, 2]);
     drawSegs(doc.views[v].visible, "#151515", 1.5, null);
   }
   for (const d of doc.dims ?? []) drawSegs(d.lines, "#151515", 1.0, null);
@@ -4628,6 +4633,7 @@ function exportDrawingDxf(): void {
     : (["front", "top", "left"] as ViewId[])) {
     for (const seg of drawingDoc.views[v].visible) line(seg, "VISIBLE");
     for (const seg of drawingDoc.views[v].hidden) line(seg, "HIDDEN");
+    for (const seg of drawingDoc.views[v].axes ?? []) line(seg, "AXES");
   }
   for (const d of drawingDoc.dims ?? []) {
     for (const seg of d.lines) line(seg, "DIMENSION");

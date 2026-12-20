@@ -1869,6 +1869,7 @@ with sync_playwright() as p:
         page.click("#drawingDxf")
     dxf_sec = open(dl.value.path(), encoding="utf-8", errors="replace").read().replace("\r\n", "\n")
     check("разрез: «А-А» в DXF (слой SECTION)", "\nSECTION\n" in dxf_sec and "А-А" in dxf_sec, "SECTION/А-А")
+    check("осевые: слой AXES в DXF при наличии отверстий", "\nAXES\n" in dxf_sec, "AXES")
     with page.expect_download(timeout=60000) as dl:
         page.click("#drawingPdf")
     check("разрез: PDF с разрезом", open(dl.value.path(), "rb").read(5) == b"%PDF-", "pdf")

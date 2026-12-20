@@ -285,6 +285,8 @@ export interface ArcDim {
 export interface DrawingView {
   visible: Seg2[];
   hidden: Seg2[];
+  /** Осевые линии (ГОСТ 2.303): штрихпунктирные, координаты листа. */
+  axes?: Seg2[];
   /** Центр вида на листе, мм; uv-центр вида. */
   cx: number;
   cy: number;
@@ -1019,10 +1021,55 @@ export function buildDrawing(
       a: [cx + (s.a[0] - bb.cu) * scale, cy + (s.a[1] - bb.cv) * scale] as [number, number],
       b: [cx + (s.b[0] - bb.cu) * scale, cy + (s.b[1] - bb.cv) * scale] as [number, number]
     }));
+  // Осевые линии отверстий (ГОСТ 2.303): в лицевом виде — крест через
+  // центр окружности (вынос 3 мм за контур), в видах сбоку — ось вдоль
+  // оси отверстия (для сквозных — габарит тела, для глухих — глубина).
+  const axesRaw: Record<ViewId, Seg2[]> = { front: [], top: [], left: [] };
+  if (holes.length > 0) {
+    const rotFn = BASE_ROTATIONS[baseView];
+    const ext = 3 / scale;
+    const n0 = rotFn([0, 0, 1]);
+    const nl = Math.hypot(n0[0], n0[1], n0[2]) || 1;
+    const nh: Vec3 = [n0[0] / nl, n0[1] / nl, n0[2] / nl];
+    let eMin = Infinity;
+    let eMax = -Infinity;
+    {
+      const rp = rot.positions;
+      for (let i = 0; i + 2 < rp.length; i += 3) {
+        const d = nh[0] * rp[i] + nh[1] * rp[i + 1] + nh[2] * rp[i + 2];
+        eMin = Math.min(eMin, d);
+        eMax = Math.max(eMax, d);
+      }
+    }
+    for (const h of holes) {
+      if (!(h.r > 0)) continue;
+      const c = rotFn([h.x, h.y, 0]);
+      const blind = h.depth !== undefined && h.depth > 0;
+      const t0 = (blind ? 0 : eMin) - ext;
+      const t1 = (blind ? h.depth! : eMax) + ext;
+      for (const view of ["front", "top", "left"] as ViewId[]) {
+        const [u, v] = uv(view, c);
+        if (Math.abs(dot3(VIEW_AXES[view].w, nh)) > 0.999) {
+          const rr = h.r + ext;
+          axesRaw[view].push({ a: [u - rr, v], b: [u + rr, v] });
+          axesRaw[view].push({ a: [u, v - rr], b: [u, v + rr] });
+        } else {
+          const pa: Vec3 = [c[0] + nh[0] * t0, c[1] + nh[1] * t0, c[2] + nh[2] * t0];
+          const pb: Vec3 = [c[0] + nh[0] * t1, c[1] + nh[1] * t1, c[2] + nh[2] * t1];
+          const a2 = uv(view, pa);
+          const b2 = uv(view, pb);
+          if (Math.hypot(b2[0] - a2[0], b2[1] - a2[1]) > 1e-9) {
+            axesRaw[view].push({ a: a2, b: b2 });
+          }
+        }
+      }
+    }
+  }
   const views: Record<ViewId, DrawingView> & { iso?: DrawingView } = {
     front: {
       visible: place(raw.front.visible, bf, cf.cx, cf.cy),
       hidden: dropCoveredHidden(place(raw.front.visible, bf, cf.cx, cf.cy), place(raw.front.hidden, bf, cf.cx, cf.cy)),
+      ...(axesRaw.front.length > 0 ? { axes: place(axesRaw.front, bf, cf.cx, cf.cy) } : {}),
       cx: cf.cx,
       cy: cf.cy,
       s: scale
@@ -1030,6 +1077,7 @@ export function buildDrawing(
     top: {
       visible: place(raw.top.visible, bt, ct.cx, ct.cy),
       hidden: dropCoveredHidden(place(raw.top.visible, bt, ct.cx, ct.cy), place(raw.top.hidden, bt, ct.cx, ct.cy)),
+      ...(axesRaw.top.length > 0 ? { axes: place(axesRaw.top, bt, ct.cx, ct.cy) } : {}),
       cx: ct.cx,
       cy: ct.cy,
       s: scale
@@ -1037,6 +1085,7 @@ export function buildDrawing(
     left: {
       visible: place(raw.left.visible, bl, cl.cx, cl.cy),
       hidden: dropCoveredHidden(place(raw.left.visible, bl, cl.cx, cl.cy), place(raw.left.hidden, bl, cl.cx, cl.cy)),
+      ...(axesRaw.left.length > 0 ? { axes: place(axesRaw.left, bl, cl.cx, cl.cy) } : {}),
       cx: cl.cx,
       cy: cl.cy,
       s: scale

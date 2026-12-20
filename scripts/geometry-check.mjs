@@ -2078,6 +2078,44 @@ check("вид сверху: окружность отверстия видима
 check("вид слева: 2 скрытые линии стенки отверстия",
   dzHoleDraw.views.left.hidden.length === 2,
   `h=${dzHoleDraw.views.left.hidden.length}`);
+// Осевые линии (ГОСТ 2.303): крест в лицевом для отверстия виде (сверху),
+// ось вдоль оси отверстия в видах сбоку; вынос 3 мм за контур.
+{
+  // Осевые считаются только при переданном holes (как и Ø-выносы).
+  const dzHoleAx = buildDrawing(dzHole.mesh, {}, "front", false, [{ x: 30, y: 20, r: 8 }]);
+  const sc = dzHoleAx.scale;
+  const axTop = dzHoleAx.views.top.axes ?? [];
+  check("осевые: крест из 2 отрезков в виде сверху",
+    axTop.length === 2, `n=${axTop.length}`);
+  const horiz = axTop.find(sg => Math.abs(sg.a[1] - sg.b[1]) < 1e-6);
+  const vert = axTop.find(sg => Math.abs(sg.a[0] - sg.b[0]) < 1e-6);
+  check("осевые: крест — одна горизонталь и одна вертикаль",
+    horiz !== undefined && vert !== undefined);
+  if (horiz && vert) {
+    const hc = [(horiz.a[0] + horiz.b[0]) / 2, horiz.a[1]];
+    const vc = [vert.a[0], (vert.a[1] + vert.b[1]) / 2];
+    check("осевые: крест пересекается в одном центре",
+      Math.abs(hc[0] - vc[0]) < 1e-6 && Math.abs(hc[1] - vc[1]) < 1e-6);
+    const lenH = Math.hypot(horiz.b[0] - horiz.a[0], horiz.b[1] - horiz.a[1]);
+    check("осевые: длина креста = 2(r+3мм)·scale",
+      Math.abs(lenH - 2 * (8 + 3) * sc) < 0.5, `${lenH.toFixed(2)} vs ${(2 * 11 * sc).toFixed(2)}`);
+  }
+  const axFront = dzHoleAx.views.front.axes ?? [];
+  check("осевые: одна вертикальная ось в главном виде",
+    axFront.length === 1 && Math.abs(axFront[0].a[0] - axFront[0].b[0]) < 1e-6,
+    `n=${axFront.length}`);
+  if (axFront.length === 1) {
+    const lenF = Math.hypot(axFront[0].b[0] - axFront[0].a[0], axFront[0].b[1] - axFront[0].a[1]);
+    check("осевые: ось сквозного в главном виде = (глубина+6мм)·scale",
+      Math.abs(lenF - (20 + 6) * sc) < 0.5, `${lenF.toFixed(2)} vs ${(26 * sc).toFixed(2)}`);
+  }
+  check("осевые: одна ось в виде слева",
+    (dzHoleAx.views.left.axes ?? []).length === 1,
+    `n=${(dzHoleAx.views.left.axes ?? []).length}`);
+  check("осевые: у плиты без отверстий осевых нет",
+    (dzBoxDraw.views.front.axes ?? []).length === 0 &&
+    (dzBoxDraw.views.top.axes ?? []).length === 0);
+}
 
 const dzBig = kernel.extrudeProfile(
   [{ kind: "polygon", points: [[0, 0], [400, 0], [400, 300], [0, 300]] }],
