@@ -1872,6 +1872,19 @@ with sync_playwright() as p:
     with page.expect_download(timeout=60000) as dl:
         page.click("#drawingPdf")
     check("разрез: PDF с разрезом", open(dl.value.path(), "rb").read(5) == b"%PDF-", "pdf")
+    # Половинный разрез: совмещение половины вида с половиной разреза.
+    page.check("#drawingSection")
+    page.wait_for_timeout(400)
+    page.select_option("#drawingSectionMode", "half")
+    page.wait_for_timeout(900)
+    st_half = page.text_content("#status") or ""
+    check("половинный: статус «половинный разрез А-А»",
+          "половинный разрез А-А" in st_half and "заштриховано" in st_half, st_half[:200])
+    check("половинный: селектор синхронизирован",
+          page.input_value("#drawingSectionMode") == "half")
+    page.select_option("#drawingSectionMode", "full")
+    page.wait_for_timeout(700)
+    check("половинный: возврат к полному", "половинный" not in (page.text_content("#status") or "" or ""))
     page.uncheck("#drawingSection")
     page.wait_for_timeout(700)
     st_off = page.text_content("#status") or ""

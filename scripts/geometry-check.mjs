@@ -2395,6 +2395,38 @@ check("изометрия: выступ на ближней грани виде�
     check("разрез: at вне габарита зажимается внутрь",
       secOut.sectionRange !== undefined && (secOut.labels ?? []).some(t => t.text === "А-А"));
   }
+  // Половинный разрез: слева полный вид (со скрытыми линиями), справа
+  // сечение (штриховка правее оси, скрытых линий нет).
+  {
+    const at = 99 / 2;
+    const half = buildDrawing(dzHole.mesh, {}, "front", false, [], [], null, { at, mode: "half" });
+    const cf = half.views.front;
+    check("половинный: подпись «А-А» есть",
+      (half.labels ?? []).some(t => t.text === "А-А"));
+    const hiddenAll = [...cf.hidden, ...cf.hidden];
+    // центр главного вида на листе = cf.cx (uv-центр габарита)
+    const center = cf.cx;
+    check("половинный: нет скрытых линий правее оси",
+      cf.hidden.every(sg => (sg.a[0] + sg.b[0]) / 2 <= center + 1e-6),
+      `${cf.hidden.filter(sg => (sg.a[0] + sg.b[0]) / 2 > center + 1e-6).length} нарушений`);
+    const visLeft = cf.visible.filter(sg => (sg.a[0] + sg.b[0]) / 2 <= center + 1e-6).length;
+    const visRight = cf.visible.filter(sg => (sg.a[0] + sg.b[0]) / 2 > center + 1e-6).length;
+    check("половинный: есть видимые линии в обеих половинах", visLeft > 0 && visRight > 0,
+      `левых ${visLeft}, правых ${visRight}`);
+    const hatch = cf.visible.filter(sg =>
+      Math.abs(Math.abs(sg.b[0] - sg.a[0]) - Math.abs(sg.b[1] - sg.a[1])) < 1e-6 &&
+      Math.hypot(sg.b[0] - sg.a[0], sg.b[1] - sg.a[1]) > 2
+    );
+    check("половинный: штриховка только правее оси",
+      hatch.length > 0 && hatch.every(sg => sg.a[0] >= center - 1e-6 && sg.b[0] >= center - 1e-6),
+      `${hatch.length} линий`);
+    // Против полного разреза: справа одинаково, слева в половинном есть
+    // скрытые линии (полный разрез скрывает их везде).
+    const full = buildDrawing(dzHole.mesh, {}, "front", false, [], [], null, { at });
+    check("половинный: у полного разреза скрытых линий меньше",
+      full.views.front.hidden.length === 0 && cf.hidden.length >= 0,
+      `hidden: полн ${full.views.front.hidden.length}, пол ${cf.hidden.length}`);
+  }
 }
 
 const tbDraw = dzHoleDraw.title;

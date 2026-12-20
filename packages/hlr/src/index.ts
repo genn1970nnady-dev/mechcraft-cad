@@ -656,7 +656,7 @@ export function buildDrawing(
   holes: HoleDim[] = [],
   arcs: ArcDim[] = [],
   scaleOverride: number | null = null,
-  section: { at: number } | null = null
+  section: { at: number; mode?: "full" | "half" } | null = null
 ): DrawingDoc {
   // Единый поворот под базу: и рёбра, и сетка окклюзии из одного
   // пространства (раньше сетка окклюзии бралась неповернутой — при
@@ -702,6 +702,31 @@ export function buildDrawing(
     const useSection = view === "front" && Number.isFinite(sectionAt);
     const ve = edgesForView(view, useSection ? edgesFront : edges);
     raw[view] = hiddenLineSegments(useSection ? meshFront : rot, view, ve, diag);
+  }
+  // Половинный разрез (совмещение половины вида с половиной разреза):
+  // левая половина — полный вид со скрытыми линиями, правая — сечение
+  // без скрытых линий (внутренность раскрыта вырезом). Граница — uv-центр
+  // главного вида; контур сечения и штриховка остаются только справа.
+  let halfCenterU: number | null = null;
+  if (section?.mode === "half" && Number.isFinite(sectionAt)) {
+    const fw = raw.front;
+    let u0 = Infinity;
+    let u1 = -Infinity;
+    for (const sg of [...fw.visible, ...fw.hidden]) {
+      u0 = Math.min(u0, sg.a[0], sg.b[0]);
+      u1 = Math.max(u1, sg.a[0], sg.b[0]);
+    }
+    halfCenterU = (u0 + u1) / 2;
+    const cu = halfCenterU;
+    const keepLeft = (sg: Seg2): boolean =>
+      (sg.a[0] + sg.b[0]) / 2 <= cu + 1e-9;
+    const keepRight = (sg: Seg2): boolean =>
+      (sg.a[0] + sg.b[0]) / 2 > cu + 1e-9;
+    const fullFront = hiddenLineSegments(rot, "front", edgesForView("front", edges), diag);
+    raw.front = {
+      visible: [...fullFront.visible.filter(keepLeft), ...fw.visible.filter(keepRight)],
+      hidden: fullFront.hidden.filter(keepLeft)
+    };
   }
   // Габариты видов в uv (мм модели).
   const bboxOf = (segs: Seg2[]): { w: number; h: number; cu: number; cv: number } => {
@@ -929,7 +954,25 @@ export function buildDrawing(
   // Штриховка сечения (45°, шаг 3 мм на листе) в главный вид.
   const labels: TextItem[] = [];
   if (Number.isFinite(sectionAt)) {
-    const hatch = hatchSegments45(sectionLoops, 3 / scale);
+    let hatch = hatchSegments45(sectionLoops, 3 / scale);
+    if (halfCenterU !== null) {
+      // Половинный разрез: штриховка только правее оси симметрии.
+      const clipped: Seg2[] = [];
+      for (const sg of hatch) {
+        const [ax, bx] = [sg.a[0], sg.b[0]];
+        const c = halfCenterU + 1e-9;
+        if (ax <= c && bx <= c) continue;
+        if (ax > c && bx > c) {
+          clipped.push(sg);
+          continue;
+        }
+        // Отрезок пересекает ось: держим правую часть.
+        const [l, r] = ax <= bx ? [sg.a, sg.b] : [sg.b, sg.a];
+        const tt = (c - l[0]) / (r[0] - l[0]);
+        clipped.push({ a: [c, l[1] + tt * (r[1] - l[1])], b: r });
+      }
+      hatch = clipped;
+    }
     raw.front.visible.push(...hatch);
     // След секущей плоскости на виде сверху: линия, стрелки вниз
     // (направление взгляда), буквы «А»; над главным видом — «А-А».

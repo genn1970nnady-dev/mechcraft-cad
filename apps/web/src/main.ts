@@ -109,7 +109,11 @@ app.innerHTML = `
           </select>
         </label>
         <label id="drawingIsoField" title="Добавить прямоугольную изометрию по ГОСТ 2.317 (наблюдатель в октанте +X+Y+Z) четвёртым видом" hidden><input type="checkbox" id="drawingIso"> Изометрия</label>
-        <label id="drawingSectionField" title="Разрез А-А: половина тела между зрителем и секущей плоскостью убирается, сечение штрихуется под 45° (ГОСТ 2.305)" hidden><input type="checkbox" id="drawingSection"> Разрез <input id="drawingSectionY" type="number" step="0.5" hidden></label>
+        <label id="drawingSectionField" title="Разрез А-А: половина тела между зрителем и секущей плоскостью убирается, сечение штрихуется под 45° (ГОСТ 2.305)" hidden><input type="checkbox" id="drawingSection"> Разрез <input id="drawingSectionY" type="number" step="0.5" hidden>
+          <select id="drawingSectionMode" title="Полный — главный вид целиком в разрезе; половинный — совмещение половины вида с половиной разреза (ГОСТ 2.305)" hidden>
+            <option value="full">полный</option>
+            <option value="half">половинный</option>
+          </select></label>
         <input id="fileInput" type="file" accept=".json,application/json">
       </div>
     </header>
@@ -329,6 +333,7 @@ let drawingScaleOverride: number | null = null;
 /** Разрез А-А на главном виде; положение — по оси взгляда, null = середина. */
 let drawingSectionOn = false;
 let drawingSectionAt: number | null = null;
+let drawingSectionMode: "full" | "half" = "full";
 const drawingCanvas = document.createElement("canvas");
 drawingCanvas.id = "drawingCanvas";
 drawingCanvas.style.cssText = "position:absolute;inset:0;display:none;z-index:1";
@@ -1654,6 +1659,9 @@ function updateActionButtons(): void {
   const sectionY = el<HTMLInputElement>("#drawingSectionY");
   if (sectionBox.checked !== drawingSectionOn) sectionBox.checked = drawingSectionOn;
   sectionY.hidden = !drawingSectionOn;
+  const sectionMode = el<HTMLSelectElement>("#drawingSectionMode");
+  sectionMode.hidden = !drawingSectionOn;
+  if (sectionMode.value !== drawingSectionMode) sectionMode.value = drawingSectionMode;
   if (drawingSectionOn && drawingDoc?.sectionRange) {
     const [r0, r1] = drawingDoc.sectionRange;
     const lo = Number(r0.toFixed(1));
@@ -2261,7 +2269,7 @@ function rebuildDrawingDoc(): void {
     holes,
     [...arcs, ...filletCallouts],
     drawingScaleOverride,
-    drawingSectionOn ? { at: drawingSectionAt ?? drawingSectionMid() } : null
+    drawingSectionOn ? { at: drawingSectionAt ?? drawingSectionMid(), mode: drawingSectionMode } : null
   );
   renderDrawingCanvas();
   (window as unknown as { __drawingDoc?: unknown }).__drawingDoc = drawingDoc;
@@ -2278,7 +2286,7 @@ function rebuildDrawingDoc(): void {
     bottom: "снизу"
   };
   const sectionNote = drawingSectionOn
-    ? `, разрез А-А (y = ${(drawingSectionAt ?? drawingSectionMid()).toFixed(1)} мм), сечение заштриховано`
+    ? `, ${drawingSectionMode === "half" ? "половинный разрез" : "разрез"} А-А (y = ${(drawingSectionAt ?? drawingSectionMid()).toFixed(1)} мм), сечение заштриховано`
     : "";
   setStatus(
     `Чертёж построен: база главного вида — ${baseNames[drawingBaseView]}, три вида по ГОСТ 2.305${drawingIsoEnabled ? " + изометрия ГОСТ 2.317" : ""}${sectionNote}, масштаб ${drawingDoc?.scaleLabel ?? "1:1"}${clampNote}. «DXF чертежа» — экспорт, ESC — к модели.`,
@@ -2326,7 +2334,7 @@ function setMode(next: "model" | "sketch" | "drawing"): void {
               ? "Направляющая лофта: ломаная отрезками; вертикальная ось эскиза — высота детали (z)."
               : "Режим эскиза: рисуйте, выбирайте точки и накладывайте ограничения."
         : mode === "drawing"
-          ? `Чертёж построен: база главного вида — ${({ front: "спереди", back: "сзади", left: "слева", right: "справа", top: "сверху", bottom: "снизу" } as Record<BaseViewId, string>)[drawingBaseView]}, три вида по ГОСТ 2.305${drawingIsoEnabled ? " + изометрия ГОСТ 2.317" : ""}${drawingSectionOn ? `, разрез А-А (y = ${(drawingSectionAt ?? drawingSectionMid()).toFixed(1)} мм), сечение заштриховано` : ""}, масштаб ${drawingDoc?.scaleLabel ?? "1:1"}${drawingDoc?.scaleClamped && drawingScaleOverride !== null ? ` (запрошен ${drawingScaleLabel(drawingScaleOverride)} — не помещается)` : ""}. «DXF чертежа» — экспорт, ESC — к модели.`
+          ? `Чертёж построен: база главного вида — ${({ front: "спереди", back: "сзади", left: "слева", right: "справа", top: "сверху", bottom: "снизу" } as Record<BaseViewId, string>)[drawingBaseView]}, три вида по ГОСТ 2.305${drawingIsoEnabled ? " + изометрия ГОСТ 2.317" : ""}${drawingSectionOn ? `, ${drawingSectionMode === "half" ? "половинный разрез" : "разрез"} А-А (y = ${(drawingSectionAt ?? drawingSectionMid()).toFixed(1)} мм), сечение заштриховано` : ""}, масштаб ${drawingDoc?.scaleLabel ?? "1:1"}${drawingDoc?.scaleClamped && drawingScaleOverride !== null ? ` (запрошен ${drawingScaleLabel(drawingScaleOverride)} — не помещается)` : ""}. «DXF чертежа» — экспорт, ESC — к модели.`
           : "Режим 3D: изменяйте размеры справа — тело пересоберётся."
     );
   }
@@ -4921,6 +4929,14 @@ el<HTMLInputElement>("#drawingSection").addEventListener("change", () => {
   if (mode !== "drawing") return;
   drawingSectionOn = el<HTMLInputElement>("#drawingSection").checked;
   if (!drawingSectionOn) drawingSectionAt = null;
+  if (!currentMeshData || modelExportBlock) return;
+  rebuildDrawingDoc();
+  updateActionButtons();
+});
+
+el<HTMLSelectElement>("#drawingSectionMode").addEventListener("change", () => {
+  if (mode !== "drawing" || !drawingSectionOn) return;
+  drawingSectionMode = el<HTMLSelectElement>("#drawingSectionMode").value === "half" ? "half" : "full";
   if (!currentMeshData || modelExportBlock) return;
   rebuildDrawingDoc();
   updateActionButtons();
