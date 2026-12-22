@@ -93,6 +93,89 @@ function clipMeshY(m: HlrMesh, at: number): HlrMesh {
 }
 
 /**
+ * Клип меша полупространством x ≤ at (keepLess) или x > at.
+ * Для ступенчатого разреза: левая/правая половины тела до излома.
+ */
+function clipMeshX(m: HlrMesh, at: number, keepLess: boolean): HlrMesh {
+  const p = m.positions;
+  const outPos: number[] = Array.from(p);
+  const outIdx: number[] = [];
+  const inside = (x: number): boolean => (keepLess ? x <= at + 1e-9 : x > at + 1e-9);
+  for (let t = 0; t + 2 < m.indices.length; t += 3) {
+    const i0 = m.indices[t];
+    const i1 = m.indices[t + 1];
+    const i2 = m.indices[t + 2];
+    const xs = [p[i0 * 3], p[i1 * 3], p[i2 * 3]];
+    if (inside(xs[0]) && inside(xs[1]) && inside(xs[2])) {
+      outIdx.push(i0, i1, i2);
+      continue;
+    }
+    if (!inside(xs[0]) && !inside(xs[1]) && !inside(xs[2])) continue;
+    const poly: Array<[number, number, number]> = [];
+    for (let k = 0; k < 3; k++) {
+      const ia = [i0, i1, i2][k];
+      const ib = [i0, i1, i2][(k + 1) % 3];
+      const pa: [number, number, number] = [p[ia * 3], p[ia * 3 + 1], p[ia * 3 + 2]];
+      const pb: [number, number, number] = [p[ib * 3], p[ib * 3 + 1], p[ib * 3 + 2]];
+      const ina = inside(pa[0]);
+      const inb = inside(pb[0]);
+      if (ina) poly.push(pa);
+      if (ina !== inb) {
+        const tt = (at - pa[0]) / (pb[0] - pa[0]);
+        poly.push([at, pa[1] + tt * (pb[1] - pa[1]), pa[2] + tt * (pb[2] - pa[2])]);
+      }
+    }
+    if (poly.length >= 3) {
+      const ids = poly.map(q => {
+        outPos.push(q[0], q[1], q[2]);
+        return outPos.length / 3 - 1;
+      });
+      for (let k = 1; k + 1 < ids.length; k++) outIdx.push(ids[0], ids[k], ids[k + 1]);
+    }
+  }
+  return { positions: new Float32Array(outPos), indices: new Uint32Array(outIdx) };
+}
+
+/** Объединение мешов без булевых операций (конкатенация вершин/индексов). */
+function mergeMeshes(a: HlrMesh, b: HlrMesh): HlrMesh {
+  const off = a.positions.length / 3;
+  const pos = new Float32Array(a.positions.length + b.positions.length);
+  pos.set(a.positions, 0);
+  pos.set(b.positions, a.positions.length);
+  const idx = new Uint32Array(a.indices.length + b.indices.length);
+  idx.set(a.indices, 0);
+  for (let i = 0; i < b.indices.length; i++) idx[a.indices.length + i] = b.indices[i] + off;
+  return { positions: pos, indices: idx };
+}
+
+/** Клип полигона сечения [x, z] полупространством x ≤ at / x > at. */
+function clipPolyX(
+  poly: Array<[number, number]>,
+  at: number,
+  keepLess: boolean
+): Array<[number, number]> {
+  const inside = (x: number): boolean => (keepLess ? x <= at + 1e-9 : x > at + 1e-9);
+  const out: Array<[number, number]> = [];
+  for (let i = 0; i < poly.length; i++) {
+    const A = poly[i];
+    const B = poly[(i + 1) % poly.length];
+    const ina = inside(A[0]);
+    const inb = inside(B[0]);
+    if (inb) {
+      if (!ina) {
+        const tt = (at - A[0]) / (B[0] - A[0]);
+        out.push([at, A[1] + tt * (B[1] - A[1])]);
+      }
+      out.push(B);
+    } else if (ina) {
+      const tt = (at - A[0]) / (B[0] - A[0]);
+      out.push([at, A[1] + tt * (B[1] - A[1])]);
+    }
+  }
+  return out;
+}
+
+/**
  * Замкнутые контуры сечения плоскостью y = at: отрезки пересечения
  * треугольников с плоскостью, сшитые в полилинии. Точки — [x, z] (uv
  * главного вида без пересчёта: u = x, v = z).
@@ -318,6 +401,10 @@ export interface DrawingDoc {
   labels?: TextItem[];
   /** Диапазон положения секущей плоскости по оси взгляда (мм модели). */
   sectionRange?: [number, number];
+  /** Ступенчатый разрез: вторая плоскость и абсцисса излома (мм модели). */
+  sectionStepped?: { at2: number; bendX: number };
+  /** Габарит тела по x (мм модели) — для ползунка излома. */
+  sectionRangeX?: [number, number];
   /** Выносной элемент (ГОСТ 2.314): маркер на главном виде + увеличенный вид. */
   detail?: {
     letter: string;
@@ -706,7 +793,7 @@ export function buildDrawing(
   holes: HoleDim[] = [],
   arcs: ArcDim[] = [],
   scaleOverride: number | null = null,
-  section: { at: number; mode?: "full" | "half" } | null = null,
+  section: { at: number; mode?: "full" | "half" | "stepped"; at2?: number; bendX?: number } | null = null,
   detail: { holeIdx: number; r: number; mult: number } | null = null
 ): DrawingDoc {
   // Единый поворот под базу: и рёбра, и сетка окклюзии из одного
@@ -733,21 +820,56 @@ export function buildDrawing(
   let edgesFront = edges;
   let sectionLoops: Array<Array<[number, number]>> = [];
   let sectionAt = NaN;
+  let sectionYRange: [number, number] | null = null;
+  let sectionXRange: [number, number] | null = null;
+  /** Ступенчатый разрез: вторая плоскость и абсцисса излома. */
+  let sectionStepped: { at2: number; bendX: number } | null = null;
   if (section && Number.isFinite(section.at)) {
     let ry0 = Infinity;
     let ry1 = -Infinity;
+    let rx0 = Infinity;
+    let rx1 = -Infinity;
     {
       const rp = rot.positions;
       for (let i = 0; i + 2 < rp.length; i += 3) {
         ry0 = Math.min(ry0, rp[i + 1]);
         ry1 = Math.max(ry1, rp[i + 1]);
+        rx0 = Math.min(rx0, rp[i]);
+        rx1 = Math.max(rx1, rp[i]);
       }
     }
+    sectionYRange = [ry0, ry1];
+    sectionXRange = [rx0, rx1];
     const span = Math.max(ry1 - ry0, 1e-6);
     sectionAt = Math.min(Math.max(section.at, ry0 + span * 1e-3), ry1 - span * 1e-3);
-    meshFront = clipMeshY(rot, sectionAt);
-    edgesFront = extractFeatureEdges(meshFront);
-    sectionLoops = planePolygonsY(rot, sectionAt);
+    const steppedOk =
+      section.mode === "stepped" &&
+      Number.isFinite(section.at2) &&
+      Number.isFinite(section.bendX) &&
+      Math.abs(section.at2! - section.at) > span * 1e-3;
+    if (steppedOk) {
+      // Ступенчатый разрез (ГОСТ 2.305): две параллельные плоскости
+      // y = at / y = at2 с изломом по x = bendX; стенка излома и её рёбра
+      // в сечении не отображаются.
+      const at2 = Math.min(Math.max(section.at2!, ry0 + span * 1e-3), ry1 - span * 1e-3);
+      const rspanX = Math.max(rx1 - rx0, 1e-6);
+      const xB = Math.min(Math.max(section.bendX!, rx0 + rspanX * 1e-3), rx1 - rspanX * 1e-3);
+      sectionStepped = { at2, bendX: xB };
+      const m1 = clipMeshX(clipMeshY(rot, sectionAt), xB, true);
+      const m2 = clipMeshX(clipMeshY(rot, at2), xB, false);
+      meshFront = mergeMeshes(m1, m2);
+      edgesFront = extractFeatureEdges(meshFront).filter(
+        e => !(Math.abs(e.a[0] - xB) < 1e-6 && Math.abs(e.b[0] - xB) < 1e-6)
+      );
+      sectionLoops = [
+        ...planePolygonsY(rot, sectionAt).map(pl => clipPolyX(pl, xB, true)),
+        ...planePolygonsY(rot, at2).map(pl => clipPolyX(pl, xB, false))
+      ].filter(pl => pl.length >= 3);
+    } else {
+      meshFront = clipMeshY(rot, sectionAt);
+      edgesFront = extractFeatureEdges(meshFront);
+      sectionLoops = planePolygonsY(rot, sectionAt);
+    }
   }
   for (const view of (iso ? ["front", "top", "left", "iso"] : ["front", "top", "left"]) as ProjView[]) {
     const useSection = view === "front" && Number.isFinite(sectionAt);
@@ -1025,28 +1147,47 @@ export function buildDrawing(
       hatch = clipped;
     }
     raw.front.visible.push(...hatch);
-    // След секущей плоскости на виде сверху: линия, стрелки вниз
-    // (направление взгляда), буквы «А»; над главным видом — «А-А».
+    // След секущей плоскости на виде сверху: линия (для ступенчатого —
+    // ломаная с изломом), стрелки вниз (направление взгляда), буквы «А»;
+    // над главным видом — «А-А».
     const t0 = bt.cu - bt.w / 2;
     const t1 = bt.cu + bt.w / 2;
-    raw.top.visible.push({ a: [t0, sectionAt], b: [t1, sectionAt] });
     const arrowL = 5 / scale;
     const arrowW = 1.5 / scale;
-    for (const ex of [t0, t1]) {
-      raw.top.visible.push({ a: [ex, sectionAt], b: [ex - arrowW, sectionAt - arrowL] });
-      raw.top.visible.push({ a: [ex, sectionAt], b: [ex + arrowW, sectionAt - arrowL] });
+    const traceEnds: Array<[number, number]> = sectionStepped
+      ? [
+          [t0, sectionAt],
+          [t1, sectionStepped.at2]
+        ]
+      : [
+          [t0, sectionAt],
+          [t1, sectionAt]
+        ];
+    if (sectionStepped) {
+      const [x1u, x2u] = traceEnds;
+      raw.top.visible.push(
+        { a: [x1u[0], x1u[1]], b: [sectionStepped.bendX, x1u[1]] },
+        { a: [sectionStepped.bendX, x1u[1]], b: [sectionStepped.bendX, x2u[1]] },
+        { a: [sectionStepped.bendX, x2u[1]], b: [x2u[0], x2u[1]] }
+      );
+    } else {
+      raw.top.visible.push({ a: [t0, sectionAt], b: [t1, sectionAt] });
+    }
+    for (const [ex, ey] of traceEnds) {
+      raw.top.visible.push({ a: [ex, ey], b: [ex - arrowW, ey - arrowL] });
+      raw.top.visible.push({ a: [ex, ey], b: [ex + arrowW, ey - arrowL] });
     }
     labels.push(
       {
-        x: ct.cx + (t0 - bt.cu) * scale - 3,
-        y: ct.cy + (sectionAt - bt.cv) * scale + 1,
+        x: ct.cx + (traceEnds[0][0] - bt.cu) * scale - 3,
+        y: ct.cy + (traceEnds[0][1] - bt.cv) * scale + 1,
         size: 7,
         text: "А",
         align: "right"
       },
       {
-        x: ct.cx + (t1 - bt.cu) * scale + 3,
-        y: ct.cy + (sectionAt - bt.cv) * scale + 1,
+        x: ct.cx + (traceEnds[1][0] - bt.cu) * scale + 3,
+        y: ct.cy + (traceEnds[1][1] - bt.cv) * scale + 1,
         size: 7,
         text: "А",
         align: "left"
@@ -1368,16 +1509,11 @@ export function buildDrawing(
     ...(labels.length > 0 ? { labels } : {}),
     ...(Number.isFinite(sectionAt)
       ? {
-          sectionRange: (() => {
-            let a = Infinity;
-            let b = -Infinity;
-            const rp = rot.positions;
-            for (let i = 0; i + 2 < rp.length; i += 3) {
-              a = Math.min(a, rp[i + 1]);
-              b = Math.max(b, rp[i + 1]);
-            }
-            return [a, b] as [number, number];
-          })()
+          sectionRange: (sectionYRange ?? [0, 0]) as [number, number],
+          ...(sectionStepped
+            ? { sectionStepped: { at2: sectionStepped.at2, bendX: sectionStepped.bendX } }
+            : {}),
+          sectionRangeX: (sectionXRange ?? [0, 0]) as [number, number]
         }
       : {}),
     ...(dtl ? { detail: dtl } : {}),

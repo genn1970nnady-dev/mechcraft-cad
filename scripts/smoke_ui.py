@@ -1905,6 +1905,24 @@ with sync_playwright() as p:
     page.select_option("#drawingSectionMode", "full")
     page.wait_for_timeout(700)
     check("половинный: возврат к полному", "половинный" not in (page.text_content("#status") or "" or ""))
+    # Ступенчатый разрез: две параллельные плоскости с ломаным следом.
+    page.select_option("#drawingSectionMode", "stepped")
+    page.wait_for_timeout(1000)
+    st_step = page.text_content("#status") or ""
+    check("ступенчатый: статус с двумя плоскостями и изломом",
+          "ступенчатый разрез А-А" in st_step and "излом x =" in st_step and "сечения заштрихованы" in st_step,
+          st_step[:240])
+    check("ступенчатый: поля второй плоскости и излома видимы",
+          page.is_visible("#drawingSectionY2") and page.is_visible("#drawingSectionXBend") and
+          page.input_value("#drawingSectionY2") != "" and page.input_value("#drawingSectionXBend") != "")
+    with page.expect_download(timeout=60000) as dl:
+        page.click("#drawingDxf")
+    dxf_step = open(dl.value.path(), encoding="utf-8", errors="replace").read().replace("\r\n", "\n")
+    check("ступенчатый: «А-А» в DXF", "А-А" in dxf_step, "А-А")
+    page.select_option("#drawingSectionMode", "full")
+    page.wait_for_timeout(700)
+    check("ступенчатый: поля скрыты при полном разрезе",
+          page.is_visible("#drawingSectionY2") is False)
     page.uncheck("#drawingSection")
     page.wait_for_timeout(700)
     st_off = page.text_content("#status") or ""

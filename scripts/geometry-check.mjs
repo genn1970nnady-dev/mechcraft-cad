@@ -2167,6 +2167,68 @@ check("вид слева: 2 скрытые линии стенки отверс�
   check("выносной: без параметра элемента в документе нет",
     (dzBoxDraw.detail ?? undefined) === undefined);
 }
+// Ступенчатый разрез (ГОСТ 2.305): две параллельные секущие плоскости
+// с изломом; стенка излома и её рёбра в сечении не отображаются.
+{
+  const dz2 = kernel.extrudeProfile(
+    [
+      { kind: "polygon", points: [[0, 0], [60, 0], [60, 40], [0, 40]] },
+      { kind: "circle", center: [15, 30], r: 5 },
+      { kind: "circle", center: [45, 10], r: 5 }
+    ],
+    20
+  );
+  // Плоскости с хордой: at=28 режет отверстие 1 (центр y=30, r=5),
+  // at2=12 — отверстие 2 (центр y=10); касание центра даёт вырожденное сечение.
+  const dstep = buildDrawing(dz2.mesh, {}, "front", false, [], [], null,
+    { at: 28, mode: "stepped", at2: 12, bendX: 30 });
+  const sc = dstep.scale;
+  check("ступенчатый: параметры в документе + габарит X для излома",
+    dstep.sectionStepped !== undefined && Math.abs(dstep.sectionStepped.at2 - 12) < 1e-6 &&
+    Math.abs(dstep.sectionStepped.bendX - 30) < 1e-6 && dstep.sectionRangeX !== undefined);
+  const f = dstep.views.front;
+  const allF = [...f.visible, ...f.hidden];
+  const uf = f.cx; // излом x=30 — центр симметричной плиты
+  const junction = allF.filter(sg => Math.abs(sg.a[0] - uf) < 1e-6 && Math.abs(sg.b[0] - uf) < 1e-6);
+  check("ступенчатый: стенка излома не рисуется в главном виде",
+    junction.length === 0, `n=${junction.length}`);
+  const hatch45 = f.visible.filter(sg => {
+    const dx = Math.abs(sg.b[0] - sg.a[0]);
+    const dy = Math.abs(sg.b[1] - sg.a[1]);
+    return dx > 1e-6 && Math.abs(dx - dy) < 1e-6;
+  });
+  check("ступенчатый: штриховка в обеих ступенях",
+    hatch45.some(sg => Math.max(sg.a[0], sg.b[0]) < uf - 0.01) &&
+    hatch45.some(sg => Math.min(sg.a[0], sg.b[0]) > uf + 0.01),
+    `n=${hatch45.length}`);
+  const atU = (sg, u, tol) => Math.abs(sg.a[0] - u) < tol && Math.abs(sg.b[0] - u) < tol;
+  // Хорда отверстия на секущей плоскости: 15 ± sqrt(r² − d²), d = 2.
+  const ch = Math.sqrt(25 - 4);
+  const uL1 = f.cx + (15 - ch - 30) * sc, uR1 = f.cx + (15 + ch - 30) * sc;
+  const uL2 = f.cx + (45 - ch - 30) * sc, uR2 = f.cx + (45 + ch - 30) * sc;
+  check("ступенчатый: стенки левого отверстия в сечении (хорда)",
+    allF.some(sg => atU(sg, uL1, 0.2)) && allF.some(sg => atU(sg, uR1, 0.2)));
+  check("ступенчатый: стенки правого отверстия в сечении (хорда)",
+    allF.some(sg => atU(sg, uL2, 0.2)) && allF.some(sg => atU(sg, uR2, 0.2)));
+  const t = dstep.views.top;
+  const utr = t.cx;
+  const bendSeg = t.visible.filter(sg => Math.abs(sg.a[0] - utr) < 1e-6 && Math.abs(sg.b[0] - utr) < 1e-6);
+  check("ступенчатый: излом следа — вертикаль между плоскостями (длина 16·scale)",
+    bendSeg.some(sg => Math.abs(Math.abs(sg.b[1] - sg.a[1]) - 16 * sc) < 0.5),
+    bendSeg.map(sg => Math.abs(sg.b[1] - sg.a[1]).toFixed(1)).join(","));
+  const v1 = t.cy + 8 * sc, v2 = t.cy - 8 * sc;
+  const h1 = t.visible.filter(sg => Math.abs(sg.a[1] - v1) < 1e-6 && Math.abs(sg.b[1] - v1) < 1e-6 &&
+    Math.abs(sg.b[0] - sg.a[0]) > 20 * sc);
+  const h2 = t.visible.filter(sg => Math.abs(sg.a[1] - v2) < 1e-6 && Math.abs(sg.b[1] - v2) < 1e-6 &&
+    Math.abs(sg.b[0] - sg.a[0]) > 20 * sc);
+  check("ступенчатый: оба колена следа на своих уровнях",
+    h1.length >= 1 && h2.length >= 1, `${h1.length}/${h2.length}`);
+  check("ступенчатый: подпись А-А над видом сохранена",
+    (dstep.labels ?? []).some(lb => lb.text === "А-А"));
+  const dng = buildDrawing(dz2.mesh, {}, "front", false, [], [], null, { at: 28, mode: "stepped" });
+  check("ступенчатый: без второй плоскости — прямой разрез",
+    dng.sectionStepped === undefined && dng.views.front.visible.length > 0);
+}
 
 const dzBig = kernel.extrudeProfile(
   [{ kind: "polygon", points: [[0, 0], [400, 0], [400, 300], [0, 300]] }],
