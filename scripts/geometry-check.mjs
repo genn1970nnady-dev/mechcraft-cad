@@ -2116,6 +2116,57 @@ check("вид слева: 2 скрытые линии стенки отверс�
     (dzBoxDraw.views.front.axes ?? []).length === 0 &&
     (dzBoxDraw.views.top.axes ?? []).length === 0);
 }
+// Выносной элемент (ГОСТ 2.314): маркер-окружность на главном виде +
+// увеличенный круговой вид; буква А (Б при разрезе), масштаб 2:1.
+{
+  const dd = buildDrawing(dzHole.mesh, {}, "front", false, [{ x: 30, y: 20, r: 8 }], [], null, null,
+    { holeIdx: 1, r: 12, mult: 2 });
+  const sc = dd.scale;
+  check("выносной: элемент есть, буква А, масштаб 2:1",
+    dd.detail !== undefined && dd.detail.letter === "А" && dd.detail.scaleLabel === "2:1");
+  const d = dd.detail;
+  if (d) {
+    check("выносной: маркер в центре вида у симметричной плиты",
+      Math.abs(d.markerCx - dd.views.front.cx) < 0.5 && Math.abs(d.markerCy - dd.views.front.cy) < 0.5,
+      `m(${d.markerCx.toFixed(1)},${d.markerCy.toFixed(1)}) v(${dd.views.front.cx.toFixed(1)},${dd.views.front.cy.toFixed(1)})`);
+    check("выносной: радиус маркера = r·scale главного вида",
+      Math.abs(d.markerR - 12 * sc) < 1e-6, `${d.markerR.toFixed(2)} vs ${(12 * sc).toFixed(2)}`);
+    check("выносной: маркер — замкнутый 64-угольник",
+      d.markerLines.length === 64,
+      `n=${d.markerLines.length}`);
+    const [dcx, dcy] = [d.view.cx, d.view.cy];
+    let maxDist = 0;
+    for (const sg of [...d.view.visible, ...d.view.hidden, ...(d.view.axes ?? [])]) {
+      maxDist = Math.max(maxDist, Math.hypot(sg.a[0] - dcx, sg.a[1] - dcy), Math.hypot(sg.b[0] - dcx, sg.b[1] - dcy));
+    }
+    check("выносной: все сегменты внутри круга r·mult",
+      maxDist <= 12 * 2 + 0.1, `max ${maxDist.toFixed(2)}`);
+    check("выносной: контур детали — 2 видимых (верх/низ), стенки отверстия — 2 скрытых",
+      d.view.visible.length === 2 && d.view.hidden.length === 2,
+      `v=${d.view.visible.length} h=${d.view.hidden.length}`);
+    const hidLen = d.view.hidden.map(sg => Math.hypot(sg.b[0] - sg.a[0], sg.b[1] - sg.a[1]));
+    check("выносной: скрытые стенки по 2·sqrt(r²−r_отв²)·mult ≈ 35.8",
+      hidLen.every(v => Math.abs(v - 2 * Math.sqrt(12 * 12 - 8 * 8) * 2) < 0.5),
+      hidLen.map(v => v.toFixed(2)).join(","));
+    check("выносной: ось отверстия в выносе — 1 вертикаль",
+      (d.view.axes ?? []).length === 1 && Math.abs(d.view.axes[0].a[0] - d.view.axes[0].b[0]) < 1e-6,
+      `n=${(d.view.axes ?? []).length}`);
+    check("выносной: подписи буквы у маркера и у вида",
+      (dd.labels ?? []).some(t => t.text === "А") && (dd.labels ?? []).some(t => t.text === "А (2:1)"));
+    // Якорь-центр детали для плиты без отверстий.
+    const dc = buildDrawing(dzBox.mesh, {}, "front", false, [], [], null, null, { holeIdx: 0, r: 10, mult: 2 });
+    check("выносной: центр детали — маркер в центре вида, скрытых нет",
+      dc.detail !== undefined && Math.abs(dc.detail.markerCx - dc.views.front.cx) < 0.5 &&
+      Math.abs(dc.detail.markerCy - dc.views.front.cy) < 0.5 && dc.detail.view.hidden.length === 0);
+    // Буква Б при активном разрезе.
+    const db = buildDrawing(dzHole.mesh, {}, "front", false, [{ x: 30, y: 20, r: 8 }], [], null, { at: 10 },
+      { holeIdx: 1, r: 12, mult: 2 });
+    check("выносной: при разрезе буква Б",
+      db.detail !== undefined && db.detail.letter === "Б" && (db.labels ?? []).some(t => t.text === "Б (2:1)"));
+  }
+  check("выносной: без параметра элемента в документе нет",
+    (dzBoxDraw.detail ?? undefined) === undefined);
+}
 
 const dzBig = kernel.extrudeProfile(
   [{ kind: "polygon", points: [[0, 0], [400, 0], [400, 300], [0, 300]] }],

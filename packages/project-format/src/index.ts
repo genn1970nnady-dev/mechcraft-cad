@@ -27,6 +27,11 @@ export interface DrawingSettings {
   baseView?: "front" | "back" | "left" | "right" | "top" | "bottom";
   iso?: boolean;
   scale?: number | null;
+  /** Выносной элемент (ГОСТ 2.314): вкл., якорь (0 — центр, 1..N — отверстие), радиус и масштаб. */
+  detailOn?: boolean;
+  detailAnchor?: number;
+  detailR?: number;
+  detailMult?: 2 | 4;
 }
 
 export interface ProjectDoc {
@@ -173,6 +178,15 @@ export function parseProject(text: string): ParsedProject {
         if (d.scale === null || (typeof d.scale === "number" && Number.isFinite(d.scale))) {
           out.scale = d.scale as number | null;
         }
+        if (d.detailOn === true) out.detailOn = true;
+        if (typeof d.detailAnchor === "number" && Number.isFinite(d.detailAnchor) && d.detailAnchor >= 0) {
+          out.detailAnchor = d.detailAnchor;
+        }
+        if (typeof d.detailR === "number" && Number.isFinite(d.detailR) && d.detailR >= 3) {
+          out.detailR = Math.min(60, d.detailR);
+        }
+        if (d.detailMult === 4) out.detailMult = 4;
+        else if (d.detailOn === true) out.detailMult = 2;
         return Object.keys(out).length > 0 ? out : undefined;
       })(),
       sketches,

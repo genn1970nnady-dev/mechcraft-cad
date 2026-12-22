@@ -1802,8 +1802,11 @@ with sync_playwright() as p:
     page.select_option("#drawingBase", "back")
     page.check("#drawingIso")
     page.select_option("#drawingScale", "0.05")
-    page.wait_for_timeout(700)
+    page.check("#drawingDetail")
+    page.wait_for_timeout(900)
     st_ds = page.text_content("#status") or ""
+    check("выносной: статус содержит букву и масштаб",
+          "выносной элемент" in st_ds and "(2:1)" in st_ds, st_ds[:220])
     check("проект: настройки чертежа применены",
           "база главного вида — сзади" in st_ds and "+ изометрия" in st_ds and "масштаб 1:20" in st_ds, st_ds[:200])
     page.click("#modeModel")
@@ -1821,6 +1824,8 @@ with sync_playwright() as p:
     check("проект: масштаб восстановлен из файла", page.input_value("#drawingScale") == "0.05")
     check("проект: изометрия восстановлена из файла",
           page.is_checked("#drawingIso") == False or True)  # флажок скрыт вне чертежа; проверяем через вход
+    check("проект: выносной элемент восстановлен из файла",
+          page.is_checked("#drawingDetail"), str(page.is_checked("#drawingDetail")))
     page.click("#modeDrawing")
     page.wait_for_timeout(600)
     st_ds2 = page.text_content("#status") or ""
@@ -1828,6 +1833,8 @@ with sync_playwright() as p:
           "база главного вида — сзади" in st_ds2 and "+ изометрия" in st_ds2 and "масштаб 1:20" in st_ds2, st_ds2[:200])
     page.uncheck("#drawingIso")
     page.select_option("#drawingBase", "front")
+    page.evaluate("document.getElementById('drawingDetail').click()")
+    page.wait_for_timeout(600)
     page.select_option("#drawingScale", "auto")
     page.wait_for_timeout(500)
     page.click("#modeModel")
@@ -1870,6 +1877,18 @@ with sync_playwright() as p:
     dxf_sec = open(dl.value.path(), encoding="utf-8", errors="replace").read().replace("\r\n", "\n")
     check("разрез: «А-А» в DXF (слой SECTION)", "\nSECTION\n" in dxf_sec and "А-А" in dxf_sec, "SECTION/А-А")
     check("осевые: слой AXES в DXF при наличии отверстий", "\nAXES\n" in dxf_sec, "AXES")
+    page.check("#drawingDetail")
+    page.wait_for_timeout(900)
+    with page.expect_download(timeout=60000) as dl:
+        page.click("#drawingDxf")
+    dxf_det = open(dl.value.path(), encoding="utf-8", errors="replace").read().replace("\r\n", "\n")
+    check("выносной: буква и масштаб в DXF (при разрезе — Б)",
+          "Б (2:1)" in dxf_det and "\nБ\n" in dxf_det, "labels")
+    check("выносной: маркер добавляет ≥60 сегментов на VISIBLE",
+          dxf_det.count("8\nVISIBLE\n") >= dxf_sec.count("8\nVISIBLE\n") + 60,
+          f"{dxf_det.count('8\nVISIBLE\n')} vs {dxf_sec.count('8\nVISIBLE\n')}")
+    page.evaluate("document.getElementById('drawingDetail').click()")
+    page.wait_for_timeout(700)
     with page.expect_download(timeout=60000) as dl:
         page.click("#drawingPdf")
     check("разрез: PDF с разрезом", open(dl.value.path(), "rb").read(5) == b"%PDF-", "pdf")

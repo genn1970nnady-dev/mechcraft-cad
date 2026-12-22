@@ -318,6 +318,16 @@ export interface DrawingDoc {
   labels?: TextItem[];
   /** Диапазон положения секущей плоскости по оси взгляда (мм модели). */
   sectionRange?: [number, number];
+  /** Выносной элемент (ГОСТ 2.314): маркер на главном виде + увеличенный вид. */
+  detail?: {
+    letter: string;
+    scaleLabel: string;
+    view: DrawingView;
+    markerCx: number;
+    markerCy: number;
+    markerR: number;
+    markerLines: Seg2[];
+  };
   /** Всего рёбер признаков в модели. */
   edgeCount: number;
 }
@@ -650,6 +660,44 @@ const dimValue = (v: number): string => {
   return Number.isInteger(r) ? String(r) : r.toFixed(1);
 };
 
+/** Габарит облака точек вдоль направления n. */
+const eMinAxis = (pos: ArrayLike<number>, n: [number, number, number]): number => {
+  let m = Infinity;
+  for (let i = 0; i + 2 < pos.length; i += 3) {
+    m = Math.min(m, n[0] * pos[i] + n[1] * pos[i + 1] + n[2] * pos[i + 2]);
+  }
+  return m;
+};
+const eMaxAxis = (pos: ArrayLike<number>, n: [number, number, number]): number => {
+  let m = -Infinity;
+  for (let i = 0; i + 2 < pos.length; i += 3) {
+    m = Math.max(m, n[0] * pos[i] + n[1] * pos[i + 1] + n[2] * pos[i + 2]);
+  }
+  return m;
+};
+
+/** Отрезок, обрезанный окружностью (центр c, радиус R); null — снаружи. */
+const clipSegCircle = (seg: Seg2, c: [number, number], R: number): Seg2 | null => {
+  const dx = seg.b[0] - seg.a[0];
+  const dy = seg.b[1] - seg.a[1];
+  const fx = seg.a[0] - c[0];
+  const fy = seg.a[1] - c[1];
+  const A = dx * dx + dy * dy;
+  if (A < 1e-12) return Math.hypot(fx, fy) <= R ? seg : null;
+  const B = 2 * (fx * dx + fy * dy);
+  const C = fx * fx + fy * fy - R * R;
+  const disc = B * B - 4 * A * C;
+  if (disc < 0) return null;
+  const sq = Math.sqrt(disc);
+  const lo = Math.max(0, (-B - sq) / (2 * A));
+  const hi = Math.min(1, (-B + sq) / (2 * A));
+  if (hi <= lo + 1e-12) return null;
+  return {
+    a: [seg.a[0] + lo * dx, seg.a[1] + lo * dy],
+    b: [seg.a[0] + hi * dx, seg.a[1] + hi * dy]
+  };
+};
+
 export function buildDrawing(
   mesh: HlrMesh,
   info: TitleBlockInfo = {},
@@ -658,7 +706,8 @@ export function buildDrawing(
   holes: HoleDim[] = [],
   arcs: ArcDim[] = [],
   scaleOverride: number | null = null,
-  section: { at: number; mode?: "full" | "half" } | null = null
+  section: { at: number; mode?: "full" | "half" } | null = null,
+  detail: { holeIdx: number; r: number; mult: number } | null = null
 ): DrawingDoc {
   // Единый поворот под базу: и рёбра, и сетка окклюзии из одного
   // пространства (раньше сетка окклюзии бралась неповернутой — при
@@ -1181,6 +1230,135 @@ export function buildDrawing(
     text: info.massG !== undefined ? `${info.massG.toFixed(1)} г` : "",
     align: "center"
   });
+  // Выносной элемент (ГОСТ 2.314): маркер-окружность на главном виде,
+  // увеличенный круговой вид (масштаб mult:1) в свободном углу листа.
+  let dtl: NonNullable<DrawingDoc["detail"]> | null = null;
+  if (detail && detail.r > 0 && detail.mult > 0) {
+    const rotFn = BASE_ROTATIONS[baseView];
+    // Якорь: центр отверстия на его оси или центр габарита детали.
+    let au: number;
+    let av: number;
+    const hole = detail.holeIdx >= 1 ? holes[detail.holeIdx - 1] : undefined;
+    if (hole && hole.r > 0) {
+      const c = rotFn([hole.x, hole.y, 0]);
+      const n0 = rotFn([0, 0, 1]);
+      const nl = Math.hypot(n0[0], n0[1], n0[2]) || 1;
+      const nh: Vec3 = [n0[0] / nl, n0[1] / nl, n0[2] / nl];
+      let eMin = Infinity;
+      let eMax = -Infinity;
+      const rp = rot.positions;
+      for (let i = 0; i + 2 < rp.length; i += 3) {
+        const d = nh[0] * rp[i] + nh[1] * rp[i + 1] + nh[2] * rp[i + 2];
+        eMin = Math.min(eMin, d);
+        eMax = Math.max(eMax, d);
+      }
+      const blind = hole.depth !== undefined && hole.depth > 0;
+      const tMid = ((blind ? 0 : eMin) + (blind ? hole.depth! : eMax)) / 2;
+      [au, av] = uv("front", [c[0] + nh[0] * tMid, c[1] + nh[1] * tMid, c[2] + nh[2] * tMid]);
+    } else {
+      let mn = [Infinity, Infinity, Infinity];
+      let mx = [-Infinity, -Infinity, -Infinity];
+      const rp = rot.positions;
+      for (let i = 0; i + 2 < rp.length; i += 3) {
+        for (let k = 0; k < 3; k++) {
+          mn[k] = Math.min(mn[k], rp[i + k]);
+          mx[k] = Math.max(mx[k], rp[i + k]);
+        }
+      }
+      [au, av] = uv("front", [(mn[0] + mx[0]) / 2, (mn[1] + mx[1]) / 2, (mn[2] + mx[2]) / 2]);
+    }
+    const letter = Number.isFinite(sectionAt) ? "Б" : "А";
+    const scaleLabel = `${detail.mult}:1`;
+    const rPaper = detail.r * detail.mult;
+    // Свободный угол: без изометрии — правый верхний, с ней — правый нижний.
+    const dcx = areaX1 - rPaper - 6;
+    const dcy = bi ? areaY0 + rPaper + 6 : areaY1 - rPaper - 6;
+    const dPlace = (sg: Seg2): Seg2 => ({
+      a: [dcx + (sg.a[0] - au) * detail.mult, dcy + (sg.a[1] - av) * detail.mult],
+      b: [dcx + (sg.b[0] - au) * detail.mult, dcy + (sg.b[1] - av) * detail.mult]
+    });
+    const dVis: Seg2[] = [];
+    const dHid: Seg2[] = [];
+    const dRaw = hiddenLineSegments(rot, "front", edgesForView("front", edges), diag);
+    for (const sg of dRaw.visible) {
+      const k = clipSegCircle(sg, [au, av], detail.r);
+      if (k) dVis.push(dPlace(k));
+    }
+    for (const sg of dRaw.hidden) {
+      const k = clipSegCircle(sg, [au, av], detail.r);
+      if (k) dHid.push(dPlace(k));
+    }
+    // Скрытые линии, совпадающие с видимым контуром (кромки входа/выхода
+    // отверстия), убираются так же, как у основных видов.
+    const dHidClean = dropCoveredHidden(dVis, dHid);
+    dHid.length = 0;
+    dHid.push(...dHidClean);
+    // Осевые линий отверстий внутри выноса (вынос 3 мм за контур).
+    const dAxes: Seg2[] = [];
+    const extD = 3 / detail.mult;
+    if (holes.length > 0) {
+      const n0 = rotFn([0, 0, 1]);
+      const nl = Math.hypot(n0[0], n0[1], n0[2]) || 1;
+      const nh: Vec3 = [n0[0] / nl, n0[1] / nl, n0[2] / nl];
+      for (const h of holes) {
+        if (!(h.r > 0)) continue;
+        const c = rotFn([h.x, h.y, 0]);
+        const [hu, hv] = uv("front", c);
+        if (Math.hypot(hu - au, hv - av) > detail.r) continue;
+        const blind = h.depth !== undefined && h.depth > 0;
+        const t0 = (blind ? 0 : eMinAxis(rot.positions, nh)) - extD;
+        const t1 = (blind ? h.depth! : eMaxAxis(rot.positions, nh)) + extD;
+        const pa: Vec3 = [c[0] + nh[0] * t0, c[1] + nh[1] * t0, c[2] + nh[2] * t0];
+        const pb: Vec3 = [c[0] + nh[0] * t1, c[1] + nh[1] * t1, c[2] + nh[2] * t1];
+        const [a2u, a2v] = uv("front", pa);
+        const [b2u, b2v] = uv("front", pb);
+        if (Math.abs(dot3(VIEW_AXES["front"].w, nh)) > 0.999) {
+          const rr = h.r + extD;
+          for (const sg of [
+            { a: [hu - rr, hv], b: [hu + rr, hv] } as Seg2,
+            { a: [hu, hv - rr], b: [hu, hv + rr] } as Seg2
+          ]) {
+            const k = clipSegCircle(sg, [au, av], detail.r);
+            if (k) dAxes.push(dPlace(k));
+          }
+        } else {
+          const k = clipSegCircle({ a: [a2u, a2v], b: [b2u, b2v] }, [au, av], detail.r);
+          if (k) dAxes.push(dPlace(k));
+        }
+      }
+    }
+    // Маркер-окружность на главном виде: 64-звенная замкнутая ломаная.
+    const mCx = cf.cx + (au - bf.cu) * scale;
+    const mCy = cf.cy + (av - bf.cv) * scale;
+    const mR = detail.r * scale;
+    const markerLines: Seg2[] = [];
+    for (let i = 0; i < 64; i++) {
+      const a0 = (i / 64) * Math.PI * 2;
+      const a1 = ((i + 1) / 64) * Math.PI * 2;
+      markerLines.push({
+        a: [mCx + mR * Math.cos(a0), mCy + mR * Math.sin(a0)],
+        b: [mCx + mR * Math.cos(a1), mCy + mR * Math.sin(a1)]
+      });
+    }
+    labels.push({ x: mCx, y: mCy - mR - 3, size: 5, text: letter, align: "center" });
+    labels.push({ x: dcx, y: dcy - rPaper - 5, size: 5, text: `${letter} (${scaleLabel})`, align: "center" });
+    dtl = {
+      letter,
+      scaleLabel,
+      view: {
+        visible: dVis,
+        hidden: dHid,
+        ...(dAxes.length > 0 ? { axes: dAxes } : {}),
+        cx: dcx,
+        cy: dcy,
+        s: detail.mult
+      },
+      markerCx: mCx,
+      markerCy: mCy,
+      markerR: mR,
+      markerLines
+    };
+  }
   return {
     sheetW: SHEET_W,
     sheetH: SHEET_H,
@@ -1202,6 +1380,7 @@ export function buildDrawing(
           })()
         }
       : {}),
+    ...(dtl ? { detail: dtl } : {}),
     frame,
     title: { lines: tl, texts },
     views,

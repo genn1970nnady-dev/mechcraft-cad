@@ -114,6 +114,15 @@ app.innerHTML = `
             <option value="full">полный</option>
             <option value="half">половинный</option>
           </select></label>
+          <label class="opt"><input type="checkbox" id="drawingDetail"> Выносной элемент (ГОСТ 2.314)
+            <select id="drawingDetailAnchor" title="Окрестность: центр детали или отверстие" hidden>
+              <option value="0">центр детали</option>
+            </select>
+            <input id="drawingDetailR" type="number" step="1" min="3" max="60" value="12" title="Радиус области, мм" hidden>
+            <select id="drawingDetailMult" title="Масштаб выносного элемента" hidden>
+              <option value="2">2:1</option>
+              <option value="4">4:1</option>
+            </select></label>
         <input id="fileInput" type="file" accept=".json,application/json">
       </div>
     </header>
@@ -336,6 +345,11 @@ let drawingSectionAt: number | null = null;
 let drawingSectionMode: "full" | "half" = "full";
 /** Сколько отверстий в текущем чертеже (для статуса осевых линий). */
 let drawingHolesCount = 0;
+let drawingDetailOn = false;
+/** 0 — центр детали, 1..N — окрестность отверстия N. */
+let drawingDetailAnchor = 0;
+let drawingDetailR = 12;
+let drawingDetailMult = 2;
 const drawingCanvas = document.createElement("canvas");
 drawingCanvas.id = "drawingCanvas";
 drawingCanvas.style.cssText = "position:absolute;inset:0;display:none;z-index:1";
@@ -1675,6 +1689,33 @@ function updateActionButtons(): void {
       sectionY.value = cur.toFixed(1);
     }
   }
+  const detailBox = el<HTMLInputElement>("#drawingDetail");
+  if (detailBox.checked !== drawingDetailOn) detailBox.checked = drawingDetailOn;
+  const detailAnchorSel = el<HTMLSelectElement>("#drawingDetailAnchor");
+  // Опции «отверстие N» пересобираются при смене числа отверстий.
+  const optCount = detailAnchorSel.options.length;
+  if (optCount !== drawingHolesCount + 1) {
+    detailAnchorSel.innerHTML = "";
+    const o0 = document.createElement("option");
+    o0.value = "0";
+    o0.textContent = "центр детали";
+    detailAnchorSel.appendChild(o0);
+    for (let i = 1; i <= drawingHolesCount; i++) {
+      const oi = document.createElement("option");
+      oi.value = String(i);
+      oi.textContent = `отверстие ${i}`;
+      detailAnchorSel.appendChild(oi);
+    }
+    if (drawingDetailAnchor > drawingHolesCount) drawingDetailAnchor = 0;
+  }
+  if (detailAnchorSel.value !== String(drawingDetailAnchor)) detailAnchorSel.value = String(drawingDetailAnchor);
+  detailAnchorSel.hidden = !drawingDetailOn;
+  const detailR = el<HTMLInputElement>("#drawingDetailR");
+  detailR.hidden = !drawingDetailOn;
+  if (detailR.value === "" || Math.abs(Number(detailR.value) - drawingDetailR) > 0.05) detailR.value = String(drawingDetailR);
+  const detailMultSel = el<HTMLSelectElement>("#drawingDetailMult");
+  detailMultSel.hidden = !drawingDetailOn;
+  if (detailMultSel.value !== String(drawingDetailMult)) detailMultSel.value = String(drawingDetailMult);
   const scaleSel = el<HTMLSelectElement>("#drawingScale");
   const scaleVal = drawingScaleOverride === null ? "auto" : String(drawingScaleOverride);
   if (scaleSel.value !== scaleVal) scaleSel.value = scaleVal;
@@ -2271,7 +2312,8 @@ function rebuildDrawingDoc(): void {
     holes,
     [...arcs, ...filletCallouts],
     drawingScaleOverride,
-    drawingSectionOn ? { at: drawingSectionAt ?? drawingSectionMid(), mode: drawingSectionMode } : null
+    drawingSectionOn ? { at: drawingSectionAt ?? drawingSectionMid(), mode: drawingSectionMode } : null,
+    drawingDetailOn ? { holeIdx: drawingDetailAnchor, r: drawingDetailR, mult: drawingDetailMult } : null
   );
   renderDrawingCanvas();
   (window as unknown as { __drawingDoc?: unknown }).__drawingDoc = drawingDoc;
@@ -2292,8 +2334,11 @@ function rebuildDrawingDoc(): void {
     : "";
   drawingHolesCount = holes.length;
   const axesNote = holes.length > 0 ? ", осевые линии отверстий" : "";
+  const detailNote = drawingDoc?.detail
+    ? `, выносной элемент ${drawingDoc.detail.letter} (${drawingDoc.detail.scaleLabel})`
+    : "";
   setStatus(
-    `Чертёж построен: база главного вида — ${baseNames[drawingBaseView]}, три вида по ГОСТ 2.305${drawingIsoEnabled ? " + изометрия ГОСТ 2.317" : ""}${sectionNote}${axesNote}, масштаб ${drawingDoc?.scaleLabel ?? "1:1"}${clampNote}. «DXF чертежа» — экспорт, ESC — к модели.`,
+    `Чертёж построен: база главного вида — ${baseNames[drawingBaseView]}, три вида по ГОСТ 2.305${drawingIsoEnabled ? " + изометрия ГОСТ 2.317" : ""}${sectionNote}${axesNote}${detailNote}, масштаб ${drawingDoc?.scaleLabel ?? "1:1"}${clampNote}. «DXF чертежа» — экспорт, ESC — к модели.`,
     "ok"
   );
 }
@@ -2338,7 +2383,7 @@ function setMode(next: "model" | "sketch" | "drawing"): void {
               ? "Направляющая лофта: ломаная отрезками; вертикальная ось эскиза — высота детали (z)."
               : "Режим эскиза: рисуйте, выбирайте точки и накладывайте ограничения."
         : mode === "drawing"
-          ? `Чертёж построен: база главного вида — ${({ front: "спереди", back: "сзади", left: "слева", right: "справа", top: "сверху", bottom: "снизу" } as Record<BaseViewId, string>)[drawingBaseView]}, три вида по ГОСТ 2.305${drawingIsoEnabled ? " + изометрия ГОСТ 2.317" : ""}${drawingSectionOn ? `, ${drawingSectionMode === "half" ? "половинный разрез" : "разрез"} А-А (y = ${(drawingSectionAt ?? drawingSectionMid()).toFixed(1)} мм), сечение заштриховано` : ""}${drawingHolesCount > 0 ? ", осевые линии отверстий" : ""}, масштаб ${drawingDoc?.scaleLabel ?? "1:1"}${drawingDoc?.scaleClamped && drawingScaleOverride !== null ? ` (запрошен ${drawingScaleLabel(drawingScaleOverride)} — не помещается)` : ""}. «DXF чертежа» — экспорт, ESC — к модели.`
+          ? `Чертёж построен: база главного вида — ${({ front: "спереди", back: "сзади", left: "слева", right: "справа", top: "сверху", bottom: "снизу" } as Record<BaseViewId, string>)[drawingBaseView]}, три вида по ГОСТ 2.305${drawingIsoEnabled ? " + изометрия ГОСТ 2.317" : ""}${drawingSectionOn ? `, ${drawingSectionMode === "half" ? "половинный разрез" : "разрез"} А-А (y = ${(drawingSectionAt ?? drawingSectionMid()).toFixed(1)} мм), сечение заштриховано` : ""}${drawingHolesCount > 0 ? ", осевые линии отверстий" : ""}${drawingDoc?.detail ? `, выносной элемент ${drawingDoc.detail.letter} (${drawingDoc.detail.scaleLabel})` : ""}, масштаб ${drawingDoc?.scaleLabel ?? "1:1"}${drawingDoc?.scaleClamped && drawingScaleOverride !== null ? ` (запрошен ${drawingScaleLabel(drawingScaleOverride)} — не помещается)` : ""}. «DXF чертежа» — экспорт, ESC — к модели.`
           : "Режим 3D: изменяйте размеры справа — тело пересоберётся."
     );
   }
@@ -3495,7 +3540,11 @@ function currentProject(): ProjectDoc {
     drawing: {
       baseView: drawingBaseView,
       ...(drawingIsoEnabled ? { iso: true } : {}),
-      scale: drawingScaleOverride
+      scale: drawingScaleOverride,
+      detailOn: drawingDetailOn,
+      detailAnchor: drawingDetailAnchor,
+      detailR: drawingDetailR,
+      detailMult: drawingDetailMult === 4 ? 4 : 2
     },
     sketches: [
       { id: "sketch-1", name: "Эскиз 1", ...sketchBase },
@@ -3553,6 +3602,10 @@ function newProject(): void {
   drawingBaseView = "front";
   drawingIsoEnabled = false;
   drawingScaleOverride = null;
+  drawingDetailOn = false;
+  drawingDetailAnchor = 0;
+  drawingDetailR = 12;
+  drawingDetailMult = 2;
   editingSectionIdx = null;
   editingGuideIdx = null;
   editingCut = false;
@@ -3583,6 +3636,16 @@ function applyProject(doc: ProjectDoc, migratedFrom?: number): void {
     typeof doc.drawing?.scale === "number" && Number.isFinite(doc.drawing.scale)
       ? doc.drawing.scale
       : null;
+  drawingDetailOn = doc.drawing?.detailOn === true;
+  drawingDetailAnchor =
+    typeof doc.drawing?.detailAnchor === "number" && Number.isFinite(doc.drawing.detailAnchor)
+      ? Math.max(0, doc.drawing.detailAnchor)
+      : 0;
+  drawingDetailR =
+    typeof doc.drawing?.detailR === "number" && Number.isFinite(doc.drawing.detailR) && doc.drawing.detailR >= 3
+      ? Math.min(60, doc.drawing.detailR)
+      : 12;
+  drawingDetailMult = doc.drawing?.detailMult === 4 ? 4 : 2;
   const sketchDoc = doc.sketches[0];
   sketchBase = sketchDoc
     ? {
@@ -4587,6 +4650,12 @@ function renderDrawingCanvas(): void {
     drawSegs(doc.views[v].axes ?? [], "#151515", 1.0, [7, 2, 1.2, 2]);
     drawSegs(doc.views[v].visible, "#151515", 1.5, null);
   }
+  if (doc.detail) {
+    drawSegs(doc.detail.markerLines, "#151515", 1.0, null);
+    drawSegs(doc.detail.view.hidden, "#2e2e2e", 1.2, [6, 4]);
+    drawSegs(doc.detail.view.axes ?? [], "#151515", 1.0, [7, 2, 1.2, 2]);
+    drawSegs(doc.detail.view.visible, "#151515", 1.5, null);
+  }
   for (const d of doc.dims ?? []) drawSegs(d.lines, "#151515", 1.0, null);
   ctx.fillStyle = "#151515";
   const dimTexts = (doc.dims ?? []).map(d => d.text);
@@ -4634,6 +4703,12 @@ function exportDrawingDxf(): void {
     for (const seg of drawingDoc.views[v].visible) line(seg, "VISIBLE");
     for (const seg of drawingDoc.views[v].hidden) line(seg, "HIDDEN");
     for (const seg of drawingDoc.views[v].axes ?? []) line(seg, "AXES");
+  }
+  if (drawingDoc.detail) {
+    for (const seg of drawingDoc.detail.markerLines) line(seg, "VISIBLE");
+    for (const seg of drawingDoc.detail.view.hidden) line(seg, "HIDDEN");
+    for (const seg of drawingDoc.detail.view.axes ?? []) line(seg, "AXES");
+    for (const seg of drawingDoc.detail.view.visible) line(seg, "VISIBLE");
   }
   for (const d of drawingDoc.dims ?? []) {
     for (const seg of d.lines) line(seg, "DIMENSION");
@@ -4943,6 +5018,40 @@ el<HTMLInputElement>("#drawingSection").addEventListener("change", () => {
 el<HTMLSelectElement>("#drawingSectionMode").addEventListener("change", () => {
   if (mode !== "drawing" || !drawingSectionOn) return;
   drawingSectionMode = el<HTMLSelectElement>("#drawingSectionMode").value === "half" ? "half" : "full";
+  if (!currentMeshData || modelExportBlock) return;
+  rebuildDrawingDoc();
+  updateActionButtons();
+});
+
+el<HTMLInputElement>("#drawingDetail").addEventListener("change", () => {
+  if (mode !== "drawing") return;
+  drawingDetailOn = el<HTMLInputElement>("#drawingDetail").checked;
+  if (!currentMeshData || modelExportBlock) return;
+  rebuildDrawingDoc();
+  updateActionButtons();
+});
+
+el<HTMLSelectElement>("#drawingDetailAnchor").addEventListener("change", () => {
+  if (mode !== "drawing" || !drawingDetailOn) return;
+  drawingDetailAnchor = Number(el<HTMLSelectElement>("#drawingDetailAnchor").value) || 0;
+  if (!currentMeshData || modelExportBlock) return;
+  rebuildDrawingDoc();
+  updateActionButtons();
+});
+
+el<HTMLInputElement>("#drawingDetailR").addEventListener("change", () => {
+  if (mode !== "drawing" || !drawingDetailOn) return;
+  const v = Number(el<HTMLInputElement>("#drawingDetailR").value);
+  if (Number.isFinite(v) && v >= 3 && v <= 60) drawingDetailR = v;
+  if (!currentMeshData || modelExportBlock) return;
+  rebuildDrawingDoc();
+  updateActionButtons();
+});
+
+el<HTMLSelectElement>("#drawingDetailMult").addEventListener("change", () => {
+  if (mode !== "drawing" || !drawingDetailOn) return;
+  const v = Number(el<HTMLSelectElement>("#drawingDetailMult").value);
+  drawingDetailMult = v === 4 ? 4 : 2;
   if (!currentMeshData || modelExportBlock) return;
   rebuildDrawingDoc();
   updateActionButtons();
