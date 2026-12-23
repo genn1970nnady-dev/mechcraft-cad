@@ -377,6 +377,8 @@ export interface DrawingView {
 }
 
 export interface TitleBlockInfo {
+  /** Параметр шероховатости Ra, мкм (ГОСТ 2.310): знак в правом верхнем углу. */
+  roughness?: number;
   designation?: string;
   name?: string;
   material?: string;
@@ -399,6 +401,10 @@ export interface DrawingDoc {
   chamferC?: number;
   /** true — запрошенный масштаб не поместился и уменьшен по ряду ГОСТ. */
   scaleClamped?: boolean;
+  /** Значение Ra, мкм (0/undefined — знак не рисуется). */
+  roughness?: number;
+  /** Знак шероховатости (ГОСТ 2.310): линии знаков и тексты на листе. */
+  roughnessMark?: { lines: Seg2[]; texts: TextItem[] };
   /** Буквенные обозначения разреза: «А» у стрелок следа и «А-А» над видом. */
   labels?: TextItem[];
   /** Диапазон положения секущей плоскости по оси взгляда (мм модели). */
@@ -973,8 +979,12 @@ export function buildDrawing(
   const areaX1 = SHEET_W - FRAME.right - 5;
   const areaY0 = TITLE_H + 11;
   const areaY1 = SHEET_H - FRAME.top - 5;
+  // Знак шероховатости (ГОСТ 2.310) занимает верхний правый угол листа —
+  // резервируем 17 мм высоты рабочего поля под него.
+  const ra = info.roughness && info.roughness > 0 ? info.roughness : 0;
+  const areaTop = ra > 0 ? areaY1 - 17 : areaY1;
   const fitW = areaX1 - areaX0;
-  const fitH = areaY1 - areaY0;
+  const fitH = areaTop - areaY0;
   const sFit = totalW > 0 && totalH > 0 ? Math.min(fitW / totalW, fitH / totalH) : 1;
   let scale = SCALE_ROW[0];
   let scaleClamped = false;
@@ -1003,7 +1013,7 @@ export function buildDrawing(
   }
   const usedW = totalW * scale;
   const clusterX0 = areaX0 + (fitW - usedW) / 2;
-  const clusterTop = areaY1;
+  const clusterTop = areaTop;
   const cf = {
     cx: clusterX0 + (bf.w * scale) / 2,
     cy: clusterTop - (bf.h * scale) / 2
@@ -1363,6 +1373,37 @@ export function buildDrawing(
     { a: [fx1, fy1], b: [fx0, fy1] },
     { a: [fx0, fy1], b: [fx0, fy0] }
   ];
+
+  // Знак шероховатости (ГОСТ 2.310 п. 1.2): в правом верхнем углу листа —
+  // знак со значением Ra и знак в скобках (одинаково для всех поверхностей).
+  // Ветви знака под 60°: малая h=5, большая 2h; в скобках — половинного размера.
+  const roughnessMark: { lines: Seg2[]; texts: TextItem[] } | undefined = (() => {
+    if (!(ra > 0)) return undefined;
+    const tan60 = Math.tan((60 * Math.PI) / 180);
+    const h = 5;
+    const run = h / tan60;
+    const rightH = 2 * h;
+    const x0 = fx1 - 26;
+    const yBase = fy1 - 20;
+    const lines: Seg2[] = [
+      { a: [x0, yBase + h], b: [x0 + run, yBase] },
+      { a: [x0 + run, yBase], b: [x0 + run + rightH / tan60, yBase + rightH] }
+    ];
+    const sx = x0 + run + rightH / tan60 + 2.5;
+    const rh = h / 2;
+    const rr = rightH / 2;
+    const srun = run / 2;
+    lines.push(
+      { a: [sx, yBase + rh], b: [sx + srun, yBase] },
+      { a: [sx + srun, yBase], b: [sx + srun + rr / tan60, yBase + rr] }
+    );
+    const texts: TextItem[] = [
+      { x: x0, y: yBase + rightH + 3.5, size: 5, text: `Ra ${dimValue(ra)}` },
+      { x: sx - 1.6, y: yBase + 0.6, size: 5, text: "(" },
+      { x: sx + srun + rr / tan60 + 1.2, y: yBase + 0.6, size: 5, text: ")" }
+    ];
+    return { lines, texts };
+  })();
   // Основная надпись 185×55: правый нижний угол рамки.
   const tx0 = fx1 - TITLE_W;
   const ty0 = fy0;
@@ -1580,6 +1621,7 @@ export function buildDrawing(
     views,
     dims,
     ...(chamferDim ? { chamferC: chamferDim.c } : {}),
+    ...(roughnessMark ? { roughnessMark, roughness: ra } : {}),
     edgeCount: edges.length
   };
 }

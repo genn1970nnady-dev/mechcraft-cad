@@ -1879,6 +1879,22 @@ with sync_playwright() as p:
     page.fill("#chamfer", "0")
     page.wait_for_timeout(700)
 
+    # Шероховатость (ГОСТ 2.310): знак Ra в правом верхнем углу листа.
+    page.click("#modeDrawing")
+    page.wait_for_timeout(700)
+    page.select_option("#drawingRa", "6.3")
+    page.wait_for_timeout(700)
+    st_ra = page.text_content("#status") or ""
+    check("Ra: статус с «шероховатость Ra 6.3»", "шероховатость Ra 6.3" in st_ra, st_ra[:220])
+    with page.expect_download(timeout=60000) as dl:
+        page.click("#drawingDxf")
+    dxf_ra = open(dl.value.path(), encoding="utf-8", errors="replace").read().replace("\r\n", "\n")
+    check("Ra: «Ra 6.3» в DXF", "Ra 6.3" in dxf_ra, "Ra 6.3")
+    page.select_option("#drawingRa", "")
+    page.wait_for_timeout(700)
+    page.click("#modeModel")
+    page.wait_for_timeout(700)
+
     # Разрез А-А: чекбокс + положение, штриховка и подпись в DXF, PDF.
     page.click("#modeDrawing")
     page.wait_for_timeout(400)

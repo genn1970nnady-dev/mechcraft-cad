@@ -846,6 +846,34 @@ for (const [axis, deg, ref] of casesL) {
     dchSec.chamferC !== undefined &&
     (dchSec.dims ?? []).some(dm => dm.text.text === "1.5×45°"));
 }
+// Шероховатость (ГОСТ 2.310): знак Ra со значением и знак в скобках
+// в правом верхнем углу листа; рабочее поле сжимается под знак.
+{
+  const box = kernel.extrudeProfile([{ kind: "polygon", points: [[0, 0], [60, 0], [60, 40], [0, 40]] }], 20);
+  const dRa = buildDrawing(box.mesh, { roughness: 6.3 }, "front", false, [], [], null, null);
+  check("Ra: знак в документе со значением",
+    dRa.roughness === 6.3 && !!dRa.roughnessMark, `ra=${dRa.roughness}`);
+  const mk = dRa.roughnessMark;
+  const raText = mk.texts.find(t => t.text.startsWith("Ra "));
+  check("Ra: текст значения «Ra 6.3»", !!raText && raText.text === "Ra 6.3", raText?.text ?? "—");
+  check("Ra: два знака (4 ветви) и скобки",
+    mk.lines.length === 4 && mk.texts.some(t => t.text === "(") && mk.texts.some(t => t.text === ")"),
+    `lines=${mk.lines.length}`);
+  check("Ra: знак в правом верхнем углу листа",
+    mk.lines.every(sg => sg.a[0] > 255 && sg.b[0] > 255 && sg.a[1] > 175 && sg.b[1] > 175),
+    `${mk.lines[0].a[0].toFixed(1)},${mk.lines[0].a[1].toFixed(1)}`);
+  const dNo = buildDrawing(box.mesh, {}, "front", false, [], [], null, null);
+  check("Ra: без значения знака нет",
+    dNo.roughness === undefined && dNo.roughnessMark === undefined);
+  const topOf = (doc) => Math.max(...doc.views.front.visible.map(sg => Math.max(sg.a[1], sg.b[1])));
+  check("Ra: рабочее поле сжато под знак (верх вида ниже)",
+    topOf(dRa) < topOf(dNo) - 1, `${topOf(dRa).toFixed(1)} < ${topOf(dNo).toFixed(1)}`);
+  check("Ra: знак не пересекается с видами",
+    topOf(dRa) < mk.lines[1].a[1] - 1,
+    `${topOf(dRa).toFixed(1)} < ${mk.lines[1].a[1].toFixed(1)}`);
+  const pdfStr = new TextDecoder().decode(drawingToPdf(dRa));
+  check("Ra: значение экспортируется в PDF", pdfStr.includes("Ra 6.3"), "Ra 6.3");
+}
 
 // --- Точные эталоны fillet/chamfer на телах вращения (OCCT-путь) ---
 // Аналитика: 2π∫∫x dA профиля со скруглёнными углами; у трубы и кромки

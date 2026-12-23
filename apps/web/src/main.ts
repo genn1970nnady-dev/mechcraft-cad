@@ -108,6 +108,18 @@ app.innerHTML = `
             <option value="0.01">1:100</option>
           </select>
         </label>
+        <label id="drawingRaField" title="Шероховатость Ra (ГОСТ 2.310): знак со значением и знак в скобках в правом верхнем углу листа — одинаково для всех поверхностей" hidden>Шероховатость
+          <select id="drawingRa">
+            <option value="">—</option>
+            <option value="0.8">Ra 0.8</option>
+            <option value="1.6">Ra 1.6</option>
+            <option value="3.2">Ra 3.2</option>
+            <option value="6.3">Ra 6.3</option>
+            <option value="12.5">Ra 12.5</option>
+            <option value="25">Ra 25</option>
+            <option value="40">Ra 40</option>
+          </select>
+        </label>
         <label id="drawingIsoField" title="Добавить прямоугольную изометрию по ГОСТ 2.317 (наблюдатель в октанте +X+Y+Z) четвёртым видом" hidden><input type="checkbox" id="drawingIso"> Изометрия</label>
         <label id="drawingSectionField" title="Разрез А-А: половина тела между зрителем и секущей плоскостью убирается, сечение штрихуется под 45° (ГОСТ 2.305)" hidden><input type="checkbox" id="drawingSection"> Разрез <input id="drawingSectionY" type="number" step="0.5" hidden>
           <select id="drawingSectionMode" title="Полный — главный вид целиком в разрезе; половинный — совмещение половины вида с половиной разреза; ступенчатый — две параллельные секущие плоскости с ломаным следом (ГОСТ 2.305)" hidden>
@@ -342,6 +354,7 @@ let drawingBaseView: BaseViewId = "front";
 let drawingIsoEnabled = false;
 /** Явный масштаб чертежа (ряд ГОСТ 2.302); null — авто-подбор по листу. */
 let drawingScaleOverride: number | null = null;
+let drawingRa = "";
 /** Разрез А-А на главном виде; положение — по оси взгляда, null = середина. */
 let drawingSectionOn = false;
 let drawingSectionAt: number | null = null;
@@ -1676,6 +1689,7 @@ function updateActionButtons(): void {
   el<HTMLElement>("#drawingBaseField").hidden = mode !== "drawing";
   el<HTMLElement>("#drawingIsoField").hidden = mode !== "drawing";
   el<HTMLElement>("#drawingScaleField").hidden = mode !== "drawing";
+  el<HTMLElement>("#drawingRaField").hidden = mode !== "drawing";
   el<HTMLElement>("#drawingSectionField").hidden = mode !== "drawing";
   const sectionBox = el<HTMLInputElement>("#drawingSection");
   const sectionY = el<HTMLInputElement>("#drawingSectionY");
@@ -1741,6 +1755,8 @@ function updateActionButtons(): void {
   const scaleSel = el<HTMLSelectElement>("#drawingScale");
   const scaleVal = drawingScaleOverride === null ? "auto" : String(drawingScaleOverride);
   if (scaleSel.value !== scaleVal) scaleSel.value = scaleVal;
+  const raSel = el<HTMLSelectElement>("#drawingRa");
+  if (raSel.value !== drawingRa) raSel.value = drawingRa;
   const baseSel = el<HTMLSelectElement>("#drawingBase");
   if (baseSel.value !== drawingBaseView) baseSel.value = drawingBaseView;
   const isoBox = el<HTMLInputElement>("#drawingIso");
@@ -2347,7 +2363,8 @@ function rebuildDrawingDoc(): void {
       material: MATERIALS[material]?.name ?? "",
       massG: (m.volume / 1000) * (MATERIALS[material]?.density ?? 1),
       author: "—",
-      date: new Date().toISOString().slice(0, 10)
+      date: new Date().toISOString().slice(0, 10),
+      roughness: drawingRa === "" ? undefined : Number(drawingRa)
     },
     drawingBaseView,
     drawingIsoEnabled,
@@ -2397,7 +2414,7 @@ function rebuildDrawingDoc(): void {
     ? `, выносной элемент ${drawingDoc.detail.letter} (${drawingDoc.detail.scaleLabel})`
     : "";
   setStatus(
-    `Чертёж построен: база главного вида — ${baseNames[drawingBaseView]}, три вида по ГОСТ 2.305${drawingIsoEnabled ? " + изометрия ГОСТ 2.317" : ""}${sectionNote}${axesNote}${detailNote}, масштаб ${drawingDoc?.scaleLabel ?? "1:1"}${clampNote}. «DXF чертежа» — экспорт, ESC — к модели.`,
+    `Чертёж построен: база главного вида — ${baseNames[drawingBaseView]}, три вида по ГОСТ 2.305${drawingIsoEnabled ? " + изометрия ГОСТ 2.317" : ""}${sectionNote}${axesNote}${drawingDoc?.roughness ? `, шероховатость Ra ${drawingDoc.roughness}` : ""}${detailNote}, масштаб ${drawingDoc?.scaleLabel ?? "1:1"}${clampNote}. «DXF чертежа» — экспорт, ESC — к модели.`,
     "ok"
   );
 }
@@ -2442,7 +2459,7 @@ function setMode(next: "model" | "sketch" | "drawing"): void {
               ? "Направляющая лофта: ломаная отрезками; вертикальная ось эскиза — высота детали (z)."
               : "Режим эскиза: рисуйте, выбирайте точки и накладывайте ограничения."
         : mode === "drawing"
-          ? `Чертёж построен: база главного вида — ${({ front: "спереди", back: "сзади", left: "слева", right: "справа", top: "сверху", bottom: "снизу" } as Record<BaseViewId, string>)[drawingBaseView]}, три вида по ГОСТ 2.305${drawingIsoEnabled ? " + изометрия ГОСТ 2.317" : ""}${drawingSectionOn ? `, ${drawingSectionMode === "half" ? "половинный разрез" : drawingSectionMode === "stepped" ? "ступенчатый разрез" : "разрез"} А-А${drawingSectionMode === "stepped" && drawingDoc?.sectionStepped ? ` (y = ${(drawingSectionAt ?? drawingSectionMid()).toFixed(1)}/${drawingDoc.sectionStepped.at2.toFixed(1)} мм, излом x = ${drawingDoc.sectionStepped.bendX.toFixed(1)} мм), сечения заштрихованы` : ` (y = ${(drawingSectionAt ?? drawingSectionMid()).toFixed(1)} мм), сечение заштриховано`}` : ""}${drawingHolesCount > 0 ? ", осевые линии отверстий" : ""}${drawingDoc?.chamferC ? `, фаска ${drawingDoc.chamferC}×45°` : ""}${drawingDoc?.detail ? `, выносной элемент ${drawingDoc.detail.letter} (${drawingDoc.detail.scaleLabel})` : ""}, масштаб ${drawingDoc?.scaleLabel ?? "1:1"}${drawingDoc?.scaleClamped && drawingScaleOverride !== null ? ` (запрошен ${drawingScaleLabel(drawingScaleOverride)} — не помещается)` : ""}. «DXF чертежа» — экспорт, ESC — к модели.`
+          ? `Чертёж построен: база главного вида — ${({ front: "спереди", back: "сзади", left: "слева", right: "справа", top: "сверху", bottom: "снизу" } as Record<BaseViewId, string>)[drawingBaseView]}, три вида по ГОСТ 2.305${drawingIsoEnabled ? " + изометрия ГОСТ 2.317" : ""}${drawingSectionOn ? `, ${drawingSectionMode === "half" ? "половинный разрез" : drawingSectionMode === "stepped" ? "ступенчатый разрез" : "разрез"} А-А${drawingSectionMode === "stepped" && drawingDoc?.sectionStepped ? ` (y = ${(drawingSectionAt ?? drawingSectionMid()).toFixed(1)}/${drawingDoc.sectionStepped.at2.toFixed(1)} мм, излом x = ${drawingDoc.sectionStepped.bendX.toFixed(1)} мм), сечения заштрихованы` : ` (y = ${(drawingSectionAt ?? drawingSectionMid()).toFixed(1)} мм), сечение заштриховано`}` : ""}${drawingHolesCount > 0 ? ", осевые линии отверстий" : ""}${drawingDoc?.chamferC ? `, фаска ${drawingDoc.chamferC}×45°` : ""}${drawingDoc?.roughness ? `, шероховатость Ra ${drawingDoc.roughness}` : ""}${drawingDoc?.detail ? `, выносной элемент ${drawingDoc.detail.letter} (${drawingDoc.detail.scaleLabel})` : ""}, масштаб ${drawingDoc?.scaleLabel ?? "1:1"}${drawingDoc?.scaleClamped && drawingScaleOverride !== null ? ` (запрошен ${drawingScaleLabel(drawingScaleOverride)} — не помещается)` : ""}. «DXF чертежа» — экспорт, ESC — к модели.`
           : "Режим 3D: изменяйте размеры справа — тело пересоберётся."
     );
   }
@@ -3600,6 +3617,7 @@ function currentProject(): ProjectDoc {
       baseView: drawingBaseView,
       ...(drawingIsoEnabled ? { iso: true } : {}),
       scale: drawingScaleOverride,
+      ...(drawingRa !== "" ? { ra: Number(drawingRa) } : {}),
       detailOn: drawingDetailOn,
       detailAnchor: drawingDetailAnchor,
       detailR: drawingDetailR,
@@ -3697,6 +3715,10 @@ function applyProject(doc: ProjectDoc, migratedFrom?: number): void {
     typeof doc.drawing?.scale === "number" && Number.isFinite(doc.drawing.scale)
       ? doc.drawing.scale
       : null;
+  drawingRa =
+    typeof doc.drawing?.ra === "number" && doc.drawing.ra > 0
+      ? String(doc.drawing.ra)
+      : "";
   drawingDetailOn = doc.drawing?.detailOn === true;
   drawingDetailAnchor =
     typeof doc.drawing?.detailAnchor === "number" && Number.isFinite(doc.drawing.detailAnchor)
@@ -4704,6 +4726,7 @@ function renderDrawingCanvas(): void {
   };
   drawSegs(doc.frame, "#151515", 1.6, null);
   drawSegs(doc.title.lines, "#151515", 1.1, null);
+  drawSegs(doc.roughnessMark?.lines ?? [], "#151515", 1.1, null);
   const viewIds: ViewId[] =
     doc.views.iso ? ["front", "top", "left", "iso" as ViewId] : ["front", "top", "left"];
   for (const v of viewIds) {
@@ -4720,7 +4743,7 @@ function renderDrawingCanvas(): void {
   for (const d of doc.dims ?? []) drawSegs(d.lines, "#151515", 1.0, null);
   ctx.fillStyle = "#151515";
   const dimTexts = (doc.dims ?? []).map(d => d.text);
-  for (const t of [...doc.title.texts, ...dimTexts, ...(doc.labels ?? [])]) {
+  for (const t of [...doc.title.texts, ...dimTexts, ...(doc.labels ?? []), ...(doc.roughnessMark?.texts ?? [])]) {
     if (!t.text) continue;
     ctx.font = `${t.size * k}px "Segoe UI", system-ui, sans-serif`;
     ctx.textAlign = t.align === "center" ? "center" : t.align === "right" ? "right" : "left";
@@ -4758,6 +4781,7 @@ function exportDrawingDxf(): void {
   };
   for (const seg of drawingDoc.frame) line(seg, "FRAME");
   for (const seg of drawingDoc.title.lines) line(seg, "TITLE");
+  for (const seg of drawingDoc.roughnessMark?.lines ?? []) line(seg, "ROUGHNESS");
   for (const v of drawingDoc.views.iso
     ? (["front", "top", "left", "iso"] as ViewId[])
     : (["front", "top", "left"] as ViewId[])) {
@@ -4788,6 +4812,14 @@ function exportDrawingDxf(): void {
     if (!t.text) continue;
     out.push(
       "0", "TEXT", "8", "TITLE",
+      "10", num(t.x), "20", num(t.y),
+      "40", num(t.size), "1", t.text
+    );
+  }
+  for (const t of drawingDoc.roughnessMark?.texts ?? []) {
+    if (!t.text) continue;
+    out.push(
+      "0", "TEXT", "8", "ROUGHNESS",
       "10", num(t.x), "20", num(t.y),
       "40", num(t.size), "1", t.text
     );
@@ -5063,6 +5095,14 @@ el<HTMLSelectElement>("#drawingScale").addEventListener("change", () => {
   if (mode !== "drawing") return;
   const raw = el<HTMLSelectElement>("#drawingScale").value;
   drawingScaleOverride = raw === "auto" ? null : Number(raw);
+  if (!currentMeshData || modelExportBlock) return;
+  rebuildDrawingDoc();
+});
+
+el<HTMLSelectElement>("#drawingRa").addEventListener("change", () => {
+  if (mode !== "drawing") return;
+  const raw = el<HTMLSelectElement>("#drawingRa").value;
+  drawingRa = raw;
   if (!currentMeshData || modelExportBlock) return;
   rebuildDrawingDoc();
 });

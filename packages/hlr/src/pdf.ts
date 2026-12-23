@@ -82,7 +82,8 @@ function contentStream(doc: DrawingDoc): string {
     { width: 0.4, dash: "[2.4 1.6] 0 d", segs: [] },
     // Размерные линии — самая тонкая сплошная группа (отдельный массив,
     // чтобы не мутировать сегменты рамки, переданные по ссылке).
-    { width: 0.35, dash: null, segs: (doc.dims ?? []).flatMap(d => d.lines) }
+    { width: 0.35, dash: null, segs: (doc.dims ?? []).flatMap(d => d.lines) },
+    { width: 0.45, dash: null, segs: doc.roughnessMark?.lines ?? [] }
   ];
   const visible = groups[2];
   const hidden = groups[3];
@@ -109,7 +110,7 @@ function contentStream(doc: DrawingDoc): string {
     ops.push("S");
     if (g.dash) ops.push("[] 0 d");
   }
-  const texts: TextItem[] = [...doc.title.texts];
+  const texts: TextItem[] = [...doc.title.texts, ...(doc.roughnessMark?.texts ?? [])];
   for (const d of doc.dims ?? []) {
     texts.push(d.text);
   }

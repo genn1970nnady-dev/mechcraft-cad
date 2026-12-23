@@ -27,6 +27,8 @@ export interface DrawingSettings {
   baseView?: "front" | "back" | "left" | "right" | "top" | "bottom";
   iso?: boolean;
   scale?: number | null;
+  /** Шероховатость Ra, мкм (ГОСТ 2.310); отсутствие — знак не рисуется. */
+  ra?: number;
   /** Выносной элемент (ГОСТ 2.314): вкл., якорь (0 — центр, 1..N — отверстие), радиус и масштаб. */
   detailOn?: boolean;
   detailAnchor?: number;
@@ -177,6 +179,9 @@ export function parseProject(text: string): ParsedProject {
         if (d.iso === true) out.iso = true;
         if (d.scale === null || (typeof d.scale === "number" && Number.isFinite(d.scale))) {
           out.scale = d.scale as number | null;
+        }
+        if (typeof d.ra === "number" && Number.isFinite(d.ra) && d.ra > 0) {
+          out.ra = d.ra;
         }
         if (d.detailOn === true) out.detailOn = true;
         if (typeof d.detailAnchor === "number" && Number.isFinite(d.detailAnchor) && d.detailAnchor >= 0) {
