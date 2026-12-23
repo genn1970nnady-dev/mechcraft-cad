@@ -524,6 +524,190 @@ function ringMinApothem(ring: Array<[number, number]>, c: [number, number]): num
  * растут). Вершина i результата — пересечение смещённых рёбер (i-1, i),
  * порядок и число вершин сохраняются.
  */
+/** Тело призмы с 45° фасками верхних и нижних наружных рёбер (локальное ядро). */
+function buildChamferedPrism(
+  regions: Region[],
+  depth: number,
+  warnings: string[],
+  chamfer: number
+): ExtrudeResult {
+  if (regions.length === 0) {
+    throw new Error("Нет замкнутого контура для выдавливания");
+  }
+  for (const region of regions) {
+    const ap = ringMinApothem(region.exterior, polygonCentroid(region.exterior));
+    if (ap > 0 && chamfer > ap * 0.98) {
+      throw new Error(
+        `Фаска ${chamfer} мм вырождает контур (апофема ${ap.toFixed(2)} мм) — уменьшите фаску`
+      );
+    }
+  }
+
+  // Вершины: нижняя/верхняя крышки — внешние кольца, смещённые внутрь на
+  // фаску, плюс исходные отверстия (отверстия не фаскируются); полные
+  // внешние кольца на z=chamfer и z=depth−chamfer; лофты между ними.
+  const flat2d: number[] = [];
+  const capIndices: number[] = [];
+  let vertexBase = 0;
+  for (const region of regions) {
+    const extIn = offsetRingToward(region.exterior, chamfer);
+    for (let i = 0; i < extIn.length; i++) {
+      const j = (i + 1) % extIn.length;
+      if (Math.hypot(extIn[j][0] - extIn[i][0], extIn[j][1] - extIn[i][1]) < 1e-6) {
+        throw new Error("Фаска вырождает ребро контура — уменьшите фаску");
+      }
+    }
+    const rings = [extIn, ...region.holes];
+    const vertices: number[] = [];
+    const holeStarts: number[] = [];
+    let offset = 0;
+    rings.forEach((ring, i) => {
+      if (i > 0) holeStarts.push(offset);
+      for (const [x, y] of ring) {
+        vertices.push(x, y);
+        flat2d.push(x, y);
+      }
+      offset += ring.length;
+    });
+    const local = earcut(vertices, holeStarts, 2);
+    for (let t = 0; t + 2 < local.length; t += 3) {
+      capIndices.push(vertexBase + local[t], vertexBase + local[t + 1], vertexBase + local[t + 2]);
+    }
+    vertexBase += vertices.length / 2;
+  }
+  if (capIndices.length === 0) {
+    throw new Error("Контур не удалось триангулировать");
+  }
+
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const indices: number[] = [];
+
+  // --- Крышки: vertexCount на z=0 и z=depth ---
+  for (let i = 0; i < vertexBase; i++) {
+    positions.push(flat2d[i * 2], flat2d[i * 2 + 1], 0);
+    normals.push(0, 0, -1);
+  }
+  const topOffset = vertexBase;
+  for (let i = 0; i < vertexBase; i++) {
+    positions.push(flat2d[i * 2], flat2d[i * 2 + 1], depth);
+    normals.push(0, 0, 1);
+  }
+  for (let t = 0; t + 2 < capIndices.length; t += 3) {
+    const a = capIndices[t], b = capIndices[t + 1], cc = capIndices[t + 2];
+    indices.push(a, cc, b);
+    indices.push(topOffset + a, topOffset + b, topOffset + cc);
+  }
+
+  // --- Стенки: лофты фасок + вертикальный пояс + полные стенки отверстий ---
+  const pushQuad = (
+    quad: Array<[number, number, number]>,
+    n: [number, number, number]
+  ): void => {
+    const base = positions.length / 3;
+    for (const q of quad) {
+      positions.push(q[0], q[1], q[2]);
+      normals.push(n[0], n[1], n[2]);
+    }
+    indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
+  };
+  const faceNormal = (
+    e1: [number, number, number],
+    e2: [number, number, number]
+  ): [number, number, number] => {
+    const cx = e1[1] * e2[2] - e1[2] * e2[1];
+    const cy = e1[2] * e2[0] - e1[0] * e2[2];
+    const cz = e1[0] * e2[1] - e1[1] * e2[0];
+    const len = Math.hypot(cx, cy, cz);
+    return len > 1e-12 ? [cx / len, cy / len, cz / len] : [0, 0, 1];
+  };
+  const zC = chamfer;
+  const zT = depth - chamfer;
+  for (const region of regions) {
+    const extIn = offsetRingToward(region.exterior, chamfer);
+    const full = region.exterior;
+    const n = full.length;
+    for (let i = 0; i < n; i++) {
+      const i2 = (i + 1) % n;
+      // Нижний лофт: inset(z=0) → full(z=chamfer), нормаль наружу-вниз.
+      const e1b: [number, number, number] = [
+        full[i2][0] - extIn[i2][0], full[i2][1] - extIn[i2][1], zC
+      ];
+      const nb = faceNormal(
+        [full[i2][0] - full[i][0], full[i2][1] - full[i][1], 0],
+        e1b
+      );
+      pushQuad(
+        [
+          [extIn[i][0], extIn[i][1], 0],
+          [extIn[i2][0], extIn[i2][1], 0],
+          [full[i2][0], full[i2][1], zC],
+          [full[i][0], full[i][1], zC]
+        ],
+        nb
+      );
+      // Вертикальный пояс: full(z=chamfer) → full(z=depth−chamfer).
+      const dx = full[i2][0] - full[i][0];
+      const dy = full[i2][1] - full[i][1];
+      const len = Math.hypot(dx, dy);
+      if (len > 1e-12) {
+        pushQuad(
+          [
+            [full[i][0], full[i][1], zC],
+            [full[i2][0], full[i2][1], zC],
+            [full[i2][0], full[i2][1], zT],
+            [full[i][0], full[i][1], zT]
+          ],
+          [dy / len, -dx / len, 0]
+        );
+      }
+      // Верхний лофт: full(z=depth−chamfer) → inset(z=depth), нормаль наружу-вверх.
+      const nt = faceNormal(
+        [full[i2][0] - full[i][0], full[i2][1] - full[i][1], 0],
+        [extIn[i][0] - full[i][0], extIn[i][1] - full[i][1], chamfer]
+      );
+      pushQuad(
+        [
+          [full[i][0], full[i][1], zT],
+          [full[i2][0], full[i2][1], zT],
+          [extIn[i2][0], extIn[i2][1], depth],
+          [extIn[i][0], extIn[i][1], depth]
+        ],
+        nt
+      );
+    }
+    for (const h of region.holes) {
+      for (let i = 0; i < h.length; i++) {
+        const i2 = (i + 1) % h.length;
+        const dx = h[i2][0] - h[i][0];
+        const dy = h[i2][1] - h[i][1];
+        const len = Math.hypot(dx, dy);
+        if (len < 1e-12) continue;
+        pushQuad(
+          [
+            [h[i][0], h[i][1], 0],
+            [h[i2][0], h[i2][1], 0],
+            [h[i2][0], h[i2][1], depth],
+            [h[i][0], h[i][1], depth]
+          ],
+          [dy / len, -dx / len, 0]
+        );
+      }
+    }
+  }
+
+  return {
+    mesh: {
+      positions: Float32Array.from(positions),
+      normals: Float32Array.from(normals),
+      indices: Uint32Array.from(indices)
+    },
+    outlineCount: regions.length,
+    holeCount: regions.reduce((acc, r) => acc + r.holes.length, 0),
+    warnings
+  };
+}
+
 function offsetRingToward(
   ring: Array<[number, number]>,
   delta: number
@@ -646,10 +830,22 @@ function buildPrism(
   regions: Region[],
   depth: number,
   warnings: string[],
-  taperDeg = 0
+  taperDeg = 0,
+  chamfer = 0
 ): ExtrudeResult {
   if (regions.length === 0) {
     throw new Error("Нет замкнутого контура для выдавливания");
+  }
+  if (chamfer > 0) {
+    if (taperDeg > 0) {
+      throw new Error("Конусность несовместима со скруглением/фаской");
+    }
+    if (chamfer > depth / 3) {
+      throw new Error(
+        `Фаска ${chamfer} мм превышает треть глубины ${(depth / 3).toFixed(2)} мм`
+      );
+    }
+    return buildChamferedPrism(regions, depth, warnings, chamfer);
   }
 
   // --- Конусность: смещение верхнего контура внутрь на depth·tan(θ) ---
@@ -1432,12 +1628,17 @@ export function createLocalKernel(): CadKernel {
         if (fillet !== 0 && (!Number.isFinite(fillet) || fillet <= 0 || fillet > 1e4)) {
           throw new Error("Радиус скругления: от 0.1 до 10000 мм");
         }
-        if (!occtReady()) {
-          throw new Error("Скругление/фаска требуют OCCT-движок — OCCT не загружен");
+        if (occtReady()) {
+          const region = preparedToRegion(prepared);
+          const mesh = occtBuildSolid([region.exterior, ...region.holes], depth, null, fillet, 0, chamfer);
+          return { mesh, outlineCount: 1, holeCount: region.holes.length, warnings };
         }
-        const region = preparedToRegion(prepared);
-        const mesh = occtBuildSolid([region.exterior, ...region.holes], depth, null, fillet, 0, chamfer);
-        return { mesh, outlineCount: 1, holeCount: region.holes.length, warnings };
+        if (fillet !== 0) {
+          throw new Error("Скругление требует OCCT-движок — OCCT не загружен");
+        }
+        // Фаска без OCCT: локальное ядро — 45° фаски верхних и нижних
+        // наружных рёбер (отверстия и вертикальные рёбра не фаскируются).
+        return buildPrism([preparedToRegion(prepared)], depth, warnings, taperDeg, chamfer);
       }
       return buildPrism([preparedToRegion(prepared)], depth, warnings, taperDeg);
     },

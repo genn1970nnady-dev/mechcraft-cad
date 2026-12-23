@@ -792,6 +792,61 @@ for (const [axis, deg, ref] of casesL) {
   );
 }
 
+// Фаска (ГОСТ 2.309): локальное ядро — 45° фаски верхних и нижних
+// наружных рёбер; обозначение на чертеже — вынос «c×45°».
+{
+  const rectLoop = [{ kind: "polygon", points: [[0, 0], [60, 0], [60, 40], [0, 40]] }];
+  const v0 = kernel.measure(kernel.extrudeProfile(rectLoop, 20).mesh).volume;
+  const ch = kernel.extrudeProfile(rectLoop, 20, { chamfer: 1.5 });
+  const meas = kernel.measure(ch.mesh);
+  // V = A·h − 2·(P·c²/2 − 4c³/3): митиры углов снимают ещё 4c³/3 на кольцо.
+  const vExp = 48000 - 2 * (100 * 1.5 * 1.5 - (4 / 3) * 1.5 * 1.5 * 1.5);
+  check("фаска: объём точен (V = A·h − 2·(P·c²/2 − 4c³/3))",
+    Math.abs(meas.volume - vExp) < 0.5,
+    `${meas.volume.toFixed(2)} vs ${vExp.toFixed(2)}`);
+  check("фаска: габарит тела не меняется",
+    Math.abs(meas.bbox.max[0] - 60) < 1e-6 && Math.abs(meas.bbox.max[1] - 40) < 1e-6 &&
+    Math.abs(meas.bbox.max[2] - 20) < 1e-6);
+  const holeLoop = [...rectLoop, { kind: "circle", center: [30, 20], r: 8 }];
+  const h0 = kernel.measure(kernel.extrudeProfile(holeLoop, 20).mesh).volume;
+  const h1 = kernel.measure(kernel.extrudeProfile(holeLoop, 20, { chamfer: 1.5 }).mesh).volume;
+  check("фаска: отверстия не фаскируются (ΔV как у гладкой призмы)",
+    Math.abs(h0 - h1 - (v0 - meas.volume)) < 0.5,
+    `${(h0 - h1).toFixed(2)} vs ${(v0 - meas.volume).toFixed(2)}`);
+  let errBig = "";
+  try {
+    kernel.extrudeProfile(rectLoop, 20, { chamfer: 30 });
+  } catch (e) {
+    errBig = e.message;
+  }
+  check("фаска: слишком большая — ошибка про треть глубины",
+    errBig.includes("треть глубины"), errBig);
+  let errMix = "";
+  try {
+    kernel.extrudeProfile(rectLoop, 20, { chamfer: 1.5, fillet: 1 });
+  } catch (e) {
+    errMix = e.message;
+  }
+  check("фаска: вместе со скруглением — ошибка",
+    errMix.includes("одновременно"), errMix);
+  const dch = buildDrawing(ch.mesh, {}, "front", false, [], [], null, null);
+  check("фаска: размер в документе",
+    dch.chamferC !== undefined && Math.abs(dch.chamferC - 1.5) < 1e-9,
+    `c=${dch.chamferC}`);
+  const chamferDims = (dch.dims ?? []).filter(dm => dm.text.text === "1.5×45°");
+  check("фаска: вынос «1.5×45°» с лидером и полкой",
+    chamferDims.length === 1 && chamferDims[0].lines.length === 2,
+    `n=${chamferDims.length}`);
+  const dplain = buildDrawing(kernel.extrudeProfile(rectLoop, 20).mesh, {}, "front", false, [], [], null, null);
+  check("фаска: без фаски выноса нет",
+    dplain.chamferC === undefined &&
+    !(dplain.dims ?? []).some(dm => (dm.text.text ?? "").includes("×45°")));
+  const dchSec = buildDrawing(ch.mesh, {}, "front", false, [], [], null, { at: 10 });
+  check("фаска: вынос сохраняется при разрезе",
+    dchSec.chamferC !== undefined &&
+    (dchSec.dims ?? []).some(dm => dm.text.text === "1.5×45°"));
+}
+
 // --- Точные эталоны fillet/chamfer на телах вращения (OCCT-путь) ---
 // Аналитика: 2π∫∫x dA профиля со скруглёнными углами; у трубы и кромки
 // отверстия, и наружные рёбра выпуклы для тела — скругление СНИМАЕТ.
@@ -2229,6 +2284,7 @@ check("вид слева: 2 скрытые линии стенки отверс�
   check("ступенчатый: без второй плоскости — прямой разрез",
     dng.sectionStepped === undefined && dng.views.front.visible.length > 0);
 }
+
 
 const dzBig = kernel.extrudeProfile(
   [{ kind: "polygon", points: [[0, 0], [400, 0], [400, 300], [0, 300]] }],

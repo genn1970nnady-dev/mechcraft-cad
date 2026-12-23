@@ -395,6 +395,8 @@ export interface DrawingDoc {
   views: Record<ViewId, DrawingView> & { iso?: DrawingView };
   /** Габаритные размеры главного вида (ширина и высота в мм модели). */
   dims: DimItem[];
+  /** Обнаруженная фаска на главном виде, мм (0/undefined — нет). */
+  chamferC?: number;
   /** true — запрошенный масштаб не поместился и уменьшен по ряду ГОСТ. */
   scaleClamped?: boolean;
   /** Буквенные обозначения разреза: «А» у стрелок следа и «А-А» над видом. */
@@ -876,6 +878,42 @@ export function buildDrawing(
     const ve = edgesForView(view, useSection ? edgesFront : edges);
     raw[view] = hiddenLineSegments(useSection ? meshFront : rot, view, ve, diag);
   }
+  // Фаска (ГОСТ 2.309): короткие 45°-сегменты главного вида — силуэты
+  // скошенных граней (митровые рёбра фасок); размер c = длина/√2.
+  // Снимок делается до штриховки разреза, чтобы отсеять её отрезки.
+  let chamferDim: { c: number; uv: [number, number] } | null = null;
+  {
+    let best: Seg2 | null = null;
+    let bestLen = 0;
+    for (const sg of raw.front.visible) {
+      const dx = sg.b[0] - sg.a[0];
+      const dy = sg.b[1] - sg.a[1];
+      const adx = Math.abs(dx);
+      const ady = Math.abs(dy);
+      if (adx < 0.1 || Math.abs(adx - ady) > Math.max(adx, ady) * 0.05) continue;
+      const c = Math.hypot(dx, dy) / Math.SQRT2;
+      if (c < 0.3 || c > 12) continue;
+      // Самый длинный (силуэт скошенной грани = c·√2; клип разреза даёт
+      // более короткие диагональные осколки), при равенстве — верхний правый.
+      if (
+        !best ||
+        bestLen < Math.hypot(dx, dy) - 1e-9 ||
+        (Math.abs(bestLen - Math.hypot(dx, dy)) < 1e-9 &&
+          ((sg.a[1] + sg.b[1]) > (best.a[1] + best.b[1]) ||
+            (Math.abs(sg.a[1] + sg.b[1] - best.a[1] - best.b[1]) < 1e-9 &&
+              sg.a[0] + sg.b[0] > best.a[0] + best.b[0])))
+      ) {
+        best = sg;
+        bestLen = Math.hypot(dx, dy);
+      }
+    }
+    if (best) {
+      chamferDim = {
+        c: Math.round((bestLen / Math.SQRT2) * 10) / 10,
+        uv: [(best.a[0] + best.b[0]) / 2, (best.a[1] + best.b[1]) / 2]
+      };
+    }
+  }
   // Половинный разрез (совмещение половины вида с половиной разреза):
   // левая половина — полный вид со скрытыми линиями, правая — сечение
   // без скрытых линий (внутренность раскрыта вырезом). Граница — uv-центр
@@ -1123,6 +1161,26 @@ export function buildDrawing(
         }
       }
     }
+  }
+  // Вынос фаски «c×45°»: лидер от середины 45°-силуэта наружу-вверх.
+  if (chamferDim) {
+    const ax = cf.cx + (chamferDim.uv[0] - bf.cu) * scale;
+    const ay = cf.cy + (chamferDim.uv[1] - bf.cv) * scale;
+    const lx = ax + 8 * Math.SQRT1_2;
+    const ly = ay + 8 * Math.SQRT1_2;
+    dims.push({
+      lines: [
+        { a: [ax, ay], b: [lx, ly] },
+        { a: [lx, ly], b: [lx + 16, ly] }
+      ],
+      text: {
+        x: lx + 1,
+        y: ly + 2,
+        size: 5,
+        text: `${dimValue(chamferDim.c)}×45°`,
+        align: "left"
+      }
+    });
   }
   // Штриховка сечения (45°, шаг 3 мм на листе) в главный вид.
   const labels: TextItem[] = [];
@@ -1521,6 +1579,7 @@ export function buildDrawing(
     title: { lines: tl, texts },
     views,
     dims,
+    ...(chamferDim ? { chamferC: chamferDim.c } : {}),
     edgeCount: edges.length
   };
 }

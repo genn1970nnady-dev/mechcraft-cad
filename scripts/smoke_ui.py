@@ -1861,6 +1861,24 @@ with sync_playwright() as p:
     page.fill("#fillet", "0")
     page.wait_for_timeout(700)
 
+    # Фаска (ГОСТ 2.309): тело с фаской, на чертеже — вынос «c×45°».
+    page.fill("#chamfer", "1.5")
+    page.wait_for_timeout(900)
+    check("фаска: тело перестроено без ошибки",
+          "error" not in (page.get_attribute("#status", "class") or ""),
+          (page.text_content("#status") or "")[:120])
+    page.click("#modeDrawing")
+    page.wait_for_timeout(700)
+    st_chd = page.text_content("#status") or ""
+    check("фаска: статус с «фаска 1.5×45°»", "фаска 1.5×45°" in st_chd, st_chd[:220])
+    with page.expect_download(timeout=60000) as dl:
+        page.click("#drawingDxf")
+    dxf_ch = open(dl.value.path(), encoding="utf-8", errors="replace").read().replace("\r\n", "\n")
+    check("фаска: «1.5×45°» в DXF", "1.5×45°" in dxf_ch, "45°")
+    page.click("#modeModel")
+    page.fill("#chamfer", "0")
+    page.wait_for_timeout(700)
+
     # Разрез А-А: чекбокс + положение, штриховка и подпись в DXF, PDF.
     page.click("#modeDrawing")
     page.wait_for_timeout(400)
