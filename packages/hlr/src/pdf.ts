@@ -83,7 +83,8 @@ function contentStream(doc: DrawingDoc): string {
     // Размерные линии — самая тонкая сплошная группа (отдельный массив,
     // чтобы не мутировать сегменты рамки, переданные по ссылке).
     { width: 0.35, dash: null, segs: (doc.dims ?? []).flatMap(d => d.lines) },
-    { width: 0.45, dash: null, segs: doc.roughnessMark?.lines ?? [] }
+    { width: 0.45, dash: null, segs: doc.roughnessMark?.lines ?? [] },
+    { width: 0.25, dash: null, segs: (doc.threadLines ?? []).flatMap(t => t.segs) }
   ];
   const visible = groups[2];
   const hidden = groups[3];

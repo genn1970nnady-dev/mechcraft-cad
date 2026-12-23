@@ -995,6 +995,22 @@ with sync_playwright() as p:
         str(v_two),
     )
 
+    # ── Резьба (ГОСТ 2.311): селект резьбы у отверстия №1 → М8 ─────
+    page.select_option("select[data-hsel]", "8")
+    page.wait_for_timeout(1200)
+    page.click("#modeDrawing")
+    page.wait_for_timeout(900)
+    st_thr = page.text_content("#status") or ""
+    check("резьба: статус с «резьба М8»", "резьба М8" in st_thr, st_thr[:220])
+    with page.expect_download(timeout=60000) as dl:
+        page.click("#drawingDxf")
+    dxf_thr = open(dl.value.path(), encoding="utf-8", errors="replace").read().replace("\r\n", "\n")
+    check("резьба: «М8» в DXF", "М8" in dxf_thr, "М8")
+    page.click("#modeModel")
+    page.wait_for_timeout(900)
+    page.select_option("select[data-hsel]", "0")
+    page.wait_for_timeout(1200)
+
     # Подавление второго → снова одно отверстие (Ø6 сквозь в центре ≈14061).
     page.click('button[data-suppress="hole:hole-2"]')
     page.wait_for_timeout(1000)

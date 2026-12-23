@@ -356,6 +356,18 @@ export interface HoleDim {
   depth?: number;
 }
 
+export interface ThreadSpec {
+  /** Положение отверстия в мм модели (до поворота базы) — совпадает с HoleDim. */
+  x: number;
+  y: number;
+  /** Номинал метрической резьбы, мм (4/5/6/8/10/12/16/20) — тонкие линии ГОСТ 2.311. */
+  nominal: number;
+  /** Шаг резьбы, мм; 0/undefined — крупный шаг (в обозначении не пишется). */
+  pitch?: number;
+  /** Глубина резьбы, мм; 0/undefined — на всю глубину отверстия (сквозная). */
+  depth?: number;
+}
+
 /** Радиусный вынос дуги контура: якорь на дуге, центр и радиус, мм модели. */
 export interface ArcDim {
   ax: number;
@@ -405,6 +417,8 @@ export interface DrawingDoc {
   roughness?: number;
   /** Знак шероховатости (ГОСТ 2.310): линии знаков и тексты на листе. */
   roughnessMark?: { lines: Seg2[]; texts: TextItem[] };
+  /** Тонкие линии резьбы (ГОСТ 2.311): образующие номинала и дуга 3/4 по видам. */
+  threadLines?: Array<{ view: ViewId; segs: Seg2[] }>;
   /** Буквенные обозначения разреза: «А» у стрелок следа и «А-А» над видом. */
   labels?: TextItem[];
   /** Диапазон положения секущей плоскости по оси взгляда (мм модели). */
@@ -802,7 +816,8 @@ export function buildDrawing(
   arcs: ArcDim[] = [],
   scaleOverride: number | null = null,
   section: { at: number; mode?: "full" | "half" | "stepped"; at2?: number; bendX?: number } | null = null,
-  detail: { holeIdx: number; r: number; mult: number } | null = null
+  detail: { holeIdx: number; r: number; mult: number } | null = null,
+  threads: ThreadSpec[] = []
 ): DrawingDoc {
   // Единый поворот под базу: и рёбра, и сетка окклюзии из одного
   // пространства (раньше сетка окклюзии бралась неповернутой — при
@@ -1069,17 +1084,20 @@ export function buildDrawing(
   // чья ось «к наблюдателю» совпадает с осью отверстия (после поворота базы).
   if (holes.length > 0 || arcs.length > 0) {
     const rot = BASE_ROTATIONS[baseView];
-    const faceOn: Record<ViewId, Array<{ hx: number; hy: number; r: number; depth?: number }>> = {
+    const faceOn: Record<ViewId, Array<{ hx: number; hy: number; r: number; depth?: number; th?: ThreadSpec }>> = {
       front: [], top: [], left: []
     };
     for (const h of holes) {
       if (!(h.r > 0)) continue;
       const c = rot([h.x, h.y, 0]);
       const n = rot([0, 0, 1]);
+      const th = threads.find(
+        t => Math.abs(t.x - h.x) < 1e-6 && Math.abs(t.y - h.y) < 1e-6 && h.r * 2 < t.nominal
+      );
       for (const view of ["front", "top", "left"] as ViewId[]) {
         if (Math.abs(dot3(VIEW_AXES[view].w, n)) > 0.999) {
           const [u, v] = uv(view, c);
-          faceOn[view].push({ hx: u, hy: v, r: h.r, depth: h.depth });
+          faceOn[view].push({ hx: u, hy: v, r: h.r, depth: h.depth, ...(th ? { th } : {}) });
           break;
         }
       }
@@ -1117,31 +1135,54 @@ export function buildDrawing(
         }
       });
     };
+    // Обозначение выноса: резьба (ГОСТ 2.311) — «М8», «М8×1», «М8 гл.12» —
+    // иначе диаметр отверстия; наконечник — на окружности номинала.
+    const calloutText = (h: { r: number; depth?: number; th?: ThreadSpec }): string => {
+      if (h.th) {
+        const coarse: Record<number, number> = { 4: 0.7, 5: 0.8, 6: 1, 8: 1.25, 10: 1.5, 12: 1.75, 16: 2, 20: 2.5 };
+        const p =
+          h.th.pitch && Math.abs(h.th.pitch - (coarse[h.th.nominal] ?? 0)) > 1e-9
+            ? `×${dimValue(h.th.pitch)}`
+            : "";
+        const d =
+          h.th.depth && h.th.depth > 0
+            ? ` гл.${dimValue(h.th.depth)}`
+            : h.depth && h.depth > 0
+              ? ` гл.${dimValue(h.depth)}`
+              : "";
+        return `М${dimValue(h.th.nominal)}${p}${d}`;
+      }
+      return `Ø${dimValue(2 * h.r)}${h.depth && h.depth > 0 ? ` гл.${dimValue(h.depth)}` : ""}`;
+    };
+    const calloutR = (h: { r: number; th?: ThreadSpec }): number => (h.th ? h.th.nominal / 2 : h.r);
     faceOn.front.forEach((h, i) => {
       const dir = i % 2 === 0 ? 1 : -1;
+      const R = calloutR(h);
       pushCallout(
         bf, cf.cx, cf.cy, h.hx, h.hy,
-        h.hx + dir * h.r * Math.SQRT1_2, h.hy + h.r * Math.SQRT1_2,
+        h.hx + dir * R * Math.SQRT1_2, h.hy + R * Math.SQRT1_2,
         dir * Math.SQRT1_2, Math.SQRT1_2,
-        `Ø${dimValue(2 * h.r)}${h.depth && h.depth > 0 ? ` гл.${dimValue(h.depth)}` : ""}`
+        calloutText(h)
       );
     });
     faceOn.top.forEach((h, i) => {
       const dir = i % 2 === 0 ? 1 : -1;
+      const R = calloutR(h);
       pushCallout(
         bt, ct.cx, ct.cy, h.hx, h.hy,
-        h.hx + dir * h.r * Math.SQRT1_2, h.hy + h.r * Math.SQRT1_2,
+        h.hx + dir * R * Math.SQRT1_2, h.hy + R * Math.SQRT1_2,
         dir * Math.SQRT1_2, Math.SQRT1_2,
-        `Ø${dimValue(2 * h.r)}${h.depth && h.depth > 0 ? ` гл.${dimValue(h.depth)}` : ""}`
+        calloutText(h)
       );
     });
     faceOn.left.forEach((h, i) => {
       const dir = i % 2 === 0 ? 1 : -1;
+      const R = calloutR(h);
       pushCallout(
         bl, cl.cx, cl.cy, h.hx, h.hy,
-        h.hx + dir * h.r * Math.SQRT1_2, h.hy + h.r * Math.SQRT1_2,
+        h.hx + dir * R * Math.SQRT1_2, h.hy + R * Math.SQRT1_2,
         dir * Math.SQRT1_2, Math.SQRT1_2,
-        `Ø${dimValue(2 * h.r)}${h.depth && h.depth > 0 ? ` гл.${dimValue(h.depth)}` : ""}`
+        calloutText(h)
       );
     });
     // R-выносы дуг: стрелка — в сам якорь (точка на дуге), лидер наружу
@@ -1318,6 +1359,66 @@ export function buildDrawing(
           const b2 = uv(view, pb);
           if (Math.hypot(b2[0] - a2[0], b2[1] - a2[1]) > 1e-9) {
             axesRaw[view].push({ a: a2, b: b2 });
+          }
+        }
+      }
+    }
+  }
+  // Тонкие линии резьбы (ГОСТ 2.311): в круговом виде — дуга 3/4 окружности
+  // номинала (разрыв 90° справа), в профильных — образующие номинала D от
+  // входа до конца резьбы + выход под 45° к стенке отверстия (глухая резьба).
+  // Резьба привязана к отверстию по (x, y) и требует диаметр отверстия < номинала.
+  const threadRaw: Record<"front" | "top" | "left", Seg2[]> = { front: [], top: [], left: [] };
+  if (threads.length > 0 && holes.length > 0) {
+    const rotFnT = BASE_ROTATIONS[baseView];
+    const n0 = rotFnT([0, 0, 1]);
+    const nl = Math.hypot(n0[0], n0[1], n0[2]) || 1;
+    const nh: Vec3 = [n0[0] / nl, n0[1] / nl, n0[2] / nl];
+    const cross3 = (a: Vec3, b: Vec3): Vec3 =>
+      [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    for (const t of threads) {
+      const h = holes.find(hh => Math.abs(hh.x - t.x) < 1e-6 && Math.abs(hh.y - t.y) < 1e-6);
+      if (!h || !(h.r > 0) || h.r * 2 >= t.nominal) continue;
+      const D2 = t.nominal / 2;
+      const c0 = rotFnT([t.x, t.y, 0]);
+      const blind = h.depth !== undefined && h.depth > 0;
+      const tEnd =
+        blind && t.depth && t.depth > 0
+          ? Math.min(t.depth, h.depth!)
+          : blind
+            ? h.depth!
+            : eMaxAxis(rot.positions, nh);
+      for (const view of ["front", "top", "left"] as ViewId[]) {
+        const va = VIEW_AXES[view];
+        if (Math.abs(dot3(va.w, nh)) > 0.999) {
+          // Круговой вид: тонкая дуга 3/4 номинала.
+          const [hu, hv] = uv(view, c0);
+          const N = 27;
+          for (let i = 0; i < N; i++) {
+            const a1 = (45 + (270 * i) / N) * (Math.PI / 180);
+            const a2 = (45 + (270 * (i + 1)) / N) * (Math.PI / 180);
+            threadRaw[view].push({
+              a: [hu + D2 * Math.cos(a1), hv + D2 * Math.sin(a1)],
+              b: [hu + D2 * Math.cos(a2), hv + D2 * Math.sin(a2)]
+            });
+          }
+          continue;
+        }
+        // Профильный вид: образующие цилиндра номинала ± D/2 ⊥ оси.
+        const mv = cross3(nh, va.w);
+        const ml = Math.hypot(mv[0], mv[1], mv[2]) || 1;
+        const mm: Vec3 = [mv[0] / ml, mv[1] / ml, mv[2] / ml];
+        for (const sgn of [1, -1]) {
+          const off = (rad: number, tpos: number): Vec3 => [
+            c0[0] + sgn * rad * mm[0] + nh[0] * tpos,
+            c0[1] + sgn * rad * mm[1] + nh[1] * tpos,
+            c0[2] + sgn * rad * mm[2] + nh[2] * tpos
+          ];
+          const p0 = uv(view, off(D2, 0));
+          const p1 = uv(view, off(D2, tEnd));
+          threadRaw[view].push({ a: p0, b: p1 });
+          if (blind) {
+            threadRaw[view].push({ a: p1, b: uv(view, off(h.r, tEnd + (D2 - h.r))) });
           }
         }
       }
@@ -1622,6 +1723,16 @@ export function buildDrawing(
     dims,
     ...(chamferDim ? { chamferC: chamferDim.c } : {}),
     ...(roughnessMark ? { roughnessMark, roughness: ra } : {}),
+    ...((() => {
+      const placed: Array<{ view: ViewId; segs: Seg2[] }> = [];
+      if (threadRaw.front.length > 0)
+        placed.push({ view: "front", segs: place(threadRaw.front, bf, cf.cx, cf.cy) });
+      if (threadRaw.top.length > 0)
+        placed.push({ view: "top", segs: place(threadRaw.top, bt, ct.cx, ct.cy) });
+      if (threadRaw.left.length > 0)
+        placed.push({ view: "left", segs: place(threadRaw.left, bl, cl.cx, cl.cy) });
+      return placed.length > 0 ? { threadLines: placed } : {};
+    })()),
     edgeCount: edges.length
   };
 }

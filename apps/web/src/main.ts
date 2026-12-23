@@ -33,7 +33,7 @@ import {
   type FeatureNode
 } from "@mechcraft/feature-graph";
 import { parseProject, serializeProject, type ProjectDoc } from "@mechcraft/project-format";
-import { buildDrawing, drawingToPdf, type DrawingDoc, type Seg2, type ViewId, type BaseViewId } from "@mechcraft/hlr";
+import { buildDrawing, drawingToPdf, type DrawingDoc, type Seg2, type ViewId, type BaseViewId, type ThreadSpec } from "@mechcraft/hlr";
 import {
   addConstraint,
   arcPolyline,
@@ -364,6 +364,12 @@ let drawingSectionY2: number | null = null;
 let drawingSectionXBend: number | null = null;
 /** Сколько отверстий в текущем чертеже (для статуса осевых линий). */
 let drawingHolesCount = 0;
+let drawingThreads: ThreadSpec[] = [];
+/** Заметка о резьбе для статуса: «, резьба М8, М10» по уникальным обозначениям. */
+const threadsNoteText = (): string =>
+  drawingThreads.length > 0
+    ? `, резьба ${[...new Set(drawingThreads.map(t => `М${t.nominal}${t.pitch ? `×${t.pitch}` : ""}`))].join(", ")}`
+    : "";
 let drawingDetailOn = false;
 /** 0 — центр детали, 1..N — окрестность отверстия N. */
 let drawingDetailAnchor = 0;
@@ -806,11 +812,15 @@ function holeParamsOf(node: { parameters: Record<string, number | string | boole
   y: number;
   d: number;
   depth: number;
+  threadNominal: number;
+  threadPitch: number;
 } {
   const x = Number(node.parameters.x ?? 0);
   const y = Number(node.parameters.y ?? 0);
   const d = Number(node.parameters.d ?? 0);
   const depth = Number(node.parameters.depth ?? 0);
+  const threadNominal = Number(node.parameters.threadNominal ?? 0);
+  const threadPitch = Number(node.parameters.threadPitch ?? 0);
   if (!Number.isFinite(x) || !Number.isFinite(y)) {
     throw new Error("Отверстие: X и Y — числа");
   }
@@ -820,7 +830,14 @@ function holeParamsOf(node: { parameters: Record<string, number | string | boole
   if (!Number.isFinite(depth) || depth < 0) {
     throw new Error("Глубина выреза/отверстия: неотрицательное число (0 — сквозь)");
   }
-  return { x, y, d, depth };
+  return {
+    x,
+    y,
+    d,
+    depth,
+    threadNominal: Number.isFinite(threadNominal) && threadNominal >= 0 ? threadNominal : 0,
+    threadPitch: Number.isFinite(threadPitch) && threadPitch >= 0 ? threadPitch : 0
+  };
 }
 
 /** Источник массива: активное отверстие или вырез → петли и глубина. */
@@ -946,6 +963,7 @@ function renderHoleList(): void {
           Y <input data-hid="${n.id}" data-hk="y" type="number" step="0.5" value="${rnd(hp.y)}" aria-label="Y отверстия ${i + 1}">
           Ø <input data-hid="${n.id}" data-hk="d" type="number" min="0.1" step="0.5" value="${hp.d}" aria-label="Диаметр отверстия ${i + 1}">
           гл <input data-hid="${n.id}" data-hk="depth" type="number" min="0" step="0.5" placeholder="сквозь" value="${hp.depth > 0 ? hp.depth : ""}" aria-label="Глубина отверстия ${i + 1}">
+          Резьба <select data-hsel="${n.id}" aria-label="Резьба отверстия ${i + 1}" title="Метрическая резьба ГОСТ 2.311: тонкие линии номинала и обозначение «М…» на чертеже; диаметр отверстия должен быть меньше номинала (сверло под резьбу)"><option value="0">—</option><option value="4">М4</option><option value="5">М5</option><option value="6">М6</option><option value="8">М8</option><option value="10">М10</option><option value="12">М12</option><option value="16">М16</option><option value="20">М20</option></select>
           <button data-holedel="${n.id}" title="Удалить отверстие" style="border:0;background:none;cursor:pointer;color:inherit">✕</button>
         </div>`;
       })
@@ -964,6 +982,8 @@ function renderHoleList(): void {
       const inp = holeList.querySelector<HTMLInputElement>(`input[data-hid="${n.id}"][data-hk="${key}"]`);
       if (inp && document.activeElement !== inp) inp.value = vals[key];
     }
+    const tsel = holeList.querySelector<HTMLSelectElement>(`select[data-hsel="${n.id}"]`);
+    if (tsel && tsel.value !== String(hp.threadNominal)) tsel.value = String(hp.threadNominal);
   }
 }
 
@@ -2356,6 +2376,26 @@ function rebuildDrawingDoc(): void {
       });
     }
   }
+  // Резьба (ГОСТ 2.311): узлы hole с номиналом; диаметр отверстия должен
+  // быть меньше номинала (сверло под резьбу), иначе резьба игнорируется.
+  const threads: ThreadSpec[] = [];
+  for (const n of graph.nodes) {
+    if (n.kind !== "hole" || n.suppressed) continue;
+    try {
+      const hp = holeParamsOf(n);
+      if (hp.threadNominal > 0 && hp.d < hp.threadNominal) {
+        threads.push({
+          x: hp.x,
+          y: hp.y,
+          nominal: hp.threadNominal,
+          ...(hp.threadPitch > 0 ? { pitch: hp.threadPitch } : {})
+        });
+      }
+    } catch {
+      // некорректное отверстие — без резьбы
+    }
+  }
+  drawingThreads = threads;
   drawingDoc = buildDrawing(
     currentMeshData,
     {
@@ -2383,7 +2423,8 @@ function rebuildDrawingDoc(): void {
             : {})
         }
       : null,
-    drawingDetailOn ? { holeIdx: drawingDetailAnchor, r: drawingDetailR, mult: drawingDetailMult } : null
+    drawingDetailOn ? { holeIdx: drawingDetailAnchor, r: drawingDetailR, mult: drawingDetailMult } : null,
+    threads
   );
   renderDrawingCanvas();
   (window as unknown as { __drawingDoc?: unknown }).__drawingDoc = drawingDoc;
@@ -2410,11 +2451,12 @@ function rebuildDrawingDoc(): void {
     : "";
   drawingHolesCount = holes.length;
   const axesNote = holes.length > 0 ? ", осевые линии отверстий" : "";
+  const threadsNote = threadsNoteText();
   const detailNote = drawingDoc?.detail
     ? `, выносной элемент ${drawingDoc.detail.letter} (${drawingDoc.detail.scaleLabel})`
     : "";
   setStatus(
-    `Чертёж построен: база главного вида — ${baseNames[drawingBaseView]}, три вида по ГОСТ 2.305${drawingIsoEnabled ? " + изометрия ГОСТ 2.317" : ""}${sectionNote}${axesNote}${drawingDoc?.roughness ? `, шероховатость Ra ${drawingDoc.roughness}` : ""}${detailNote}, масштаб ${drawingDoc?.scaleLabel ?? "1:1"}${clampNote}. «DXF чертежа» — экспорт, ESC — к модели.`,
+    `Чертёж построен: база главного вида — ${baseNames[drawingBaseView]}, три вида по ГОСТ 2.305${drawingIsoEnabled ? " + изометрия ГОСТ 2.317" : ""}${sectionNote}${axesNote}${drawingDoc?.roughness ? `, шероховатость Ra ${drawingDoc.roughness}` : ""}${threadsNote}${detailNote}, масштаб ${drawingDoc?.scaleLabel ?? "1:1"}${clampNote}. «DXF чертежа» — экспорт, ESC — к модели.`,
     "ok"
   );
 }
@@ -2459,7 +2501,7 @@ function setMode(next: "model" | "sketch" | "drawing"): void {
               ? "Направляющая лофта: ломаная отрезками; вертикальная ось эскиза — высота детали (z)."
               : "Режим эскиза: рисуйте, выбирайте точки и накладывайте ограничения."
         : mode === "drawing"
-          ? `Чертёж построен: база главного вида — ${({ front: "спереди", back: "сзади", left: "слева", right: "справа", top: "сверху", bottom: "снизу" } as Record<BaseViewId, string>)[drawingBaseView]}, три вида по ГОСТ 2.305${drawingIsoEnabled ? " + изометрия ГОСТ 2.317" : ""}${drawingSectionOn ? `, ${drawingSectionMode === "half" ? "половинный разрез" : drawingSectionMode === "stepped" ? "ступенчатый разрез" : "разрез"} А-А${drawingSectionMode === "stepped" && drawingDoc?.sectionStepped ? ` (y = ${(drawingSectionAt ?? drawingSectionMid()).toFixed(1)}/${drawingDoc.sectionStepped.at2.toFixed(1)} мм, излом x = ${drawingDoc.sectionStepped.bendX.toFixed(1)} мм), сечения заштрихованы` : ` (y = ${(drawingSectionAt ?? drawingSectionMid()).toFixed(1)} мм), сечение заштриховано`}` : ""}${drawingHolesCount > 0 ? ", осевые линии отверстий" : ""}${drawingDoc?.chamferC ? `, фаска ${drawingDoc.chamferC}×45°` : ""}${drawingDoc?.roughness ? `, шероховатость Ra ${drawingDoc.roughness}` : ""}${drawingDoc?.detail ? `, выносной элемент ${drawingDoc.detail.letter} (${drawingDoc.detail.scaleLabel})` : ""}, масштаб ${drawingDoc?.scaleLabel ?? "1:1"}${drawingDoc?.scaleClamped && drawingScaleOverride !== null ? ` (запрошен ${drawingScaleLabel(drawingScaleOverride)} — не помещается)` : ""}. «DXF чертежа» — экспорт, ESC — к модели.`
+          ? `Чертёж построен: база главного вида — ${({ front: "спереди", back: "сзади", left: "слева", right: "справа", top: "сверху", bottom: "снизу" } as Record<BaseViewId, string>)[drawingBaseView]}, три вида по ГОСТ 2.305${drawingIsoEnabled ? " + изометрия ГОСТ 2.317" : ""}${drawingSectionOn ? `, ${drawingSectionMode === "half" ? "половинный разрез" : drawingSectionMode === "stepped" ? "ступенчатый разрез" : "разрез"} А-А${drawingSectionMode === "stepped" && drawingDoc?.sectionStepped ? ` (y = ${(drawingSectionAt ?? drawingSectionMid()).toFixed(1)}/${drawingDoc.sectionStepped.at2.toFixed(1)} мм, излом x = ${drawingDoc.sectionStepped.bendX.toFixed(1)} мм), сечения заштрихованы` : ` (y = ${(drawingSectionAt ?? drawingSectionMid()).toFixed(1)} мм), сечение заштриховано`}` : ""}${drawingHolesCount > 0 ? ", осевые линии отверстий" : ""}${drawingDoc?.chamferC ? `, фаска ${drawingDoc.chamferC}×45°` : ""}${drawingDoc?.roughness ? `, шероховатость Ra ${drawingDoc.roughness}` : ""}${threadsNoteText()}${drawingDoc?.detail ? `, выносной элемент ${drawingDoc.detail.letter} (${drawingDoc.detail.scaleLabel})` : ""}, масштаб ${drawingDoc?.scaleLabel ?? "1:1"}${drawingDoc?.scaleClamped && drawingScaleOverride !== null ? ` (запрошен ${drawingScaleLabel(drawingScaleOverride)} — не помещается)` : ""}. «DXF чертежа» — экспорт, ESC — к модели.`
           : "Режим 3D: изменяйте размеры справа — тело пересоберётся."
     );
   }
@@ -4607,7 +4649,7 @@ cutDepthInput.addEventListener("input", () => {
   rebuild();
 });
 
-function updateHoleParam(id: string, key: "x" | "y" | "d" | "depth", value: number): void {
+function updateHoleParam(id: string, key: "x" | "y" | "d" | "depth" | "threadNominal", value: number): void {
   const node = graph.nodes.find(n => n.id === id && n.kind === "hole");
   if (!node) return;
   graph = updateParameters(graph, node.id, { [key]: value });
@@ -4645,6 +4687,14 @@ holeList.addEventListener("click", e => {
   const t = e.target as HTMLElement | null;
   const delId = t?.closest<HTMLElement>("[data-holedel]")?.dataset.holedel;
   if (delId) removeHoleById(delId);
+});
+
+// Резьба отверстия (ГОСТ 2.311): параметр узла hole threadNominal (0 — нет).
+holeList.addEventListener("change", e => {
+  const t = e.target as HTMLSelectElement | null;
+  if (!t?.dataset.hsel) return;
+  const v = Number(t.value);
+  updateHoleParam(t.dataset.hsel, "threadNominal", Number.isFinite(v) && v > 0 ? v : 0);
 });
 
 patternList.addEventListener("input", e => {
@@ -4740,6 +4790,7 @@ function renderDrawingCanvas(): void {
     drawSegs(doc.detail.view.axes ?? [], "#151515", 1.0, [7, 2, 1.2, 2]);
     drawSegs(doc.detail.view.visible, "#151515", 1.5, null);
   }
+  for (const tl of doc.threadLines ?? []) drawSegs(tl.segs, "#151515", 0.8, null);
   for (const d of doc.dims ?? []) drawSegs(d.lines, "#151515", 1.0, null);
   ctx.fillStyle = "#151515";
   const dimTexts = (doc.dims ?? []).map(d => d.text);
@@ -4782,6 +4833,7 @@ function exportDrawingDxf(): void {
   for (const seg of drawingDoc.frame) line(seg, "FRAME");
   for (const seg of drawingDoc.title.lines) line(seg, "TITLE");
   for (const seg of drawingDoc.roughnessMark?.lines ?? []) line(seg, "ROUGHNESS");
+  for (const tl of drawingDoc.threadLines ?? []) for (const seg of tl.segs) line(seg, "THREAD");
   for (const v of drawingDoc.views.iso
     ? (["front", "top", "left", "iso"] as ViewId[])
     : (["front", "top", "left"] as ViewId[])) {

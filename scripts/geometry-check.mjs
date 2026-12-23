@@ -874,6 +874,54 @@ for (const [axis, deg, ref] of casesL) {
   const pdfStr = new TextDecoder().decode(drawingToPdf(dRa));
   check("Ra: значение экспортируется в PDF", pdfStr.includes("Ra 6.3"), "Ra 6.3");
 }
+// Резьба (ГОСТ 2.311): тонкие линии номинала в профильном виде, дуга 3/4
+// в круговом, вынос «М8 гл.12» вместо «Ø6.8».
+{
+  const box = kernel.extrudeProfile([{ kind: "polygon", points: [[0, 0], [60, 0], [60, 40], [0, 40]] }], 20);
+  const holesT = [{ x: 30, y: 20, r: 3.4, depth: 12 }];
+  const dT = buildDrawing(box.mesh, {}, "front", false, holesT, [], null, null, null,
+    [{ x: 30, y: 20, nominal: 8 }]);
+  const dimTexts = (dT.dims ?? []).map(d => d.text.text);
+  check("резьба: вынос «М8 гл.12» вместо Ø",
+    dimTexts.some(t => t === "М8 гл.12") && !dimTexts.some(t => t.startsWith("Ø6.8")),
+    dimTexts.join("|"));
+  const flT = (dT.threadLines ?? []).find(tl => tl.view === "front");
+  const tpT = (dT.threadLines ?? []).find(tl => tl.view === "top");
+  check("резьба: профильный вид — 4 линии (2 образующие + 2 выхода 45°)",
+    !!flT && flT.segs.length === 4, String(flT?.segs.length ?? -1));
+  const verticals = (flT?.segs ?? []).filter(sg => Math.abs(sg.a[0] - sg.b[0]) < 1e-6);
+  const dxGen = verticals.length === 2 ? Math.abs(verticals[0].a[0] - verticals[1].a[0]) : -1;
+  const sc = dT.views.front.s;
+  check("резьба: образующие на номинале (расстояние 8·scale)",
+    Math.abs(dxGen - 8 * sc) < 0.1, `${dxGen.toFixed(2)} vs ${(8 * sc).toFixed(2)}`);
+  check("резьба: круговой вид — дуга 3/4 (27 сегментов)",
+    !!tpT && tpT.segs.length === 27, String(tpT?.segs.length ?? -1));
+  // радиус дуги относительно центра вида сверху
+  const cu = dT.views.top.cx, cv = dT.views.top.cy;
+  const rArc = Math.max(...tpT.segs.map(sg => Math.max(
+    Math.hypot(sg.a[0] - cu, sg.a[1] - cv), Math.hypot(sg.b[0] - cu, sg.b[1] - cv))));
+  check("резьба: радиус дуги ≈ 4·scale от центра", Math.abs(rArc - 4 * dT.views.top.s) < 0.15,
+    `${rArc.toFixed(2)} vs ${(4 * dT.views.top.s).toFixed(2)}`);
+  // сквозное отверстие: без выхода 45° (2 образующие)
+  const dThru = buildDrawing(box.mesh, {}, "front", false, [{ x: 30, y: 20, r: 3.4 }], [], null, null, null,
+    [{ x: 30, y: 20, nominal: 8 }]);
+  const flThru = (dThru.threadLines ?? []).find(tl => tl.view === "front");
+  check("резьба: сквозная — только 2 образующие",
+    !!flThru && flThru.segs.length === 2, String(flThru?.segs.length ?? -1));
+  // страж: диаметр отверстия >= номинала — резьба игнорируется
+  const dGuard = buildDrawing(box.mesh, {}, "front", false, holesT, [], null, null, null,
+    [{ x: 30, y: 20, nominal: 6 }]);
+  check("резьба: Ø>=номинала — резьба игнорируется, вынос Ø возвращается",
+    dGuard.threadLines === undefined &&
+    (dGuard.dims ?? []).some(d => d.text.text.startsWith("Ø6.8")));
+  // без резьбы — Ø-вынос и нет threadLines
+  const dNo = buildDrawing(box.mesh, {}, "front", false, holesT, [], null, null, null);
+  check("резьба: без спецификации — Ø-вынос и нет линий",
+    dNo.threadLines === undefined &&
+    (dNo.dims ?? []).some(d => d.text.text === "Ø6.8 гл.12"));
+  const pdfT = new TextDecoder().decode(drawingToPdf(dT));
+  check("резьба: обозначение в PDF (транслит M8)", pdfT.includes("M8"), "M8");
+}
 
 // --- Точные эталоны fillet/chamfer на телах вращения (OCCT-путь) ---
 // Аналитика: 2π∫∫x dA профиля со скруглёнными углами; у трубы и кромки
