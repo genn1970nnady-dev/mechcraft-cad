@@ -34,6 +34,9 @@ export interface DrawingSettings {
   detailAnchor?: number;
   detailR?: number;
   detailMult?: 2 | 4;
+  /** Спецификация (ГОСТ 2.106, упрощённая форма): вкл. и строки позиций. */
+  bomOn?: boolean;
+  bomRows?: Array<{ name: string; qty: number; note?: string }>;
 }
 
 export interface ProjectDoc {
@@ -192,6 +195,22 @@ export function parseProject(text: string): ParsedProject {
         }
         if (d.detailMult === 4) out.detailMult = 4;
         else if (d.detailOn === true) out.detailMult = 2;
+        if (d.bomOn === true) out.bomOn = true;
+        if (Array.isArray(d.bomRows)) {
+          const rows = d.bomRows
+            .filter(isRecord)
+            .map(r => ({
+              name: typeof r.name === "string" ? r.name.trim().slice(0, 60) : "",
+              qty:
+                typeof r.qty === "number" && Number.isFinite(r.qty) && r.qty >= 1
+                  ? Math.round(r.qty)
+                  : 1,
+              ...(typeof r.note === "string" && r.note.trim() ? { note: r.note.trim().slice(0, 30) } : {})
+            }))
+            .filter(r => r.name.length > 0)
+            .slice(0, 12);
+          if (rows.length > 0) out.bomRows = rows;
+        }
         return Object.keys(out).length > 0 ? out : undefined;
       })(),
       sketches,

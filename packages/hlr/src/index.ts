@@ -368,6 +368,13 @@ export interface ThreadSpec {
   depth?: number;
 }
 
+/** Строка спецификации (упрощённая форма ГОСТ 2.106): наименование, кол-во, примечание. */
+export interface BomRow {
+  name: string;
+  qty: number;
+  note?: string;
+}
+
 /** Радиусный вынос дуги контура: якорь на дуге, центр и радиус, мм модели. */
 export interface ArcDim {
   ax: number;
@@ -419,6 +426,10 @@ export interface DrawingDoc {
   roughnessMark?: { lines: Seg2[]; texts: TextItem[] };
   /** Тонкие линии резьбы (ГОСТ 2.311): образующие номинала и дуга 3/4 по видам. */
   threadLines?: Array<{ view: ViewId; segs: Seg2[] }>;
+  /** Спецификация: таблица над штампом (линии и тексты на листе). */
+  bom?: { lines: Seg2[]; texts: TextItem[] };
+  /** Высота таблицы спецификации, мм (0/undefined — выключена). */
+  bomH?: number;
   /** Буквенные обозначения разреза: «А» у стрелок следа и «А-А» над видом. */
   labels?: TextItem[];
   /** Диапазон положения секущей плоскости по оси взгляда (мм модели). */
@@ -817,7 +828,8 @@ export function buildDrawing(
   scaleOverride: number | null = null,
   section: { at: number; mode?: "full" | "half" | "stepped"; at2?: number; bendX?: number } | null = null,
   detail: { holeIdx: number; r: number; mult: number } | null = null,
-  threads: ThreadSpec[] = []
+  threads: ThreadSpec[] = [],
+  bom: BomRow[] = []
 ): DrawingDoc {
   // Единый поворот под базу: и рёбра, и сетка окклюзии из одного
   // пространства (раньше сетка окклюзии бралась неповернутой — при
@@ -989,10 +1001,14 @@ export function buildDrawing(
     (bi ? Math.max(bf.w + GX + bl.w, bt.w + GX + bi.w) : bf.w + GX + bl.w) + DIM_MARGIN;
   const totalH =
     (bi ? bf.h + GY + Math.max(bt.h, bi.h) : bf.h + GY + bt.h) + DIM_MARGIN;
-  // Рабочее поле: рамка минус штамп (штамп 5..60 по y при y вверх).
+  // Спецификация: до 12 позиций, строки по 8 мм, шапка вверху таблицы.
+  // Рабочее поле видов сжимается на высоту таблицы над штампом.
+  const bomRowsEff = bom.slice(0, 12);
+  const bomH = bomRowsEff.length > 0 ? 8 * (bomRowsEff.length + 1) : 0;
+  // Рабочее поле: рамка минус штамп и таблица спецификации (y вверх).
   const areaX0 = FRAME.left + 5;
   const areaX1 = SHEET_W - FRAME.right - 5;
-  const areaY0 = TITLE_H + 11;
+  const areaY0 = TITLE_H + 11 + bomH;
   const areaY1 = SHEET_H - FRAME.top - 5;
   // Знак шероховатости (ГОСТ 2.310) занимает верхний правый угол листа —
   // резервируем 17 мм высоты рабочего поля под него.
@@ -1723,6 +1739,41 @@ export function buildDrawing(
     dims,
     ...(chamferDim ? { chamferC: chamferDim.c } : {}),
     ...(roughnessMark ? { roughnessMark, roughness: ra } : {}),
+    ...(bomH > 0
+      ? {
+          bomH,
+          bom: (() => {
+            const cols = [
+              { x0: tx0, w: 10, label: "Поз." },
+              { x0: tx0 + 10, w: 140, label: "Наименование" },
+              { x0: tx0 + 150, w: 15, label: "Кол." },
+              { x0: tx0 + 165, w: 20, label: "Примечание" }
+            ];
+            const nRows = bomRowsEff.length + 1;
+            const bLines: Seg2[] = [];
+            const bTexts: TextItem[] = [];
+            for (let i = 0; i <= nRows; i++) {
+              const y = ty1 + 8 * i;
+              bLines.push({ a: [tx0, y], b: [fx1, y] });
+            }
+            for (const c of cols.slice(1)) bLines.push({ a: [c.x0, ty1], b: [c.x0, ty1 + 8 * nRows] });
+            // Шапка — верхняя строка таблицы, позиции читаются вниз к штампу.
+            const yHead = ty1 + 8 * bomRowsEff.length;
+            bTexts.push({ x: cols[0].x0 + 5, y: yHead + 2.6, size: 3, text: cols[0].label, align: "center" });
+            bTexts.push({ x: cols[1].x0 + 70, y: yHead + 2.6, size: 3, text: cols[1].label, align: "center" });
+            bTexts.push({ x: cols[2].x0 + 7.5, y: yHead + 2.6, size: 3, text: cols[2].label, align: "center" });
+            bTexts.push({ x: cols[3].x0 + 10, y: yHead + 2.6, size: 3, text: cols[3].label, align: "center" });
+            bomRowsEff.forEach((r, i) => {
+              const yB = ty1 + 8 * (bomRowsEff.length - 1 - i);
+              bTexts.push({ x: cols[0].x0 + 5, y: yB + 2.6, size: 3.5, text: String(i + 1), align: "center" });
+              bTexts.push({ x: cols[1].x0 + 1.5, y: yB + 2.6, size: 3.5, text: r.name });
+              bTexts.push({ x: cols[2].x0 + 7.5, y: yB + 2.6, size: 3.5, text: String(Math.max(1, Math.round(r.qty))), align: "center" });
+              if (r.note) bTexts.push({ x: cols[3].x0 + 1.5, y: yB + 2.6, size: 3, text: r.note });
+            });
+            return { lines: bLines, texts: bTexts };
+          })()
+        }
+      : {}),
     ...((() => {
       const placed: Array<{ view: ViewId; segs: Seg2[] }> = [];
       if (threadRaw.front.length > 0)

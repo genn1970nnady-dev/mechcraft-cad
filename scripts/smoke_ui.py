@@ -1981,6 +1981,40 @@ with sync_playwright() as p:
     page.click("#modeModel")
     page.wait_for_timeout(400)
     check("чертёж: селектор базы скрыт в модели", not page.is_visible("#drawingBaseField"))
+
+    # ── Спецификация (ГОСТ 2.106): добавляем отверстие, включаем, ────
+    # автозаполнение (деталь + группа отверстий), DXF, выключение, удаление.
+    page.click("#addHole")
+    page.wait_for_timeout(1200)
+    page.click("#modeDrawing")
+    page.wait_for_timeout(700)
+    page.check("#drawingBom")
+    page.wait_for_timeout(900)
+    st_bom = page.text_content("#status") or ""
+    check("спецификация: статус с «спецификация (»", "спецификация (" in st_bom, st_bom[:220])
+    check("спецификация: редактор позиций видим", page.is_visible("#bomEditor"),
+          str(page.is_visible("#bomEditor")))
+    rows_bom = page.locator("#bomList [data-brow]").count()
+    check("спецификация: автозаполнение (деталь + группа отверстий)",
+          rows_bom >= 2, str(rows_bom))
+    page.click("#bomAutoFill")
+    page.wait_for_timeout(900)
+    st_af = page.text_content("#status") or ""
+    check("спецификация: «Заполнить по модели» перезаполняет",
+          "заполнена по модели" in st_af, st_af[:160])
+    with page.expect_download(timeout=60000) as dl:
+        page.click("#drawingDxf")
+    dxf_bom = open(dl.value.path(), encoding="utf-8", errors="replace").read().replace("\r\n", "\n")
+    check("спецификация: слой BOM в DXF", "BOM" in dxf_bom, "BOM")
+    check("спецификация: шапка «Наименование» в DXF", "Наименование" in dxf_bom, "Наименование")
+    page.uncheck("#drawingBom")
+    page.wait_for_timeout(900)
+    check("спецификация: выключение убирает таблицу из статуса",
+          "спецификация (" not in (page.text_content("#status") or ""), "off")
+    page.click("#modeModel")
+    page.wait_for_timeout(700)
+    page.locator("#holeList [data-holedel]").first.click()
+    page.wait_for_timeout(1000)
     with page.expect_download() as dl:
         page.click("#save")
     door_project_path = dl.value.path()

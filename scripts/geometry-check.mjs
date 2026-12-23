@@ -922,6 +922,42 @@ for (const [axis, deg, ref] of casesL) {
   const pdfT = new TextDecoder().decode(drawingToPdf(dT));
   check("резьба: обозначение в PDF (транслит M8)", pdfT.includes("M8"), "M8");
 }
+// Спецификация (ГОСТ 2.106, упрощённая форма): таблица над штампом — шапка
+// сверху, позиции вниз, низ на штампе; рабочее поле видов сжимается.
+{
+  const box = kernel.extrudeProfile([{ kind: "polygon", points: [[0, 0], [60, 0], [60, 40], [0, 40]] }], 20);
+  const rows = [
+    { name: "Отверстие Ø6, сквозное", qty: 2 },
+    { name: "Отверстие М8, сквозное", qty: 1 }
+  ];
+  const dB = buildDrawing(box.mesh, {}, "front", false, [], [], null, null, null, [], rows);
+  const bt = dB.bom;
+  check("спецификация: таблица построена, шапка «Наименование»",
+    !!bt && bt.texts.some(t => t.text === "Наименование"), bt ? "ok" : "нет bom");
+  check("спецификация: 7 линий (4 горизонтали + 3 колонки)",
+    !!bt && bt.lines.length === 7, String(bt?.lines.length ?? -1));
+  const ys = new Set(bt?.lines.filter(l => Math.abs(l.a[1] - l.b[1]) < 1e-9).map(l => Math.round(l.a[1])) ?? []);
+  check("спецификация: низ на штампе y=60, верх y=84 (2 позиции + шапка по 8 мм)",
+    ys.has(60) && ys.has(84), [...ys].join(","));
+  const texts = bt?.texts.map(t => t.text) ?? [];
+  check("спецификация: позиции 1/2 и наименования",
+    texts.includes("1") && texts.includes("2") &&
+    texts.includes("Отверстие Ø6, сквозное") && texts.includes("Отверстие М8, сквозное") &&
+    texts.includes("Поз.") && texts.includes("Кол."),
+    texts.join("|").slice(0, 100));
+  check("спецификация: высота таблицы в документе (2 позиции + шапка = 24 мм)",
+    dB.bomH === 24, String(dB.bomH));
+  const dNo = buildDrawing(box.mesh, {}, "front", false, [], [], null, null, null, []);
+  check("спецификация: без строк — таблицы нет", dNo.bom === undefined && dNo.bomH === undefined, "ok");
+  const many = Array.from({ length: 13 }, (_, i) => ({ name: `Поз. ${i + 1}`, qty: 1 }));
+  const dMany = buildDrawing(box.mesh, {}, "front", false, [], [], null, null, null, [], many);
+  const posNums = (dMany.bom?.texts ?? [])
+    .filter(t => /^[1-9][0-9]*$/.test(t.text)).map(t => Number(t.text));
+  check("спецификация: 13 позиций → на листе 12 (обрезка)",
+    posNums.includes(12) && !posNums.includes(13), posNums.join(","));
+  const pdfB = new TextDecoder().decode(drawingToPdf(dB));
+  check("спецификация: наименования в PDF (транслит M8)", pdfB.includes("M8"), "M8");
+}
 
 // --- Точные эталоны fillet/chamfer на телах вращения (OCCT-путь) ---
 // Аналитика: 2π∫∫x dA профиля со скруглёнными углами; у трубы и кромки

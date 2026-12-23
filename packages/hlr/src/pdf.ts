@@ -84,7 +84,8 @@ function contentStream(doc: DrawingDoc): string {
     // чтобы не мутировать сегменты рамки, переданные по ссылке).
     { width: 0.35, dash: null, segs: (doc.dims ?? []).flatMap(d => d.lines) },
     { width: 0.45, dash: null, segs: doc.roughnessMark?.lines ?? [] },
-    { width: 0.25, dash: null, segs: (doc.threadLines ?? []).flatMap(t => t.segs) }
+    { width: 0.25, dash: null, segs: (doc.threadLines ?? []).flatMap(t => t.segs) },
+    { width: 0.35, dash: null, segs: doc.bom?.lines ?? [] }
   ];
   const visible = groups[2];
   const hidden = groups[3];
@@ -111,7 +112,7 @@ function contentStream(doc: DrawingDoc): string {
     ops.push("S");
     if (g.dash) ops.push("[] 0 d");
   }
-  const texts: TextItem[] = [...doc.title.texts, ...(doc.roughnessMark?.texts ?? [])];
+  const texts: TextItem[] = [...doc.title.texts, ...(doc.bom?.texts ?? []), ...(doc.roughnessMark?.texts ?? [])];
   for (const d of doc.dims ?? []) {
     texts.push(d.text);
   }

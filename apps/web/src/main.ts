@@ -33,7 +33,7 @@ import {
   type FeatureNode
 } from "@mechcraft/feature-graph";
 import { parseProject, serializeProject, type ProjectDoc } from "@mechcraft/project-format";
-import { buildDrawing, drawingToPdf, type DrawingDoc, type Seg2, type ViewId, type BaseViewId, type ThreadSpec } from "@mechcraft/hlr";
+import { buildDrawing, drawingToPdf, type DrawingDoc, type Seg2, type ViewId, type BaseViewId, type ThreadSpec, type BomRow } from "@mechcraft/hlr";
 import {
   addConstraint,
   arcPolyline,
@@ -138,6 +138,7 @@ app.innerHTML = `
               <option value="2">2:1</option>
               <option value="4">4:1</option>
             </select></label>
+          <label class="opt" title="Спецификация: таблица над штампом, упрощённая форма (ГОСТ 2.106); рабочее поле видов сжимается под таблицу, максимум 12 позиций"><input type="checkbox" id="drawingBom"> Спецификация (ГОСТ 2.106)</label>
         <input id="fileInput" type="file" accept=".json,application/json">
       </div>
     </header>
@@ -263,6 +264,12 @@ app.innerHTML = `
           <div class="small muted" style="margin:2px 0">Массивы</div>
           <div id="patternList"></div>
         </div>
+        <div id="bomEditor" hidden title="Спецификация: позиции таблицы над штампом (максимум 12)">
+          <div class="small muted" style="margin:2px 0">Спецификация (наименование, кол., прим.)</div>
+          <div id="bomList"></div>
+          <button id="bomAddRow" title="Добавить пустую позицию">+ позиция</button>
+          <button id="bomAutoFill" title="Заполнить по модели: деталь, отверстия и резьбы (сгруппированы по диаметру/глубине)">Заполнить по модели</button>
+        </div>
         <h2>Материал</h2>
         <div class="rowfield">Материал <select id="material" aria-label="Материал"></select></div>
         <h2>Ограничения</h2>
@@ -357,6 +364,8 @@ let drawingScaleOverride: number | null = null;
 let drawingRa = "";
 /** Разрез А-А на главном виде; положение — по оси взгляда, null = середина. */
 let drawingSectionOn = false;
+let drawingBomOn = false;
+let drawingBomRows: Array<{ name: string; qty: number; note: string }> = [];
 let drawingSectionAt: number | null = null;
 let drawingSectionMode: "full" | "half" | "stepped" = "full";
 /** Вторая секущая плоскость и абсцисса излома ступенчатого разреза. */
@@ -369,6 +378,11 @@ let drawingThreads: ThreadSpec[] = [];
 const threadsNoteText = (): string =>
   drawingThreads.length > 0
     ? `, резьба ${[...new Set(drawingThreads.map(t => `М${t.nominal}${t.pitch ? `×${t.pitch}` : ""}`))].join(", ")}`
+    : "";
+/** Заметка о спецификации для статуса: «, спецификация (N поз.)». */
+const bomNoteText = (): string =>
+  drawingBomOn && drawingBomRows.length > 0
+    ? `, спецификация (${Math.min(12, drawingBomRows.length)} поз.)`
     : "";
 let drawingDetailOn = false;
 /** 0 — центр детали, 1..N — окрестность отверстия N. */
@@ -1714,6 +1728,9 @@ function updateActionButtons(): void {
   const sectionBox = el<HTMLInputElement>("#drawingSection");
   const sectionY = el<HTMLInputElement>("#drawingSectionY");
   if (sectionBox.checked !== drawingSectionOn) sectionBox.checked = drawingSectionOn;
+  const bomBox = el<HTMLInputElement>("#drawingBom");
+  if (bomBox.checked !== drawingBomOn) bomBox.checked = drawingBomOn;
+  bomEditor.hidden = mode !== "drawing" || !drawingBomOn;
   sectionY.hidden = !drawingSectionOn;
   const sectionMode = el<HTMLSelectElement>("#drawingSectionMode");
   sectionMode.hidden = !drawingSectionOn;
@@ -2424,7 +2441,16 @@ function rebuildDrawingDoc(): void {
         }
       : null,
     drawingDetailOn ? { holeIdx: drawingDetailAnchor, r: drawingDetailR, mult: drawingDetailMult } : null,
-    threads
+    threads,
+    drawingBomOn
+      ? drawingBomRows.map(
+          (r): BomRow => ({
+            name: r.name,
+            qty: Math.max(1, Math.round(r.qty) || 1),
+            note: r.note || undefined
+          })
+        )
+      : []
   );
   renderDrawingCanvas();
   (window as unknown as { __drawingDoc?: unknown }).__drawingDoc = drawingDoc;
@@ -2456,7 +2482,7 @@ function rebuildDrawingDoc(): void {
     ? `, выносной элемент ${drawingDoc.detail.letter} (${drawingDoc.detail.scaleLabel})`
     : "";
   setStatus(
-    `Чертёж построен: база главного вида — ${baseNames[drawingBaseView]}, три вида по ГОСТ 2.305${drawingIsoEnabled ? " + изометрия ГОСТ 2.317" : ""}${sectionNote}${axesNote}${drawingDoc?.roughness ? `, шероховатость Ra ${drawingDoc.roughness}` : ""}${threadsNote}${detailNote}, масштаб ${drawingDoc?.scaleLabel ?? "1:1"}${clampNote}. «DXF чертежа» — экспорт, ESC — к модели.`,
+    `Чертёж построен: база главного вида — ${baseNames[drawingBaseView]}, три вида по ГОСТ 2.305${drawingIsoEnabled ? " + изометрия ГОСТ 2.317" : ""}${sectionNote}${axesNote}${drawingDoc?.roughness ? `, шероховатость Ra ${drawingDoc.roughness}` : ""}${threadsNote}${bomNoteText()}${detailNote}, масштаб ${drawingDoc?.scaleLabel ?? "1:1"}${clampNote}. «DXF чертежа» — экспорт, ESC — к модели.`,
     "ok"
   );
 }
@@ -2501,7 +2527,7 @@ function setMode(next: "model" | "sketch" | "drawing"): void {
               ? "Направляющая лофта: ломаная отрезками; вертикальная ось эскиза — высота детали (z)."
               : "Режим эскиза: рисуйте, выбирайте точки и накладывайте ограничения."
         : mode === "drawing"
-          ? `Чертёж построен: база главного вида — ${({ front: "спереди", back: "сзади", left: "слева", right: "справа", top: "сверху", bottom: "снизу" } as Record<BaseViewId, string>)[drawingBaseView]}, три вида по ГОСТ 2.305${drawingIsoEnabled ? " + изометрия ГОСТ 2.317" : ""}${drawingSectionOn ? `, ${drawingSectionMode === "half" ? "половинный разрез" : drawingSectionMode === "stepped" ? "ступенчатый разрез" : "разрез"} А-А${drawingSectionMode === "stepped" && drawingDoc?.sectionStepped ? ` (y = ${(drawingSectionAt ?? drawingSectionMid()).toFixed(1)}/${drawingDoc.sectionStepped.at2.toFixed(1)} мм, излом x = ${drawingDoc.sectionStepped.bendX.toFixed(1)} мм), сечения заштрихованы` : ` (y = ${(drawingSectionAt ?? drawingSectionMid()).toFixed(1)} мм), сечение заштриховано`}` : ""}${drawingHolesCount > 0 ? ", осевые линии отверстий" : ""}${drawingDoc?.chamferC ? `, фаска ${drawingDoc.chamferC}×45°` : ""}${drawingDoc?.roughness ? `, шероховатость Ra ${drawingDoc.roughness}` : ""}${threadsNoteText()}${drawingDoc?.detail ? `, выносной элемент ${drawingDoc.detail.letter} (${drawingDoc.detail.scaleLabel})` : ""}, масштаб ${drawingDoc?.scaleLabel ?? "1:1"}${drawingDoc?.scaleClamped && drawingScaleOverride !== null ? ` (запрошен ${drawingScaleLabel(drawingScaleOverride)} — не помещается)` : ""}. «DXF чертежа» — экспорт, ESC — к модели.`
+          ? `Чертёж построен: база главного вида — ${({ front: "спереди", back: "сзади", left: "слева", right: "справа", top: "сверху", bottom: "снизу" } as Record<BaseViewId, string>)[drawingBaseView]}, три вида по ГОСТ 2.305${drawingIsoEnabled ? " + изометрия ГОСТ 2.317" : ""}${drawingSectionOn ? `, ${drawingSectionMode === "half" ? "половинный разрез" : drawingSectionMode === "stepped" ? "ступенчатый разрез" : "разрез"} А-А${drawingSectionMode === "stepped" && drawingDoc?.sectionStepped ? ` (y = ${(drawingSectionAt ?? drawingSectionMid()).toFixed(1)}/${drawingDoc.sectionStepped.at2.toFixed(1)} мм, излом x = ${drawingDoc.sectionStepped.bendX.toFixed(1)} мм), сечения заштрихованы` : ` (y = ${(drawingSectionAt ?? drawingSectionMid()).toFixed(1)} мм), сечение заштриховано`}` : ""}${drawingHolesCount > 0 ? ", осевые линии отверстий" : ""}${drawingDoc?.chamferC ? `, фаска ${drawingDoc.chamferC}×45°` : ""}${drawingDoc?.roughness ? `, шероховатость Ra ${drawingDoc.roughness}` : ""}${threadsNoteText()}${bomNoteText()}${drawingDoc?.detail ? `, выносной элемент ${drawingDoc.detail.letter} (${drawingDoc.detail.scaleLabel})` : ""}, масштаб ${drawingDoc?.scaleLabel ?? "1:1"}${drawingDoc?.scaleClamped && drawingScaleOverride !== null ? ` (запрошен ${drawingScaleLabel(drawingScaleOverride)} — не помещается)` : ""}. «DXF чертежа» — экспорт, ESC — к модели.`
           : "Режим 3D: изменяйте размеры справа — тело пересоберётся."
     );
   }
@@ -3663,7 +3689,13 @@ function currentProject(): ProjectDoc {
       detailOn: drawingDetailOn,
       detailAnchor: drawingDetailAnchor,
       detailR: drawingDetailR,
-      detailMult: drawingDetailMult === 4 ? 4 : 2
+      detailMult: drawingDetailMult === 4 ? 4 : 2,
+      ...(drawingBomOn
+        ? {
+            bomOn: true,
+            ...(drawingBomRows.length > 0 ? { bomRows: drawingBomRows.slice(0, 12) } : {})
+          }
+        : {})
     },
     sketches: [
       { id: "sketch-1", name: "Эскиз 1", ...sketchBase },
@@ -3761,6 +3793,8 @@ function applyProject(doc: ProjectDoc, migratedFrom?: number): void {
     typeof doc.drawing?.ra === "number" && doc.drawing.ra > 0
       ? String(doc.drawing.ra)
       : "";
+  drawingBomOn = doc.drawing?.bomOn === true;
+  drawingBomRows = (doc.drawing?.bomRows ?? []).map(r => ({ name: r.name, qty: r.qty, note: r.note ?? "" }));
   drawingDetailOn = doc.drawing?.detailOn === true;
   drawingDetailAnchor =
     typeof doc.drawing?.detailAnchor === "number" && Number.isFinite(doc.drawing.detailAnchor)
@@ -4697,6 +4731,93 @@ holeList.addEventListener("change", e => {
   updateHoleParam(t.dataset.hsel, "threadNominal", Number.isFinite(v) && v > 0 ? v : 0);
 });
 
+// ── Спецификация (ГОСТ 2.106): тумблер, редактор позиций, автозаполнение ──
+const bomEditor = el<HTMLDivElement>("#bomEditor");
+const bomList = el<HTMLDivElement>("#bomList");
+const bomEscape = (v: string): string =>
+  v.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+/** Автозаполнение спецификации: деталь + группы отверстий/резьб (Ø/М, глубина). */
+function autoFillBomRows(): Array<{ name: string; qty: number; note: string }> {
+  const groups = new Map<string, { name: string; qty: number }>();
+  for (const n of graph.nodes) {
+    if (n.kind !== "hole" || n.suppressed) continue;
+    try {
+      const hp = holeParamsOf(n);
+      if (hp.threadNominal > 0 && hp.d >= hp.threadNominal) continue; // резьба неприменима
+      const depthKey = hp.depth > 0 ? `гл.${hp.depth}` : "сквозное";
+      const key = hp.threadNominal > 0 ? `М${hp.threadNominal}|${hp.depth}` : `Ø${hp.d}|${hp.depth}`;
+      const name =
+        hp.threadNominal > 0
+          ? `Отверстие М${hp.threadNominal}, ${depthKey}`
+          : `Отверстие Ø${hp.d}, ${depthKey}`;
+      const g = groups.get(key) ?? { name, qty: 0 };
+      g.qty += 1;
+      groups.set(key, g);
+    } catch {
+      // некорректное отверстие — в спецификацию не попадает
+    }
+  }
+  return [
+    { name: "Деталь", qty: 1, note: "" },
+    ...[...groups.values()].map(g => ({ name: g.name, qty: g.qty, note: "" }))
+  ];
+}
+/** Список позиций спецификации: перерисовка целиком (редактируемые строки). */
+function renderBomList(): void {
+  bomList.innerHTML = drawingBomRows
+    .map(
+      (r, i) => `<div class="rowfield" data-brow="${i}">
+        <input data-bi="${i}" data-bk="name" type="text" value="${bomEscape(r.name)}" placeholder="Наименование" aria-label="Наименование позиции ${i + 1}" style="min-width:100px">
+        <input data-bi="${i}" data-bk="qty" type="number" min="1" step="1" value="${r.qty}" aria-label="Количество позиции ${i + 1}" style="width:40px">
+        <input data-bi="${i}" data-bk="note" type="text" value="${bomEscape(r.note)}" placeholder="прим." aria-label="Примечание позиции ${i + 1}" style="width:52px">
+        <button data-bdel="${i}" title="Удалить позицию" style="border:0;background:none;cursor:pointer;color:inherit">✕</button>
+      </div>`
+    )
+    .join("");
+}
+el<HTMLInputElement>("#drawingBom").addEventListener("change", () => {
+  drawingBomOn = el<HTMLInputElement>("#drawingBom").checked;
+  bomEditor.hidden = !drawingBomOn;
+  if (drawingBomOn && drawingBomRows.length === 0) {
+    drawingBomRows = autoFillBomRows();
+    renderBomList();
+  }
+  rebuildDrawingDoc();
+});
+bomList.addEventListener("input", e => {
+  const t = e.target as HTMLInputElement | null;
+  if (!t?.dataset.bk) return;
+  const i = Number(t.dataset.bi);
+  if (!Number.isInteger(i) || !drawingBomRows[i]) return;
+  const key = t.dataset.bk;
+  if (key === "qty") {
+    const v = Number(t.value);
+    drawingBomRows[i].qty = Number.isFinite(v) && v >= 1 ? Math.round(v) : 1;
+  } else if (key === "name" || key === "note") {
+    drawingBomRows[i][key] = t.value;
+  }
+  rebuildDrawingDoc();
+});
+bomList.addEventListener("click", e => {
+  const t = e.target as HTMLElement | null;
+  const del = t?.closest<HTMLElement>("[data-bdel]")?.dataset.bdel;
+  if (del === undefined) return;
+  drawingBomRows.splice(Number(del), 1);
+  renderBomList();
+  rebuildDrawingDoc();
+});
+el<HTMLButtonElement>("#bomAddRow").addEventListener("click", () => {
+  drawingBomRows.push({ name: "Новая позиция", qty: 1, note: "" });
+  renderBomList();
+  rebuildDrawingDoc();
+});
+el<HTMLButtonElement>("#bomAutoFill").addEventListener("click", () => {
+  drawingBomRows = autoFillBomRows();
+  renderBomList();
+  rebuildDrawingDoc();
+  setStatus(`Спецификация заполнена по модели: ${drawingBomRows.length} поз.`, "ok");
+});
+
 patternList.addEventListener("input", e => {
   const t = e.target as HTMLInputElement | HTMLSelectElement | null;
   if (!t?.dataset.pid || !t.dataset.pk) return;
@@ -4791,10 +4912,11 @@ function renderDrawingCanvas(): void {
     drawSegs(doc.detail.view.visible, "#151515", 1.5, null);
   }
   for (const tl of doc.threadLines ?? []) drawSegs(tl.segs, "#151515", 0.8, null);
+  drawSegs(doc.bom?.lines ?? [], "#151515", 1.0, null);
   for (const d of doc.dims ?? []) drawSegs(d.lines, "#151515", 1.0, null);
   ctx.fillStyle = "#151515";
   const dimTexts = (doc.dims ?? []).map(d => d.text);
-  for (const t of [...doc.title.texts, ...dimTexts, ...(doc.labels ?? []), ...(doc.roughnessMark?.texts ?? [])]) {
+  for (const t of [...doc.title.texts, ...dimTexts, ...(doc.labels ?? []), ...(doc.bom?.texts ?? []), ...(doc.roughnessMark?.texts ?? [])]) {
     if (!t.text) continue;
     ctx.font = `${t.size * k}px "Segoe UI", system-ui, sans-serif`;
     ctx.textAlign = t.align === "center" ? "center" : t.align === "right" ? "right" : "left";
@@ -4834,6 +4956,15 @@ function exportDrawingDxf(): void {
   for (const seg of drawingDoc.title.lines) line(seg, "TITLE");
   for (const seg of drawingDoc.roughnessMark?.lines ?? []) line(seg, "ROUGHNESS");
   for (const tl of drawingDoc.threadLines ?? []) for (const seg of tl.segs) line(seg, "THREAD");
+  for (const seg of drawingDoc.bom?.lines ?? []) line(seg, "BOM");
+  for (const t of drawingDoc.bom?.texts ?? []) {
+    if (!t.text) continue;
+    out.push(
+      "0", "TEXT", "8", "BOM",
+      "10", num(t.x), "20", num(t.y),
+      "40", num(t.size), "1", t.text.replace("Ø", "%%c")
+    );
+  }
   for (const v of drawingDoc.views.iso
     ? (["front", "top", "left", "iso"] as ViewId[])
     : (["front", "top", "left"] as ViewId[])) {
