@@ -2,6 +2,7 @@ name: Desktop packages
 on:
   push:
     branches: [main, 'desktop-*']
+    tags: ['v*']
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -45,3 +46,18 @@ jobs:
           name: windows-unsigned
           path: release/*.exe
           if-no-files-found: error
+  # Релиз по тегу v*: собираются пакеты обеих платформ и публикуются
+  # в GitHub Release (не подписанные).
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - run: gh release create "${GITHUB_REF_NAME}" --title "MechCraft CAD ${GITHUB_REF_NAME}" --generate-notes artifacts/linux-unsigned/* artifacts/windows-unsigned/*
+        env:
+          GH_TOKEN: ${{ github.token }}

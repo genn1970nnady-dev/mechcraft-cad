@@ -38,6 +38,7 @@
     "directories": {
       "output": "release"
     },
+    "artifactName": "MechCraft-CAD-${version}-${os}.${ext}",
     "files": [
       "apps/desktop/main.cjs",
       "apps/web/dist/**/*"
@@ -49,12 +50,14 @@
       ],
       "category": "Graphics",
       "maintainer": "MechCraft CAD contributors",
+      "icon": "build/icon.png",
       "syncDesktopName": true
     },
     "win": {
       "target": [
         "nsis"
-      ]
+      ],
+      "icon": "build/icon.ico"
     },
     "nsis": {
       "oneClick": false,
