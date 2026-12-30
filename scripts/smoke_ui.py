@@ -2034,6 +2034,25 @@ with sync_playwright() as p:
     page.wait_for_timeout(900)
     check("спецификация: выключение убирает таблицу из статуса",
           "спецификация (" not in (page.text_content("#status") or ""), "off")
+    # ── Технические требования (ГОСТ 2.316): включение, редактор, ─────
+    # пункт по умолчанию, слой TECHREQ и текст пункта в DXF, выключение.
+    page.check("#drawingTech")
+    page.wait_for_timeout(900)
+    st_tech = page.text_content("#status") or ""
+    check("тт: статус с «техтребования (»", "техтребования (" in st_tech, st_tech[:220])
+    check("тт: редактор пунктов видим", page.is_visible("#techEditor"),
+          str(page.is_visible("#techEditor")))
+    rows_tech = page.locator("#techList [data-trow]").count()
+    check("тт: пункт по умолчанию добавлен", rows_tech >= 1, str(rows_tech))
+    with page.expect_download(timeout=60000) as dl:
+        page.click("#drawingDxf")
+    dxf_tech = open(dl.value.path(), encoding="utf-8", errors="replace").read().replace("\r\n", "\n")
+    check("тт: слой TECHREQ в DXF", "TECHREQ" in dxf_tech, "TECHREQ")
+    check("тт: пункт «для справок» в DXF", "для справок" in dxf_tech, "для справок")
+    page.uncheck("#drawingTech")
+    page.wait_for_timeout(900)
+    check("тт: выключение убирает колонку из статуса",
+          "техтребования (" not in (page.text_content("#status") or ""), "off")
     page.click("#modeModel")
     page.wait_for_timeout(700)
     page.locator("#holeList [data-holedel]").first.click()

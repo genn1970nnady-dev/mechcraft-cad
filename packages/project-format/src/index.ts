@@ -37,6 +37,9 @@ export interface DrawingSettings {
   /** Спецификация (ГОСТ 2.106, упрощённая форма): вкл. и строки позиций. */
   bomOn?: boolean;
   bomRows?: Array<{ name: string; qty: number; note?: string }>;
+  /** Технические требования (ГОСТ 2.316): вкл. и пункты (нумерация сквозная на листе). */
+  techOn?: boolean;
+  techItems?: string[];
 }
 
 export interface ProjectDoc {
@@ -210,6 +213,15 @@ export function parseProject(text: string): ParsedProject {
             .filter(r => r.name.length > 0)
             .slice(0, 12);
           if (rows.length > 0) out.bomRows = rows;
+        }
+        if (d.techOn === true) out.techOn = true;
+        if (Array.isArray(d.techItems)) {
+          const items = d.techItems
+            .filter((s): s is string => typeof s === "string")
+            .map(s => s.trim().slice(0, 120))
+            .filter(s => s.length > 0)
+            .slice(0, 12);
+          if (items.length > 0) out.techItems = items;
         }
         return Object.keys(out).length > 0 ? out : undefined;
       })(),

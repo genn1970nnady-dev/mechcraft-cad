@@ -112,7 +112,12 @@ function contentStream(doc: DrawingDoc): string {
     ops.push("S");
     if (g.dash) ops.push("[] 0 d");
   }
-  const texts: TextItem[] = [...doc.title.texts, ...(doc.bom?.texts ?? []), ...(doc.roughnessMark?.texts ?? [])];
+  const texts: TextItem[] = [
+    ...doc.title.texts,
+    ...(doc.bom?.texts ?? []),
+    ...(doc.tech?.texts ?? []),
+    ...(doc.roughnessMark?.texts ?? [])
+  ];
   for (const d of doc.dims ?? []) {
     texts.push(d.text);
   }

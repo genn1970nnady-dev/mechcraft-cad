@@ -959,6 +959,57 @@ for (const [axis, deg, ref] of casesL) {
   check("спецификация: наименования в PDF (транслит M8)", pdfB.includes("M8"), "M8");
 }
 
+// Технические требования (ГОСТ 2.316): колонка над штампом, сквозная
+// нумерация пунктов, заголовок не пишут (п. 4.14), перенос длинных пунктов.
+{
+  const box = kernel.extrudeProfile([{ kind: "polygon", points: [[0, 0], [60, 0], [60, 40], [0, 40]] }], 20);
+  const items = [
+    "*Размеры для справок.",
+    "Требования к покрытию поверхностей очень длинный текст для проверки переноса строк с висячим отступом"
+  ];
+  const dT = buildDrawing(box.mesh, {}, "front", false, [], [], null, null, null, [], [], items);
+  const tt = dT.tech;
+  check("тт: колонка построена, первый пункт с номером «1.»",
+    !!tt && tt.texts.some(t => t.text === "1. *Размеры для справок."), tt ? "ok" : "нет tech");
+  check("тт: нумерация сквозная («2.» на новой строке)",
+    !!tt && tt.texts.some(t => t.text.startsWith("2.")), "2.");
+  const xs = tt?.texts.map(t => t.x) ?? [];
+  check("тт: колонка в границах x=107..292 (ширина 185 мм)",
+    xs.length > 0 && Math.min(...xs) >= 107 && Math.max(...xs) < 292,
+    `${Math.min(...xs)}..${Math.max(...xs)}`);
+  const ys = tt?.texts.map(t => t.y) ?? [];
+  check("тт: зазор над штампом — низ колонки не ниже y=72",
+    ys.length > 0 && Math.min(...ys) >= 72, String(Math.min(...ys)));
+  const cont = tt?.texts.filter(t => t.x > 111) ?? [];
+  check("тт: длинный пункт перенесён с висячим отступом +4 мм",
+    cont.length > 0 && Math.abs(Math.min(...cont.map(t => t.x)) - 114) < 1e-9,
+    String(cont.length));
+  check("тт: высота блока = строки × 6 мм (3 строки → 18)",
+    dT.techH === 18, String(dT.techH));
+  check("тт: заголовок не пишут (п. 4.14)",
+    !(tt?.texts ?? []).some(t => t.text.includes("Технические требования")), "ok");
+  const many = Array.from({ length: 13 }, (_, i) => `Пункт ${i + 1}`);
+  const dMany = buildDrawing(box.mesh, {}, "front", false, [], [], null, null, null, [], [], many);
+  const nums = (dMany.tech?.texts ?? [])
+    .map(t => t.text.match(/^([0-9]+)\./))
+    .filter(Boolean)
+    .map(m => Number(m[1]));
+  check("тт: 13 пунктов → на листе 12 (обрезка)",
+    nums.includes(12) && !nums.includes(13), nums.join(","));
+  const dNo = buildDrawing(box.mesh, {}, "front", false, [], [], null, null, null, []);
+  check("тт: без пунктов — колонки нет",
+    dNo.tech === undefined && dNo.techH === undefined, "ok");
+  const dBoth = buildDrawing(
+    box.mesh, {}, "front", false, [], [], null, null, null,
+    [], [{ name: "Деталь", qty: 1 }], items
+  );
+  const techYmin = Math.min(...(dBoth.tech?.texts ?? []).map(t => t.y));
+  check("тт: при совместном использовании ТТ выше таблицы спецификации",
+    dBoth.bomH === 16 && techYmin > 60 + 16, `${dBoth.bomH}/${techYmin}`);
+  const pdfT2 = new TextDecoder().decode(drawingToPdf(dT));
+  check("тт: пункт в PDF (транслит Razmery)", pdfT2.includes("Razmery dlya spravok"), "Razmery");
+}
+
 // --- Точные эталоны fillet/chamfer на телах вращения (OCCT-путь) ---
 // Аналитика: 2π∫∫x dA профиля со скруглёнными углами; у трубы и кромки
 // отверстия, и наружные рёбра выпуклы для тела — скругление СНИМАЕТ.

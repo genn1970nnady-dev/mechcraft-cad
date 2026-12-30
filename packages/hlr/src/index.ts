@@ -487,6 +487,9 @@ export interface BomRow {
   note?: string;
 }
 
+/** Пункт технических требований (ГОСТ 2.316): строка текста; нумерация сквозная автоматически. */
+export type TechReqItem = string;
+
 /** Радиусный вынос дуги контура: якорь на дуге, центр и радиус, мм модели. */
 export interface ArcDim {
   ax: number;
@@ -542,6 +545,10 @@ export interface DrawingDoc {
   bom?: { lines: Seg2[]; texts: TextItem[] };
   /** Высота таблицы спецификации, мм (0/undefined — выключена). */
   bomH?: number;
+  /** Технические требования (ГОСТ 2.316): текстовая колонка над штампом. */
+  tech?: { texts: TextItem[] };
+  /** Высота блока ТТ (строки × межстрочный шаг), мм (0/undefined — выключено). */
+  techH?: number;
   /** Буквенные обозначения разреза: «А» у стрелок следа и «А-А» над видом. */
   labels?: TextItem[];
   /** Диапазон положения секущей плоскости по оси взгляда (мм модели). */
@@ -881,6 +888,14 @@ function dropCoveredHidden(v: Seg2[], h: Seg2[]): Seg2[] {
 
 const SCALE_ROW = [2, 1, 0.5, 0.4, 0.25, 0.2, 0.1, 0.05, 0.04, 0.025, 0.02, 0.01];
 
+// Технические требования (ГОСТ 2.316): текстовая колонка над штампом.
+const TECH_COL_W = 185;   // ширина колонки, мм (п. 4.10 — не более 185)
+const TECH_SIZE = 3.5;    // высота шрифта, мм (ГОСТ 2.304)
+const TECH_LINE_H = 6;    // межстрочный шаг, мм
+const TECH_GAP = 12;      // зазор между ТТ и штампом/таблицей, мм
+const TECH_MAX_LINES = 16; // максимум строк на листе (с переносами)
+const TECH_MAX_ITEMS = 12; // максимум пунктов (как у спецификации)
+
 function scaleLabel(s: number): string {
   if (s >= 1 - 1e-9) return `${Math.round(s)}:1`;
   // 100/s через округление: 1/0.4 = 2.4999… в double, надо «1:2.5», не «1:2».
@@ -955,7 +970,8 @@ export function buildDrawing(
   } | null = null,
   detail: { holeIdx: number; r: number; mult: number } | null = null,
   threads: ThreadSpec[] = [],
-  bom: BomRow[] = []
+  bom: BomRow[] = [],
+  tech: TechReqItem[] = []
 ): DrawingDoc {
   // Единый поворот под базу: и рёбра, и сетка окклюзии из одного
   // пространства (раньше сетка окклюзии бралась неповернутой — при
@@ -1174,10 +1190,44 @@ export function buildDrawing(
   // Рабочее поле видов сжимается на высоту таблицы над штампом.
   const bomRowsEff = bom.slice(0, 12);
   const bomH = bomRowsEff.length > 0 ? 8 * (bomRowsEff.length + 1) : 0;
-  // Рабочее поле: рамка минус штамп и таблица спецификации (y вверх).
+  // Технические требования (ГОСТ 2.316): текстовая часть над основной
+  // надписью (п. 4.10), колонка ≤185 мм; каждый пункт с новой строки,
+  // сквозная нумерация (п. 4.13), заголовок «Технические требования»
+  // не пишут (п. 4.14). Длинные пункты переносятся с висячим отступом.
+  const techItemsEff = tech.map(s => s.trim()).filter(Boolean).slice(0, TECH_MAX_ITEMS);
+  const techEstW = (s: string): number => s.length * TECH_SIZE * 0.62;
+  const techLines: Array<{ text: string; cont: boolean }> = [];
+  let techNum = 0;
+  for (const item of techItemsEff) {
+    techNum++;
+    const numLabel = `${techNum}.`;
+    const words = item.split(/\s+/).filter(Boolean);
+    if (words.length === 0) continue;
+    const firstW = TECH_COL_W - 3 - techEstW(`${numLabel} `);
+    const restW = TECH_COL_W - 3 - 4;
+    let cur = "";
+    let lineIdx = 0;
+    const pushTech = (txt: string): void => {
+      techLines.push(lineIdx === 0 ? { text: `${numLabel} ${txt}`, cont: false } : { text: txt, cont: true });
+      lineIdx++;
+    };
+    for (const w of words) {
+      const cand = cur ? `${cur} ${w}` : w;
+      const avail = lineIdx === 0 ? firstW : restW;
+      if (!cur || techEstW(cand) <= avail) cur = cand;
+      else {
+        pushTech(cur);
+        cur = w;
+      }
+    }
+    if (cur) pushTech(cur);
+  }
+  const techLinesEff = techLines.slice(0, TECH_MAX_LINES);
+  const techH = techLinesEff.length > 0 ? techLinesEff.length * TECH_LINE_H : 0;
+  // Рабочее поле: рамка минус штамп, таблица спецификации и ТТ (y вверх).
   const areaX0 = FRAME.left + 5;
   const areaX1 = SHEET_W - FRAME.right - 5;
-  const areaY0 = TITLE_H + 11 + bomH;
+  const areaY0 = TITLE_H + 11 + bomH + (techH > 0 ? TECH_GAP + techH : 0);
   const areaY1 = SHEET_H - FRAME.top - 5;
   // Знак шероховатости (ГОСТ 2.310) занимает верхний правый угол листа —
   // резервируем 17 мм высоты рабочего поля под него.
@@ -1963,6 +2013,26 @@ export function buildDrawing(
               if (r.note) bTexts.push({ x: cols[3].x0 + 1.5, y: yB + 2.6, size: 3, text: r.note });
             });
             return { lines: bLines, texts: bTexts };
+          })()
+        }
+      : {}),
+    ...(techH > 0
+      ? {
+          techH,
+          tech: (() => {
+            // Колонка ТТ над штампом (над таблицей спецификации при её наличии):
+            // зазор TECH_GAP, строки читаются сверху вниз, продолжения — с отступом.
+            const x0 = tx0 + 3;
+            const yBottom = ty1 + bomH + TECH_GAP;
+            const yTop = yBottom + techH;
+            const tTexts: TextItem[] = techLinesEff.map((l, i) => ({
+              x: l.cont ? x0 + 4 : x0,
+              y: yTop - (i + 1) * TECH_LINE_H + 3,
+              size: TECH_SIZE,
+              text: l.text,
+              align: "left" as const
+            }));
+            return { texts: tTexts };
           })()
         }
       : {}),

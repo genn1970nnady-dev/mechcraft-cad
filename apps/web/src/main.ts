@@ -143,6 +143,7 @@ app.innerHTML = `
               <option value="4">4:1</option>
             </select></label>
           <label class="opt" title="Спецификация: таблица над штампом, упрощённая форма (ГОСТ 2.106); рабочее поле видов сжимается под таблицу, максимум 12 позиций"><input type="checkbox" id="drawingBom"> Спецификация (ГОСТ 2.106)</label>
+          <label class="opt" title="Технические требования (ГОСТ 2.316): текстовая колонка над штампом, пункты с новой строки со сквозной нумерацией, максимум 12 пунктов"><input type="checkbox" id="drawingTech"> Техтребования (ГОСТ 2.316)</label>
         <input id="fileInput" type="file" accept=".json,application/json">
       </div>
     </header>
@@ -274,6 +275,11 @@ app.innerHTML = `
           <button id="bomAddRow" title="Добавить пустую позицию">+ позиция</button>
           <button id="bomAutoFill" title="Заполнить по модели: деталь, отверстия и резьбы (сгруппированы по диаметру/глубине)">Заполнить по модели</button>
         </div>
+        <div id="techEditor" hidden title="Технические требования (ГОСТ 2.316): пункт — строка, нумерация сквозная (максимум 12 пунктов)">
+          <div class="small muted" style="margin:2px 0">Техтребования (пункт — строка)</div>
+          <div id="techList"></div>
+          <button id="techAddItem" title="Добавить пустой пункт">+ пункт</button>
+        </div>
         <h2>Материал</h2>
         <div class="rowfield">Материал <select id="material" aria-label="Материал"></select></div>
         <h2>Ограничения</h2>
@@ -370,6 +376,8 @@ let drawingRa = "";
 let drawingSectionOn = false;
 let drawingBomOn = false;
 let drawingBomRows: Array<{ name: string; qty: number; note: string }> = [];
+let drawingTechOn = false;
+let drawingTechItems: string[] = [];
 let drawingSectionAt: number | null = null;
 let drawingSectionMode: "full" | "half" | "stepped" | "local" = "full";
 /** Вторая секущая плоскость и абсцисса излома ступенчатого разреза. */
@@ -391,6 +399,10 @@ const threadsNoteText = (): string =>
 const bomNoteText = (): string =>
   drawingBomOn && drawingBomRows.length > 0
     ? `, спецификация (${Math.min(12, drawingBomRows.length)} поз.)`
+    : "";
+const techNoteText = (): string =>
+  drawingTechOn && drawingTechItems.length > 0
+    ? `, техтребования (${Math.min(12, drawingTechItems.length)} п.)`
     : "";
 let drawingDetailOn = false;
 /** 0 — центр детали, 1..N — окрестность отверстия N. */
@@ -1739,6 +1751,9 @@ function updateActionButtons(): void {
   const bomBox = el<HTMLInputElement>("#drawingBom");
   if (bomBox.checked !== drawingBomOn) bomBox.checked = drawingBomOn;
   bomEditor.hidden = mode !== "drawing" || !drawingBomOn;
+  const techBox = el<HTMLInputElement>("#drawingTech");
+  if (techBox.checked !== drawingTechOn) techBox.checked = drawingTechOn;
+  techEditor.hidden = mode !== "drawing" || !drawingTechOn;
   sectionY.hidden = !drawingSectionOn;
   const sectionMode = el<HTMLSelectElement>("#drawingSectionMode");
   sectionMode.hidden = !drawingSectionOn;
@@ -2531,6 +2546,9 @@ function rebuildDrawingDoc(): void {
             note: r.note || undefined
           })
         )
+      : [],
+    drawingTechOn
+      ? drawingTechItems.map(s => s.trim()).filter(Boolean).slice(0, 12)
       : []
   );
   renderDrawingCanvas();
@@ -2555,7 +2573,7 @@ function rebuildDrawingDoc(): void {
     ? `, выносной элемент ${drawingDoc.detail.letter} (${drawingDoc.detail.scaleLabel})`
     : "";
   setStatus(
-    `Чертёж построен: база главного вида — ${baseNames[drawingBaseView]}, три вида по ГОСТ 2.305${drawingIsoEnabled ? " + изометрия ГОСТ 2.317" : ""}${sectionNote}${axesNote}${drawingDoc?.roughness ? `, шероховатость Ra ${drawingDoc.roughness}` : ""}${threadsNote}${bomNoteText()}${detailNote}, масштаб ${drawingDoc?.scaleLabel ?? "1:1"}${clampNote}. «DXF чертежа» — экспорт, ESC — к модели.`,
+    `Чертёж построен: база главного вида — ${baseNames[drawingBaseView]}, три вида по ГОСТ 2.305${drawingIsoEnabled ? " + изометрия ГОСТ 2.317" : ""}${sectionNote}${axesNote}${drawingDoc?.roughness ? `, шероховатость Ra ${drawingDoc.roughness}` : ""}${threadsNote}${bomNoteText()}${techNoteText()}${detailNote}, масштаб ${drawingDoc?.scaleLabel ?? "1:1"}${clampNote}. «DXF чертежа» — экспорт, ESC — к модели.`,
     "ok"
   );
 }
@@ -2600,7 +2618,7 @@ function setMode(next: "model" | "sketch" | "drawing"): void {
               ? "Направляющая лофта: ломаная отрезками; вертикальная ось эскиза — высота детали (z)."
               : "Режим эскиза: рисуйте, выбирайте точки и накладывайте ограничения."
         : mode === "drawing"
-          ? `Чертёж построен: база главного вида — ${({ front: "спереди", back: "сзади", left: "слева", right: "справа", top: "сверху", bottom: "снизу" } as Record<BaseViewId, string>)[drawingBaseView]}, три вида по ГОСТ 2.305${drawingIsoEnabled ? " + изометрия ГОСТ 2.317" : ""}${drawingSectionOn ? sectionNoteText() : ""}${drawingHolesCount > 0 ? ", осевые линии отверстий" : ""}${drawingDoc?.chamferC ? `, фаска ${drawingDoc.chamferC}×45°` : ""}${drawingDoc?.roughness ? `, шероховатость Ra ${drawingDoc.roughness}` : ""}${threadsNoteText()}${bomNoteText()}${drawingDoc?.detail ? `, выносной элемент ${drawingDoc.detail.letter} (${drawingDoc.detail.scaleLabel})` : ""}, масштаб ${drawingDoc?.scaleLabel ?? "1:1"}${drawingDoc?.scaleClamped && drawingScaleOverride !== null ? ` (запрошен ${drawingScaleLabel(drawingScaleOverride)} — не помещается)` : ""}. «DXF чертежа» — экспорт, ESC — к модели.`
+          ? `Чертёж построен: база главного вида — ${({ front: "спереди", back: "сзади", left: "слева", right: "справа", top: "сверху", bottom: "снизу" } as Record<BaseViewId, string>)[drawingBaseView]}, три вида по ГОСТ 2.305${drawingIsoEnabled ? " + изометрия ГОСТ 2.317" : ""}${drawingSectionOn ? sectionNoteText() : ""}${drawingHolesCount > 0 ? ", осевые линии отверстий" : ""}${drawingDoc?.chamferC ? `, фаска ${drawingDoc.chamferC}×45°` : ""}${drawingDoc?.roughness ? `, шероховатость Ra ${drawingDoc.roughness}` : ""}${threadsNoteText()}${bomNoteText()}${techNoteText()}${drawingDoc?.detail ? `, выносной элемент ${drawingDoc.detail.letter} (${drawingDoc.detail.scaleLabel})` : ""}, масштаб ${drawingDoc?.scaleLabel ?? "1:1"}${drawingDoc?.scaleClamped && drawingScaleOverride !== null ? ` (запрошен ${drawingScaleLabel(drawingScaleOverride)} — не помещается)` : ""}. «DXF чертежа» — экспорт, ESC — к модели.`
           : "Режим 3D: изменяйте размеры справа — тело пересоберётся."
     );
   }
@@ -3768,6 +3786,14 @@ function currentProject(): ProjectDoc {
             bomOn: true,
             ...(drawingBomRows.length > 0 ? { bomRows: drawingBomRows.slice(0, 12) } : {})
           }
+        : {}),
+      ...(drawingTechOn
+        ? {
+            techOn: true,
+            ...(drawingTechItems.length > 0
+              ? { techItems: drawingTechItems.map(s => s.trim()).filter(Boolean).slice(0, 12) }
+              : {})
+          }
         : {})
     },
     sketches: [
@@ -3871,6 +3897,9 @@ function applyProject(doc: ProjectDoc, migratedFrom?: number): void {
       : "";
   drawingBomOn = doc.drawing?.bomOn === true;
   drawingBomRows = (doc.drawing?.bomRows ?? []).map(r => ({ name: r.name, qty: r.qty, note: r.note ?? "" }));
+  drawingTechOn = doc.drawing?.techOn === true;
+  drawingTechItems = (doc.drawing?.techItems ?? []).map(s => String(s)).slice(0, 12);
+  if (drawingTechItems.length > 0) renderTechList();
   drawingDetailOn = doc.drawing?.detailOn === true;
   drawingDetailAnchor =
     typeof doc.drawing?.detailAnchor === "number" && Number.isFinite(doc.drawing.detailAnchor)
@@ -4894,6 +4923,51 @@ el<HTMLButtonElement>("#bomAutoFill").addEventListener("click", () => {
   setStatus(`Спецификация заполнена по модели: ${drawingBomRows.length} поз.`, "ok");
 });
 
+// ── Технические требования (ГОСТ 2.316): тумблер, редактор пунктов ──
+const techEditor = el<HTMLDivElement>("#techEditor");
+const techList = el<HTMLDivElement>("#techList");
+/** Список пунктов ТТ: перерисовка целиком (редактируемые строки). */
+function renderTechList(): void {
+  techList.innerHTML = drawingTechItems
+    .map(
+      (s, i) => `<div class="rowfield" data-trow="${i}">
+        <input data-ti="${i}" type="text" value="${bomEscape(s)}" placeholder="Пункт ${i + 1}" aria-label="Пункт технических требований ${i + 1}" style="min-width:150px">
+        <button data-tdel="${i}" title="Удалить пункт" style="border:0;background:none;cursor:pointer;color:inherit">✕</button>
+      </div>`
+    )
+    .join("");
+}
+el<HTMLInputElement>("#drawingTech").addEventListener("change", () => {
+  drawingTechOn = el<HTMLInputElement>("#drawingTech").checked;
+  techEditor.hidden = !drawingTechOn;
+  if (drawingTechOn && drawingTechItems.length === 0) {
+    drawingTechItems = ["*Размеры для справок."];
+    renderTechList();
+  }
+  rebuildDrawingDoc();
+});
+techList.addEventListener("input", e => {
+  const t = e.target as HTMLInputElement | null;
+  if (!t?.dataset.ti) return;
+  const i = Number(t.dataset.ti);
+  if (!Number.isInteger(i) || !drawingTechItems[i]) return;
+  drawingTechItems[i] = t.value;
+  rebuildDrawingDoc();
+});
+techList.addEventListener("click", e => {
+  const t = e.target as HTMLElement | null;
+  const del = t?.closest<HTMLElement>("[data-tdel]")?.dataset.tdel;
+  if (del === undefined) return;
+  drawingTechItems.splice(Number(del), 1);
+  renderTechList();
+  rebuildDrawingDoc();
+});
+el<HTMLButtonElement>("#techAddItem").addEventListener("click", () => {
+  drawingTechItems.push("");
+  renderTechList();
+  rebuildDrawingDoc();
+});
+
 patternList.addEventListener("input", e => {
   const t = e.target as HTMLInputElement | HTMLSelectElement | null;
   if (!t?.dataset.pid || !t.dataset.pk) return;
@@ -4992,7 +5066,7 @@ function renderDrawingCanvas(): void {
   for (const d of doc.dims ?? []) drawSegs(d.lines, "#151515", 1.0, null);
   ctx.fillStyle = "#151515";
   const dimTexts = (doc.dims ?? []).map(d => d.text);
-  for (const t of [...doc.title.texts, ...dimTexts, ...(doc.labels ?? []), ...(doc.bom?.texts ?? []), ...(doc.roughnessMark?.texts ?? [])]) {
+  for (const t of [...doc.title.texts, ...dimTexts, ...(doc.labels ?? []), ...(doc.bom?.texts ?? []), ...(doc.tech?.texts ?? []), ...(doc.roughnessMark?.texts ?? [])]) {
     if (!t.text) continue;
     ctx.font = `${t.size * k}px "Segoe UI", system-ui, sans-serif`;
     ctx.textAlign = t.align === "center" ? "center" : t.align === "right" ? "right" : "left";
@@ -5037,6 +5111,14 @@ function exportDrawingDxf(): void {
     if (!t.text) continue;
     out.push(
       "0", "TEXT", "8", "BOM",
+      "10", num(t.x), "20", num(t.y),
+      "40", num(t.size), "1", t.text.replace("Ø", "%%c")
+    );
+  }
+  for (const t of drawingDoc.tech?.texts ?? []) {
+    if (!t.text) continue;
+    out.push(
+      "0", "TEXT", "8", "TECHREQ",
       "10", num(t.x), "20", num(t.y),
       "40", num(t.size), "1", t.text.replace("Ø", "%%c")
     );
