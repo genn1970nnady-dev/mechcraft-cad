@@ -176,6 +176,118 @@ function clipPolyX(
 }
 
 /**
+ * Клип полигона [x, z] кругом (через выпуклый 64-угольник,
+ * Sutherland–Hodgman): область местного разреза.
+ */
+function clipPolyCircle(
+  poly: Array<[number, number]>,
+  cx: number,
+  cy: number,
+  r: number
+): Array<[number, number]> {
+  const clip: Array<[number, number]> = [];
+  for (let i = 0; i < 64; i++) {
+    const a = (i / 64) * Math.PI * 2;
+    clip.push([cx + r * Math.cos(a), cy + r * Math.sin(a)]);
+  }
+  let out = poly;
+  for (let i = 0; i < clip.length; i++) {
+    const A = clip[i];
+    const B = clip[(i + 1) % clip.length];
+    const ex = B[0] - A[0];
+    const ey = B[1] - A[1];
+    const side = (q: [number, number]): number => ex * (q[1] - A[1]) - ey * (q[0] - A[0]);
+    const inp = out;
+    out = [];
+    for (let k = 0; k < inp.length; k++) {
+      const P = inp[k];
+      const Q = inp[(k + 1) % inp.length];
+      const sp = side(P);
+      const sq = side(Q);
+      if (sp >= 0) out.push(P);
+      if ((sp >= 0) !== (sq >= 0)) {
+        const t = sp / (sp - sq);
+        out.push([P[0] + t * (Q[0] - P[0]), P[1] + t * (Q[1] - P[1])]);
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Разрезка отрезка кругом области местного разреза: части классифицируются
+ * по середине куска (внутри/снаружи круга). Отрезки без пересечений
+ * классифицируются целиком.
+ */
+function splitSegByCircle(
+  sg: Seg2,
+  cx: number,
+  cy: number,
+  r: number
+): Array<{ inside: boolean; seg: Seg2 }> {
+  const insideP = (x: number, y: number): boolean =>
+    Math.hypot(x - cx, y - cy) <= r + 1e-9;
+  const dx = sg.b[0] - sg.a[0];
+  const dy = sg.b[1] - sg.a[1];
+  const fx = sg.a[0] - cx;
+  const fy = sg.a[1] - cy;
+  const A = dx * dx + dy * dy;
+  if (A < 1e-12) return [{ inside: insideP(sg.a[0], sg.a[1]), seg: sg }];
+  const B = 2 * (fx * dx + fy * dy);
+  const C = fx * fx + fy * fy - r * r;
+  const ts: number[] = [0, 1];
+  const disc = B * B - 4 * A * C;
+  if (disc >= 0) {
+    const sq = Math.sqrt(disc);
+    for (const t of [(-B - sq) / (2 * A), (-B + sq) / (2 * A)]) {
+      if (t > 1e-9 && t < 1 - 1e-9) ts.push(t);
+    }
+  }
+  ts.sort((p, q) => p - q);
+  const out: Array<{ inside: boolean; seg: Seg2 }> = [];
+  for (let i = 0; i + 1 < ts.length; i++) {
+    const t0 = ts[i];
+    const t1 = ts[i + 1];
+    if (t1 - t0 < 1e-9) continue;
+    const tm = (t0 + t1) / 2;
+    out.push({
+      inside: insideP(sg.a[0] + tm * dx, sg.a[1] + tm * dy),
+      seg: {
+        a: [sg.a[0] + t0 * dx, sg.a[1] + t0 * dy],
+        b: [sg.a[0] + t1 * dx, sg.a[1] + t1 * dy]
+      }
+    });
+  }
+  return out;
+}
+
+/**
+ * Местный разрез: совмещение вида и разреза в круге области. Снаружи круга
+ * остаётся полный вид (видимые и скрытые), внутри — проекция срезанного
+ * тела (видимые) без скрытых линий; пересекающие границу отрезки делятся.
+ */
+function localCombine(
+  full: { visible: Seg2[]; hidden: Seg2[] },
+  sec: { visible: Seg2[]; hidden: Seg2[] },
+  cx: number,
+  cy: number,
+  r: number
+): { visible: Seg2[]; hidden: Seg2[] } {
+  const visible: Seg2[] = [];
+  const hidden: Seg2[] = [];
+  for (const sg of sec.visible) {
+    for (const p of splitSegByCircle(sg, cx, cy, r)) if (p.inside) visible.push(p.seg);
+  }
+  for (const sg of full.visible) {
+    for (const p of splitSegByCircle(sg, cx, cy, r)) if (!p.inside) visible.push(p.seg);
+  }
+  for (const sg of full.hidden) {
+    for (const p of splitSegByCircle(sg, cx, cy, r)) if (!p.inside) hidden.push(p.seg);
+  }
+  return { visible, hidden };
+}
+
+/**
  * Замкнутые контуры сечения плоскостью y = at: отрезки пересечения
  * треугольников с плоскостью, сшитые в полилинии. Точки — [x, z] (uv
  * главного вида без пересчёта: u = x, v = z).
@@ -438,6 +550,13 @@ export interface DrawingDoc {
   sectionStepped?: { at2: number; bendX: number };
   /** Габарит тела по x (мм модели) — для ползунка излома. */
   sectionRangeX?: [number, number];
+  /** Габарит тела по z (мм модели) — для центра области местного разреза. */
+  sectionRangeZ?: [number, number];
+  /**
+   * Местный разрез (ГОСТ 2.305): центр круга области в uv главного вида
+   * (x, z мм модели) и радиус; при отсутствии — разрез не местный.
+   */
+  sectionLocal?: { cx: number; cy: number; r: number };
   /** Выносной элемент (ГОСТ 2.314): маркер на главном виде + увеличенный вид. */
   detail?: {
     letter: string;
@@ -826,7 +945,14 @@ export function buildDrawing(
   holes: HoleDim[] = [],
   arcs: ArcDim[] = [],
   scaleOverride: number | null = null,
-  section: { at: number; mode?: "full" | "half" | "stepped"; at2?: number; bendX?: number } | null = null,
+  section: {
+    at: number;
+    mode?: "full" | "half" | "stepped" | "local";
+    at2?: number;
+    bendX?: number;
+    /** Местный разрез: центр круга области в uv главного вида и радиус (мм модели). */
+    local?: { cx: number; cy: number; r: number };
+  } | null = null,
   detail: { holeIdx: number; r: number; mult: number } | null = null,
   threads: ThreadSpec[] = [],
   bom: BomRow[] = []
@@ -857,13 +983,18 @@ export function buildDrawing(
   let sectionAt = NaN;
   let sectionYRange: [number, number] | null = null;
   let sectionXRange: [number, number] | null = null;
+  let sectionZRange: [number, number] | null = null;
   /** Ступенчатый разрез: вторая плоскость и абсцисса излома. */
   let sectionStepped: { at2: number; bendX: number } | null = null;
+  /** Местный разрез: круг области в uv главного вида. */
+  let sectionLocal: { cx: number; cy: number; r: number } | null = null;
   if (section && Number.isFinite(section.at)) {
     let ry0 = Infinity;
     let ry1 = -Infinity;
     let rx0 = Infinity;
     let rx1 = -Infinity;
+    let rz0 = Infinity;
+    let rz1 = -Infinity;
     {
       const rp = rot.positions;
       for (let i = 0; i + 2 < rp.length; i += 3) {
@@ -871,10 +1002,13 @@ export function buildDrawing(
         ry1 = Math.max(ry1, rp[i + 1]);
         rx0 = Math.min(rx0, rp[i]);
         rx1 = Math.max(rx1, rp[i]);
+        rz0 = Math.min(rz0, rp[i + 2]);
+        rz1 = Math.max(rz1, rp[i + 2]);
       }
     }
     sectionYRange = [ry0, ry1];
     sectionXRange = [rx0, rx1];
+    sectionZRange = [rz0, rz1];
     const span = Math.max(ry1 - ry0, 1e-6);
     sectionAt = Math.min(Math.max(section.at, ry0 + span * 1e-3), ry1 - span * 1e-3);
     const steppedOk =
@@ -904,12 +1038,47 @@ export function buildDrawing(
       meshFront = clipMeshY(rot, sectionAt);
       edgesFront = extractFeatureEdges(meshFront);
       sectionLoops = planePolygonsY(rot, sectionAt);
+      // Местный разрез (ГОСТ 2.305): сечение только в круге области с
+      // волнистой границей; буквенное обозначение не ставится.
+      if (section.mode === "local" && section.local) {
+        const L = section.local;
+        if (
+          Number.isFinite(L.cx) &&
+          Number.isFinite(L.cy) &&
+          Number.isFinite(L.r) &&
+          L.r > span * 1e-3
+        ) {
+          const cx = Math.min(Math.max(L.cx, rx0), rx1);
+          const cy = Math.min(Math.max(L.cy, rz0), rz1);
+          const r = Math.min(L.r, cx - rx0, rx1 - cx, cy - rz0, rz1 - cy);
+          if (r > span * 1e-3) sectionLocal = { cx, cy, r };
+        }
+      }
     }
   }
   for (const view of (iso ? ["front", "top", "left", "iso"] : ["front", "top", "left"]) as ProjView[]) {
-    const useSection = view === "front" && Number.isFinite(sectionAt);
+    const useSection =
+      view === "front" && Number.isFinite(sectionAt) && sectionLocal === null;
     const ve = edgesForView(view, useSection ? edgesFront : edges);
     raw[view] = hiddenLineSegments(useSection ? meshFront : rot, view, ve, diag);
+  }
+  // Местный разрез: внутри круга области — проекция срезанного тела без
+  // скрытых линий, снаружи — полный вид; пересекающие границу отрезки
+  // делятся на части (splitSegByCircle).
+  if (sectionLocal) {
+    const secFront = hiddenLineSegments(
+      meshFront,
+      "front",
+      edgesForView("front", edgesFront),
+      diag
+    );
+    raw.front = localCombine(
+      raw.front,
+      secFront,
+      sectionLocal.cx,
+      sectionLocal.cy,
+      sectionLocal.r
+    );
   }
   // Фаска (ГОСТ 2.309): короткие 45°-сегменты главного вида — силуэты
   // скошенных граней (митровые рёбра фасок); размер c = длина/√2.
@@ -1251,7 +1420,28 @@ export function buildDrawing(
   }
   // Штриховка сечения (45°, шаг 3 мм на листе) в главный вид.
   const labels: TextItem[] = [];
-  if (Number.isFinite(sectionAt)) {
+  if (Number.isFinite(sectionAt) && sectionLocal) {
+    // Местный разрез: штриховка только внутри круга области (клип контуров
+    // сечения кругом), затем волнистая граница области; обозначение А-А
+    // и след на виде сверху по ГОСТ не ставятся.
+    const circLoops = sectionLoops
+      .map(pl => clipPolyCircle(pl, sectionLocal.cx, sectionLocal.cy, sectionLocal.r))
+      .filter(pl => pl.length >= 3);
+    raw.front.visible.push(...hatchSegments45(circLoops, 3 / scale));
+    const lcx = sectionLocal.cx;
+    const lcy = sectionLocal.cy;
+    const lr = sectionLocal.r;
+    const waveR = (t: number): number =>
+      lr * (1 + 0.05 * Math.sin(5 * t + 1.7) + 0.035 * Math.sin(9 * t + 0.6));
+    for (let i = 0; i < 64; i++) {
+      const a0 = (i / 64) * Math.PI * 2;
+      const a1 = ((i + 1) / 64) * Math.PI * 2;
+      raw.front.visible.push({
+        a: [lcx + waveR(a0) * Math.cos(a0), lcy + waveR(a0) * Math.sin(a0)],
+        b: [lcx + waveR(a1) * Math.cos(a1), lcy + waveR(a1) * Math.sin(a1)]
+      });
+    }
+  } else if (Number.isFinite(sectionAt)) {
     let hatch = hatchSegments45(sectionLoops, 3 / scale);
     if (halfCenterU !== null) {
       // Половинный разрез: штриховка только правее оси симметрии.
@@ -1729,7 +1919,9 @@ export function buildDrawing(
           ...(sectionStepped
             ? { sectionStepped: { at2: sectionStepped.at2, bendX: sectionStepped.bendX } }
             : {}),
-          sectionRangeX: (sectionXRange ?? [0, 0]) as [number, number]
+          ...(sectionLocal ? { sectionLocal: { ...sectionLocal } } : {}),
+          sectionRangeX: (sectionXRange ?? [0, 0]) as [number, number],
+          sectionRangeZ: (sectionZRange ?? [0, 0]) as [number, number]
         }
       : {}),
     ...(dtl ? { detail: dtl } : {}),

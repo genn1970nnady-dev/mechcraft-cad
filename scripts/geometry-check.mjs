@@ -2396,6 +2396,91 @@ check("вид слева: 2 скрытые линии стенки отверс�
   check("ступенчатый: без второй плоскости — прямой разрез",
     dng.sectionStepped === undefined && dng.views.front.visible.length > 0);
 }
+// Местный разрез (ГОСТ 2.305): сечение только в круге области с волнистой
+// границей; снаружи — полный вид со скрытыми линиями; обозначение А-А
+// и след на виде сверху не ставятся.
+{
+  const dmz = kernel.extrudeProfile(
+    [
+      { kind: "polygon", points: [[0, 0], [80, 0], [80, 50], [0, 50]] },
+      { kind: "circle", center: [40, 20], r: 6 }
+    ],
+    24
+  );
+  // Плоскость y=25 режет отверстие (центр y=20, r=6) хордой: стенки
+  // сечения — x = 40 ± √11 ≈ 36.68/43.32; силуэт отверстия в полном виде —
+  // скрытые линии x = 34/46. Область — круг с центром (40, 12) и
+  // запрошенным r=20, зажатым в габарит вида до 12.
+  const dloc = buildDrawing(dmz.mesh, {}, "front", false, [], [], null,
+    { at: 25, mode: "local", local: { cx: 40, cy: 12, r: 20 } });
+  const sc = dloc.scale;
+  const wallX = 40 - Math.sqrt(11); // 36.683 — стенка сечения слева
+  check("местный: параметры области в документе + габариты X/Z",
+    dloc.sectionLocal !== undefined && Math.abs(dloc.sectionLocal.cx - 40) < 1e-6 &&
+    Math.abs(dloc.sectionLocal.cy - 12) < 1e-6 && Math.abs(dloc.sectionLocal.r - 12) < 1e-6 &&
+    dloc.sectionRangeX !== undefined && dloc.sectionRangeZ !== undefined &&
+    Math.abs(dloc.sectionRangeZ[1] - dloc.sectionRangeZ[0] - 24) < 1e-6,
+    JSON.stringify(dloc.sectionLocal));
+  const fl = dloc.views.front;
+  const cxp = fl.cx;
+  const cyp = fl.cy;
+  const rp = 12 * sc;
+  const distC = (q) => Math.hypot(q[0] - cxp, q[1] - cyp);
+  const hatchL = fl.visible.filter(sg => {
+    const dx = Math.abs(sg.b[0] - sg.a[0]);
+    const dy = Math.abs(sg.b[1] - sg.a[1]);
+    return dx > 1e-6 && Math.abs(dx - dy) < 1e-6;
+  });
+  check("местный: штриховка непустая",
+    hatchL.length >= 5, `n=${hatchL.length}`);
+  check("местный: штриховка только внутри круга",
+    hatchL.every(sg => distC(sg.a) <= rp + 0.15 && distC(sg.b) <= rp + 0.15),
+    `max ${Math.max(...hatchL.flatMap(sg => [distC(sg.a), distC(sg.b)])).toFixed(2)} vs ${rp.toFixed(2)}`);
+  check("местный: штриховка в обоих прямоугольниках сечения",
+    hatchL.some(sg => Math.max(sg.a[0], sg.b[0]) <= cxp + (wallX - 40) * sc + 0.01) &&
+    hatchL.some(sg => Math.min(sg.a[0], sg.b[0]) >= cxp + (40 - wallX) * sc - 0.01),
+    `n=${hatchL.length}`);
+  const hidIn = fl.hidden.filter(sg => distC(sg.a) < rp - 1e-6 || distC(sg.b) < rp - 1e-6);
+  check("местный: скрытых линий внутри области нет",
+    hidIn.length === 0, `n=${hidIn.length}`);
+  const uW = cxp + (34 - 40) * sc;
+  const hidWall = fl.hidden.filter(sg =>
+    Math.abs(sg.a[0] - uW) < 0.2 && Math.abs(sg.b[0] - uW) < 0.2);
+  const hidLens = hidWall.map(sg => Math.hypot(sg.b[0] - sg.a[0], sg.b[1] - sg.a[1])).sort((a, b) => a - b);
+  const dInside = Math.sqrt(144 - 36); // 10.392 — хорда круга на силуэте x=34
+  check("местный: скрытый силуэт отверстия за границей — 2 куска по (12−√108)·scale",
+    hidWall.length === 2 &&
+    hidLens.every(v => Math.abs(v - (12 - dInside) * sc) < 0.3),
+    hidLens.map(v => v.toFixed(2)).join(","));
+  const uSec = cxp + (wallX - 40) * sc;
+  const visWall = fl.visible.filter(sg =>
+    Math.abs(sg.a[0] - uSec) < 0.2 && Math.abs(sg.b[0] - uSec) < 0.2);
+  const visLen = visWall.reduce((s, sg) => s + Math.hypot(sg.b[0] - sg.a[0], sg.b[1] - sg.a[1]), 0);
+  check("местный: стенка отверстия в сечении видима внутри круга (2·√133·scale)",
+    visWall.length >= 1 && Math.abs(visLen - 2 * Math.sqrt(133) * sc) < 0.6,
+    `len=${visLen.toFixed(2)} vs ${(2 * Math.sqrt(133) * sc).toFixed(2)}`);
+  const wave = fl.visible.filter(sg =>
+    distC(sg.a) >= 0.85 * rp && distC(sg.a) <= 1.15 * rp &&
+    distC(sg.b) >= 0.85 * rp && distC(sg.b) <= 1.15 * rp &&
+    Math.hypot(sg.b[0] - sg.a[0], sg.b[1] - sg.a[1]) > 1.0 * sc &&
+    Math.hypot(sg.b[0] - sg.a[0], sg.b[1] - sg.a[1]) < 1.45 * sc);
+  check("местный: волнистая граница — 64 звена",
+    wave.length >= 60 && wave.length <= 68, `n=${wave.length}`);
+  check("местный: обозначение А-А отсутствует",
+    dloc.labels === undefined, JSON.stringify(dloc.labels ?? []));
+  // След секущей плоскости — длинная горизонталь на уровне y=at; для
+  // местного разреза её быть не должно. at=25 — середина габарита по y,
+  // поэтому в бумажных координатах вида сверху это уровень t.cy.
+  const tAt = dloc.views.top.cy;
+  const trace = dloc.views.top.visible.filter(sg =>
+    Math.abs(sg.a[1] - tAt) < 1e-6 && Math.abs(sg.b[1] - tAt) < 1e-6 &&
+    Math.abs(sg.b[0] - sg.a[0]) > 20 * sc);
+  check("местный: следа секущей плоскости на виде сверху нет",
+    trace.length === 0, `n=${trace.length}`);
+  const dfl = buildDrawing(dmz.mesh, {}, "front", false, [], [], null, { at: 25, mode: "local" });
+  check("местный: без области — прямой разрез с обозначением",
+    dfl.sectionLocal === undefined && (dfl.labels ?? []).some(l => l.text === "А-А"));
+}
 
 
 const dzBig = kernel.extrudeProfile(

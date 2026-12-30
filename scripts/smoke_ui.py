@@ -1973,11 +1973,34 @@ with sync_playwright() as p:
     page.wait_for_timeout(700)
     check("ступенчатый: поля скрыты при полном разрезе",
           page.is_visible("#drawingSectionY2") is False)
-    page.uncheck("#drawingSection")
+    # Местный разрез: сечение только в круге области с волнистой границей,
+    # без обозначения А-А и без следа на виде сверху.
+    page.select_option("#drawingSectionMode", "local")
+    page.wait_for_timeout(1000)
+    st_loc = page.text_content("#status") or ""
+    check("местный: статус «местный разрез» без А-А",
+          "местный разрез" in st_loc and "заштриховано" in st_loc and "А-А" not in st_loc,
+          st_loc[:200])
+    check("местный: поля области видимы и заполнены",
+          page.is_visible("#drawingSectionLocalX") and page.is_visible("#drawingSectionLocalY") and
+          page.is_visible("#drawingSectionLocalR") and page.input_value("#drawingSectionLocalX") != "" and
+          page.input_value("#drawingSectionLocalR") != "")
+    with page.expect_download(timeout=60000) as dl:
+        page.click("#drawingDxf")
+    dxf_loc = open(dl.value.path(), encoding="utf-8", errors="replace").read().replace("\r\n", "\n")
+    check("местный: «А-А» отсутствует в DXF", "А-А" not in dxf_loc, "А-А")
+    # Тулбар шапки при включённых полях переполняется — программный клик.
+    page.evaluate("document.getElementById('drawingSection').click()")
     page.wait_for_timeout(700)
     st_off = page.text_content("#status") or ""
     check("разрез: выключение возвращает обычный вид",
-          "разрез А-А" not in st_off and "Чертёж построен" in st_off, st_off[:160])
+          "разрез А-А" not in st_off and "местный разрез" not in st_off and "Чертёж построен" in st_off, st_off[:160])
+    with page.expect_download(timeout=60000) as dl:
+        page.click("#drawingDxf")
+    dxf_nosec = open(dl.value.path(), encoding="utf-8", errors="replace").read().replace("\r\n", "\n")
+    check("местный: штриховка и волнистая граница в DXF (+≥60 сегментов VISIBLE)",
+          dxf_loc.count("8\nVISIBLE\n") >= dxf_nosec.count("8\nVISIBLE\n") + 60,
+          f"{dxf_loc.count('8\nVISIBLE\n')} vs {dxf_nosec.count('8\nVISIBLE\n')}")
     page.click("#modeModel")
     page.wait_for_timeout(400)
     check("чертёж: селектор базы скрыт в модели", not page.is_visible("#drawingBaseField"))

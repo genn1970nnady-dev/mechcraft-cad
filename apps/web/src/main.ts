@@ -122,13 +122,17 @@ app.innerHTML = `
         </label>
         <label id="drawingIsoField" title="Добавить прямоугольную изометрию по ГОСТ 2.317 (наблюдатель в октанте +X+Y+Z) четвёртым видом" hidden><input type="checkbox" id="drawingIso"> Изометрия</label>
         <label id="drawingSectionField" title="Разрез А-А: половина тела между зрителем и секущей плоскостью убирается, сечение штрихуется под 45° (ГОСТ 2.305)" hidden><input type="checkbox" id="drawingSection"> Разрез <input id="drawingSectionY" type="number" step="0.5" hidden>
-          <select id="drawingSectionMode" title="Полный — главный вид целиком в разрезе; половинный — совмещение половины вида с половиной разреза; ступенчатый — две параллельные секущие плоскости с ломаным следом (ГОСТ 2.305)" hidden>
+          <select id="drawingSectionMode" title="Полный — главный вид целиком в разрезе; половинный — совмещение половины вида с половиной разреза; ступенчатый — две параллельные секущие плоскости с ломаным следом; местный — сечение только в круге области с волнистой границей (ГОСТ 2.305)" hidden>
             <option value="full">полный</option>
             <option value="half">половинный</option>
             <option value="stepped">ступенчатый</option>
+            <option value="local">местный</option>
           </select>
           <input id="drawingSectionY2" type="number" step="0.5" title="Вторая секущая плоскость, мм" hidden>
-          <input id="drawingSectionXBend" type="number" step="0.5" title="Абсцисса излома следа, мм" hidden></label>
+          <input id="drawingSectionXBend" type="number" step="0.5" title="Абсцисса излома следа, мм" hidden>
+          <input id="drawingSectionLocalX" type="number" step="0.5" title="Центр области местного разреза по горизонтали вида, мм" hidden>
+          <input id="drawingSectionLocalY" type="number" step="0.5" title="Центр области по вертикали вида, мм" hidden>
+          <input id="drawingSectionLocalR" type="number" step="0.5" min="0.5" title="Радиус области местного разреза, мм" hidden></label>
           <label class="opt"><input type="checkbox" id="drawingDetail"> Выносной элемент (ГОСТ 2.314)
             <select id="drawingDetailAnchor" title="Окрестность: центр детали или отверстие" hidden>
               <option value="0">центр детали</option>
@@ -367,10 +371,14 @@ let drawingSectionOn = false;
 let drawingBomOn = false;
 let drawingBomRows: Array<{ name: string; qty: number; note: string }> = [];
 let drawingSectionAt: number | null = null;
-let drawingSectionMode: "full" | "half" | "stepped" = "full";
+let drawingSectionMode: "full" | "half" | "stepped" | "local" = "full";
 /** Вторая секущая плоскость и абсцисса излома ступенчатого разреза. */
 let drawingSectionY2: number | null = null;
 let drawingSectionXBend: number | null = null;
+/** Местный разрез: центр и радиус круга области (uv главного вида). */
+let drawingSectionLocalX: number | null = null;
+let drawingSectionLocalY: number | null = null;
+let drawingSectionLocalR: number | null = null;
 /** Сколько отверстий в текущем чертеже (для статуса осевых линий). */
 let drawingHolesCount = 0;
 let drawingThreads: ThreadSpec[] = [];
@@ -1789,6 +1797,29 @@ function updateActionButtons(): void {
       if (sectionXB.max !== x1.toFixed(1)) sectionXB.max = x1.toFixed(1);
     }
   }
+  const localX = el<HTMLInputElement>("#drawingSectionLocalX");
+  const localY = el<HTMLInputElement>("#drawingSectionLocalY");
+  const localR = el<HTMLInputElement>("#drawingSectionLocalR");
+  const localUi = drawingSectionOn && drawingSectionMode === "local";
+  localX.hidden = !localUi;
+  localY.hidden = !localUi;
+  localR.hidden = !localUi;
+  if (localUi && drawingDoc?.sectionRangeX && drawingDoc?.sectionRangeZ) {
+    const [lx0, lx1] = drawingDoc.sectionRangeX;
+    const [lz0, lz1] = drawingDoc.sectionRangeZ;
+    const cxv = drawingSectionLocalX ?? drawingSectionBendMid();
+    const cyv = drawingSectionLocalY ?? drawingSectionLocalMidZ();
+    const rv = drawingSectionLocalR ?? drawingSectionLocalRad();
+    if (localX.value === "" || Math.abs(Number(localX.value) - cxv) > 0.05) localX.value = cxv.toFixed(1);
+    if (localY.value === "" || Math.abs(Number(localY.value) - cyv) > 0.05) localY.value = cyv.toFixed(1);
+    if (localR.value === "" || Math.abs(Number(localR.value) - rv) > 0.05) localR.value = rv.toFixed(1);
+    if (localX.min !== lx0.toFixed(1)) localX.min = lx0.toFixed(1);
+    if (localX.max !== lx1.toFixed(1)) localX.max = lx1.toFixed(1);
+    if (localY.min !== lz0.toFixed(1)) localY.min = lz0.toFixed(1);
+    if (localY.max !== lz1.toFixed(1)) localY.max = lz1.toFixed(1);
+    const rMax = Math.max(0.5, Math.min(cxv - lx0, lx1 - cxv, cyv - lz0, lz1 - cyv));
+    if (localR.max !== rMax.toFixed(1)) localR.max = rMax.toFixed(1);
+  }
   const scaleSel = el<HTMLSelectElement>("#drawingScale");
   const scaleVal = drawingScaleOverride === null ? "auto" : String(drawingScaleOverride);
   if (scaleSel.value !== scaleVal) scaleSel.value = scaleVal;
@@ -2216,6 +2247,47 @@ function drawingSectionBendMid(): number {
   return (b.min[0] + b.max[0]) / 2;
 }
 
+/** Центр области местного разреза по вертикали вида: середина габарита по z. */
+function drawingSectionLocalMidZ(): number {
+  if (!currentMeshData) return 0;
+  const b = kernel.measure(currentMeshData).bbox;
+  return (b.min[2] + b.max[2]) / 2;
+}
+
+/** Радиус области местного разреза по умолчанию: четверть меньшей стороны вида. */
+function drawingSectionLocalRad(): number {
+  if (!currentMeshData) return 5;
+  const b = kernel.measure(currentMeshData).bbox;
+  const dx =
+    drawingBaseView === "left" || drawingBaseView === "right"
+      ? b.max[1] - b.min[1]
+      : b.max[0] - b.min[0];
+  const dz = b.max[2] - b.min[2];
+  return Math.max(1, Math.min(dx, dz) / 4);
+}
+
+/** Подпись разреза для статуса: тип, параметры плоскостей/области, штриховка. */
+function sectionNoteText(): string {
+  if (!drawingSectionOn) return "";
+  if (drawingSectionMode === "local") {
+    const area = drawingDoc?.sectionLocal;
+    return area
+      ? `, местный разрез (y = ${(drawingSectionAt ?? drawingSectionMid()).toFixed(1)} мм, область Ø ${(2 * area.r).toFixed(1)} мм), сечение заштриховано`
+      : ", местный разрез";
+  }
+  const name =
+    drawingSectionMode === "half"
+      ? "половинный разрез"
+      : drawingSectionMode === "stepped"
+        ? "ступенчатый разрез"
+        : "разрез";
+  return `, ${name} А-А${
+    drawingSectionMode === "stepped" && drawingDoc?.sectionStepped
+      ? ` (y = ${(drawingSectionAt ?? drawingSectionMid()).toFixed(1)}/${drawingDoc.sectionStepped.at2.toFixed(1)} мм, излом x = ${drawingDoc.sectionStepped.bendX.toFixed(1)} мм), сечения заштрихованы`
+      : ` (y = ${(drawingSectionAt ?? drawingSectionMid()).toFixed(1)} мм), сечение заштриховано`
+  }`;
+}
+
 /** Подпись явного масштаба (для предупреждения о зажиме). */
 function drawingScaleLabel(v: number): string {
   return v >= 1 - 1e-9 ? `${Math.round(v)}:1` : `1:${Math.round(100 / v) / 100}`;
@@ -2437,6 +2509,15 @@ function rebuildDrawingDoc(): void {
                 at2: drawingSectionY2 ?? drawingSectionMid2(),
                 bendX: drawingSectionXBend ?? drawingSectionBendMid()
               }
+            : {}),
+          ...(drawingSectionMode === "local"
+            ? {
+                local: {
+                  cx: drawingSectionLocalX ?? drawingSectionBendMid(),
+                  cy: drawingSectionLocalY ?? drawingSectionLocalMidZ(),
+                  r: drawingSectionLocalR ?? drawingSectionLocalRad()
+                }
+              }
             : {})
         }
       : null,
@@ -2466,15 +2547,7 @@ function rebuildDrawingDoc(): void {
     top: "сверху",
     bottom: "снизу"
   };
-  const sectionModeName =
-    drawingSectionMode === "half" ? "половинный разрез" : drawingSectionMode === "stepped" ? "ступенчатый разрез" : "разрез";
-  const sectionNote = drawingSectionOn
-    ? `, ${sectionModeName} А-А${
-        drawingSectionMode === "stepped" && drawingDoc?.sectionStepped
-          ? ` (y = ${(drawingSectionAt ?? drawingSectionMid()).toFixed(1)}/${drawingDoc.sectionStepped.at2.toFixed(1)} мм, излом x = ${drawingDoc.sectionStepped.bendX.toFixed(1)} мм), сечения заштрихованы`
-          : ` (y = ${(drawingSectionAt ?? drawingSectionMid()).toFixed(1)} мм), сечение заштриховано`
-      }`
-    : "";
+  const sectionNote = sectionNoteText();
   drawingHolesCount = holes.length;
   const axesNote = holes.length > 0 ? ", осевые линии отверстий" : "";
   const threadsNote = threadsNoteText();
@@ -2527,7 +2600,7 @@ function setMode(next: "model" | "sketch" | "drawing"): void {
               ? "Направляющая лофта: ломаная отрезками; вертикальная ось эскиза — высота детали (z)."
               : "Режим эскиза: рисуйте, выбирайте точки и накладывайте ограничения."
         : mode === "drawing"
-          ? `Чертёж построен: база главного вида — ${({ front: "спереди", back: "сзади", left: "слева", right: "справа", top: "сверху", bottom: "снизу" } as Record<BaseViewId, string>)[drawingBaseView]}, три вида по ГОСТ 2.305${drawingIsoEnabled ? " + изометрия ГОСТ 2.317" : ""}${drawingSectionOn ? `, ${drawingSectionMode === "half" ? "половинный разрез" : drawingSectionMode === "stepped" ? "ступенчатый разрез" : "разрез"} А-А${drawingSectionMode === "stepped" && drawingDoc?.sectionStepped ? ` (y = ${(drawingSectionAt ?? drawingSectionMid()).toFixed(1)}/${drawingDoc.sectionStepped.at2.toFixed(1)} мм, излом x = ${drawingDoc.sectionStepped.bendX.toFixed(1)} мм), сечения заштрихованы` : ` (y = ${(drawingSectionAt ?? drawingSectionMid()).toFixed(1)} мм), сечение заштриховано`}` : ""}${drawingHolesCount > 0 ? ", осевые линии отверстий" : ""}${drawingDoc?.chamferC ? `, фаска ${drawingDoc.chamferC}×45°` : ""}${drawingDoc?.roughness ? `, шероховатость Ra ${drawingDoc.roughness}` : ""}${threadsNoteText()}${bomNoteText()}${drawingDoc?.detail ? `, выносной элемент ${drawingDoc.detail.letter} (${drawingDoc.detail.scaleLabel})` : ""}, масштаб ${drawingDoc?.scaleLabel ?? "1:1"}${drawingDoc?.scaleClamped && drawingScaleOverride !== null ? ` (запрошен ${drawingScaleLabel(drawingScaleOverride)} — не помещается)` : ""}. «DXF чертежа» — экспорт, ESC — к модели.`
+          ? `Чертёж построен: база главного вида — ${({ front: "спереди", back: "сзади", left: "слева", right: "справа", top: "сверху", bottom: "снизу" } as Record<BaseViewId, string>)[drawingBaseView]}, три вида по ГОСТ 2.305${drawingIsoEnabled ? " + изометрия ГОСТ 2.317" : ""}${drawingSectionOn ? sectionNoteText() : ""}${drawingHolesCount > 0 ? ", осевые линии отверстий" : ""}${drawingDoc?.chamferC ? `, фаска ${drawingDoc.chamferC}×45°` : ""}${drawingDoc?.roughness ? `, шероховатость Ra ${drawingDoc.roughness}` : ""}${threadsNoteText()}${bomNoteText()}${drawingDoc?.detail ? `, выносной элемент ${drawingDoc.detail.letter} (${drawingDoc.detail.scaleLabel})` : ""}, масштаб ${drawingDoc?.scaleLabel ?? "1:1"}${drawingDoc?.scaleClamped && drawingScaleOverride !== null ? ` (запрошен ${drawingScaleLabel(drawingScaleOverride)} — не помещается)` : ""}. «DXF чертежа» — экспорт, ESC — к модели.`
           : "Режим 3D: изменяйте размеры справа — тело пересоберётся."
     );
   }
@@ -3759,6 +3832,9 @@ function newProject(): void {
   drawingDetailMult = 2;
   drawingSectionY2 = null;
   drawingSectionXBend = null;
+  drawingSectionLocalX = null;
+  drawingSectionLocalY = null;
+  drawingSectionLocalR = null;
   editingSectionIdx = null;
   editingGuideIdx = null;
   editingCut = false;
@@ -5302,7 +5378,7 @@ el<HTMLInputElement>("#drawingSection").addEventListener("change", () => {
 el<HTMLSelectElement>("#drawingSectionMode").addEventListener("change", () => {
   if (mode !== "drawing" || !drawingSectionOn) return;
   const mv = el<HTMLSelectElement>("#drawingSectionMode").value;
-  drawingSectionMode = mv === "half" ? "half" : mv === "stepped" ? "stepped" : "full";
+  drawingSectionMode = mv === "half" ? "half" : mv === "stepped" ? "stepped" : mv === "local" ? "local" : "full";
   if (!currentMeshData || modelExportBlock) return;
   rebuildDrawingDoc();
   updateActionButtons();
@@ -5321,6 +5397,33 @@ el<HTMLInputElement>("#drawingSectionXBend").addEventListener("change", () => {
   if (mode !== "drawing" || !drawingSectionOn || drawingSectionMode !== "stepped") return;
   const v = Number(el<HTMLInputElement>("#drawingSectionXBend").value);
   drawingSectionXBend = Number.isFinite(v) ? v : null;
+  if (!currentMeshData || modelExportBlock) return;
+  rebuildDrawingDoc();
+  updateActionButtons();
+});
+
+el<HTMLInputElement>("#drawingSectionLocalX").addEventListener("change", () => {
+  if (mode !== "drawing" || !drawingSectionOn || drawingSectionMode !== "local") return;
+  const v = Number(el<HTMLInputElement>("#drawingSectionLocalX").value);
+  drawingSectionLocalX = Number.isFinite(v) ? v : null;
+  if (!currentMeshData || modelExportBlock) return;
+  rebuildDrawingDoc();
+  updateActionButtons();
+});
+
+el<HTMLInputElement>("#drawingSectionLocalY").addEventListener("change", () => {
+  if (mode !== "drawing" || !drawingSectionOn || drawingSectionMode !== "local") return;
+  const v = Number(el<HTMLInputElement>("#drawingSectionLocalY").value);
+  drawingSectionLocalY = Number.isFinite(v) ? v : null;
+  if (!currentMeshData || modelExportBlock) return;
+  rebuildDrawingDoc();
+  updateActionButtons();
+});
+
+el<HTMLInputElement>("#drawingSectionLocalR").addEventListener("change", () => {
+  if (mode !== "drawing" || !drawingSectionOn || drawingSectionMode !== "local") return;
+  const v = Number(el<HTMLInputElement>("#drawingSectionLocalR").value);
+  drawingSectionLocalR = Number.isFinite(v) && v >= 0.5 ? v : null;
   if (!currentMeshData || modelExportBlock) return;
   rebuildDrawingDoc();
   updateActionButtons();

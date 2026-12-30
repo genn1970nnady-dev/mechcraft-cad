@@ -7,6 +7,9 @@ body { font: 14px Inter, system-ui, Arial, sans-serif; background: #0c131d; colo
 /* Тулбар — одна прокручиваемая строка: перенос уходил под панель «Режим»
    (фиксированная строка грида 56px) и перехватывал клики. */
 .toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: thin; min-width: 0; padding-bottom: 2px; }
+/* Числовые поля шапки компактны: у полей местного разреза (центр/радиус)
+   ширина по умолчанию выталкивала тумблер «Разрез» за вьюпорт. */
+.toolbar input[type="number"] { width: 64px; min-width: 64px; padding: 6px 5px; }
 .brand { font-weight: 800; letter-spacing: .3px; }
 .brand b { color: #61baff; }
 .tag { font-size: 11px; color: #91a6bd; margin-left: 10px; }
