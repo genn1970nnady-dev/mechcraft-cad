@@ -726,6 +726,21 @@ function filletEdgesParam(): number[] {
     .filter(v => Number.isInteger(v) && v >= 0);
 }
 
+/**
+ * Переменный радиус: радиусы выбранных рёбер ("2,1.5,4"), параллелен
+ * filletEdgesParam(). Пустые/некорректные значения отбрасываются; длина
+ * проверяется ядром при построении.
+ */
+function filletEdgeRadiiParam(): number[] {
+  const node = graph.nodes.find(n => n.kind === "extrude" || n.kind === "body");
+  const raw = node?.parameters.filletEdgeRadii;
+  if (typeof raw !== "string" || raw.trim() === "") return [];
+  return raw
+    .split(",")
+    .map(t => Number(t.trim()))
+    .filter(v => Number.isFinite(v) && v > 0);
+}
+
 /** Снимает подсветку рёбер с 3D-вида. */
 function disposeEdgeOverlay(): void {
   if (edgeOverlayGroup) {
@@ -806,7 +821,7 @@ function enterEdgePickMode(): void {
   renderAll();
   const sel = filletEdgesParam();
   setStatus(
-    `Выбор рёбер: кликните ребро — ${edgePolylinesCache.length} рёбер в теле, выбрано ${sel.length}. Кнопка «Готово» — выйти.`,
+    `Выбор рёбер: кликните ребро — радиус из поля «Скругление, мм» станет его радиусом; ${edgePolylinesCache.length} рёбер в теле, выбрано ${sel.length}. Кнопка «Готово» — выйти.`,
     "ok"
   );
 }
@@ -2404,8 +2419,19 @@ function rebuildDrawingDoc(): void {
   // скругления ближе всех к исходному углу), наружное направление — от
   // центра габарита. Только вертикальные рёбра (дуги видны в плане).
   const filletR = filletParam();
+  // Переменный радиус: радиус каждого выбранного ребра (параллельные
+  // filletEdges/filletEdgeRadii); у ребра без радиуса — глобальный filletR.
+  const filletRadiiMap = new Map<number, number>();
+  {
+    const fe = filletEdgesParam();
+    const fr = filletEdgeRadiiParam();
+    for (let k = 0; k < fe.length; k++) {
+      const r = fr[k];
+      if (Number.isFinite(r) && r > 0) filletRadiiMap.set(fe[k], r);
+    }
+  }
   const filletCallouts: Array<{ ax: number; ay: number; cx: number; cy: number; r: number }> = [];
-  if (filletR > 0 && currentMeshData) {
+  if ((filletR > 0 || filletRadiiMap.size > 0) && currentMeshData) {
     let polys = edgePolylinesCache;
     if (polys.length === 0) {
       try {
@@ -2434,7 +2460,9 @@ function rebuildDrawingDoc(): void {
     const chosen =
       sel.length > 0
         ? sel
-        : polys.map((_, i) => i).filter(i => vertical(polys[i])).slice(0, 1);
+        : filletRadiiMap.size === 0
+          ? polys.map((_, i) => i).filter(i => vertical(polys[i])).slice(0, 1)
+          : [];
     const p = currentMeshData.positions;
     let cx0 = 0;
     let cy0 = 0;
@@ -2452,6 +2480,9 @@ function rebuildDrawingDoc(): void {
     for (const idx of chosen.slice(0, 3)) {
       const poly = polys[idx];
       if (!vertical(poly)) continue;
+      // Радиус ребра: из пары filletEdgeRadii, иначе глобальный filletR.
+      const r = filletRadiiMap.get(idx) ?? filletR;
+      if (!(r > 0)) continue;
       const mid = poly[Math.floor(poly.length / 2)];
       let bx = 0;
       let by = 0;
@@ -2464,7 +2495,7 @@ function rebuildDrawingDoc(): void {
           by = p[i + 1];
         }
       }
-      if (!(bd > 1e-9) || bd > 1.5 * filletR) continue;
+      if (!(bd > 1e-9) || bd > 1.5 * r) continue;
       const k = `${bx.toFixed(2)}_${by.toFixed(2)}`;
       if (seenArc.has(k)) continue;
       seenArc.add(k);
@@ -2474,9 +2505,9 @@ function rebuildDrawingDoc(): void {
       filletCallouts.push({
         ax: bx,
         ay: by,
-        cx: bx - (ox / ol) * filletR,
-        cy: by - (oy / ol) * filletR,
-        r: filletR
+        cx: bx - (ox / ol) * r,
+        cy: by - (oy / ol) * r,
+        r
       });
     }
   }
@@ -3666,7 +3697,9 @@ function rebuildCore(live = false): void {
           ...rv,
           fillet: filletParam(),
           chamfer: chamferParam(),
-          ...(cutSpecs.length > 0 ? { cuts: cutSpecs } : {})
+          ...(cutSpecs.length > 0 ? { cuts: cutSpecs } : {}),
+          ...(filletEdgesParam().length > 0 ? { filletEdges: filletEdgesParam() } : {}),
+          ...(filletEdgeRadiiParam().length > 0 ? { filletEdgeRadii: filletEdgeRadiiParam() } : {})
         },
         cutLoops
       );
@@ -3674,12 +3707,16 @@ function rebuildCore(live = false): void {
       result = kernel.extrudeProfileWithCutSpecs(loops, cutSpecs, depth, {
         fillet: filletParam(),
         chamfer: chamferParam(),
+        ...(filletEdgesParam().length > 0 ? { filletEdges: filletEdgesParam() } : {}),
+        ...(filletEdgeRadiiParam().length > 0 ? { filletEdgeRadii: filletEdgeRadiiParam() } : {})
       });
     } else {
       result = kernel.extrudeProfile(loops, depth, {
         fillet: filletParam(),
         chamfer: chamferParam(),
-        taperDeg: taperParam()
+        taperDeg: taperParam(),
+        ...(filletEdgesParam().length > 0 ? { filletEdges: filletEdgesParam() } : {}),
+        ...(filletEdgeRadiiParam().length > 0 ? { filletEdgeRadii: filletEdgeRadiiParam() } : {})
       });
     }
     applyMesh(result.mesh);
@@ -3727,10 +3764,19 @@ function rebuildCore(live = false): void {
     })();
     const filletNow = filletParam();
     const filletEdgesNow = filletEdgesParam();
-    const filletNote =
-      filletNow > 0
-        ? ` · скругление r${filletNow}${filletEdgesNow.length > 0 ? ` (${filletEdgesNow.length} рёбер)` : " (все рёбра)"}`
-        : "";
+    const filletRadiiNow = filletEdgeRadiiParam();
+    // Скругление затронуто и глобальным радиусом, и выбором рёбер с
+    // радиусами (переменный радиус — приоритет над полем).
+    const filletOn = filletNow > 0 || filletEdgesNow.length > 0;
+    const radiiUniform =
+      filletRadiiNow.length > 0 && filletRadiiNow.every(r => Math.abs(r - filletRadiiNow[0]) < 1e-9);
+    const filletNote = !filletOn
+      ? ""
+      : filletRadiiNow.length > 0 && filletEdgesNow.length > 0
+        ? radiiUniform
+          ? ` · скругление r${filletRadiiNow[0]} (${filletEdgesNow.length} рёбер)`
+          : ` · скругление по рёбрам (${filletEdgesNow.map((e, k) => `${e}: r${filletRadiiNow[k] ?? filletNow}`).join(", ")})`
+        : ` · скругление r${filletNow}${filletEdgesNow.length > 0 ? ` (${filletEdgesNow.length} рёбер)` : " (все рёбра)"}`;
     const chamferNow = chamferParam();
     const chamferNote = chamferNow > 0 ? ` · фаска ${chamferNow} мм` : "";
     const opText =
@@ -4270,20 +4316,47 @@ window.addEventListener("pointerup", e => {
       }
     });
     if (bestIdx < 0) return;
-    const sel = new Set(filletEdgesParam());
-    const adding = !sel.has(bestIdx);
-    if (adding) sel.add(bestIdx);
-    else sel.delete(bestIdx);
+    const sel = filletEdgesParam();
+    const radii = filletEdgeRadiiParam();
+    const adding = !sel.includes(bestIdx);
+    let addedR = 0;
+    if (adding) {
+      // Переменный радиус: в момент клика радиус берётся из поля «Скругление»
+      // и сохраняется за ребром (радиусы рёбер — приоритет над общим полем).
+      const rNow = filletParam();
+      if (!(rNow > 0)) {
+        setStatus(
+          "Скругление рёбер: задайте радиус в поле «Скругление, мм» — он станет радиусом выбранного ребра.",
+          "error"
+        );
+        return;
+      }
+      sel.push(bestIdx);
+      radii.push(rNow);
+      addedR = rNow;
+    } else {
+      const pos = sel.indexOf(bestIdx);
+      if (pos >= 0) {
+        sel.splice(pos, 1);
+        radii.splice(pos, 1);
+      }
+    }
+    const pairs = sel
+      .map((idx, k) => ({ idx, r: radii[k] ?? filletParam() }))
+      .sort((a, b) => a.idx - b.idx);
     const extrudeId = graph.nodes.find(n => n.kind === "extrude" || n.kind === "body")?.id;
     if (!extrudeId) return;
+    // Радиусы пишутся всегда (пустая строка при пустом выборе) — параллельные
+    // массивы не остаются «повисшими» после снятия последнего ребра.
     graph = updateParameters(graph, extrudeId, {
-      filletEdges: Array.from(sel).sort((a, b) => a - b).join(",")
+      filletEdges: pairs.map(p => p.idx).join(","),
+      filletEdgeRadii: pairs.map(p => p.r).join(",")
     });
     renderSelectedEdges();
     rebuild();
     renderAll();
     setStatus(
-      `Скругление рёбер: ${adding ? "добавлено" : "снято"} ребро ${bestIdx}, выбрано ${sel.size} из ${edgePolylinesCache.length}.`,
+      `Скругление рёбер: ${adding ? `добавлено ребро ${bestIdx} (r=${addedR})` : `снято ребро ${bestIdx}`}, выбрано ${pairs.length} из ${edgePolylinesCache.length}.`,
       "ok"
     );
     return;
@@ -5699,7 +5772,8 @@ el<HTMLButtonElement>("#exportStep").addEventListener("click", () => {
       chamfer: chamferParam(),
       ...(currentOp() === "revolve" ? { revolve: revolveParam() } : {}),
       ...(cutSpecs.length > 0 ? { cuts: cutSpecs } : {}),
-      ...(filletEdgesParam().length > 0 ? { filletEdges: filletEdgesParam() } : {})
+      ...(filletEdgesParam().length > 0 ? { filletEdges: filletEdgesParam() } : {}),
+      ...(filletEdgeRadiiParam().length > 0 ? { filletEdgeRadii: filletEdgeRadiiParam() } : {})
     });
     download(new Blob([step], { type: "application/step" }), "mechcraft-part.step");
     const kb = Math.max(1, Math.round(step.length / 1024));
@@ -5774,7 +5848,8 @@ el<HTMLButtonElement>("#exportStl").addEventListener("click", () => {
       chamfer: chamferParam(),
       ...(currentOp() === "revolve" ? { revolve: revolveParam() } : {}),
       ...(cutSpecs.length > 0 ? { cuts: cutSpecs } : {}),
-      ...(filletEdgesParam().length > 0 ? { filletEdges: filletEdgesParam() } : {})
+      ...(filletEdgesParam().length > 0 ? { filletEdges: filletEdgesParam() } : {}),
+      ...(filletEdgeRadiiParam().length > 0 ? { filletEdgeRadii: filletEdgeRadiiParam() } : {})
     });
     download(new Blob([bytes.buffer as ArrayBuffer], { type: "model/stl" }), "mechcraft-part.stl");
     const tri = ascii
@@ -5841,7 +5916,8 @@ el<HTMLButtonElement>("#exportIges").addEventListener("click", () => {
       chamfer: chamferParam(),
       ...(currentOp() === "revolve" ? { revolve: revolveParam() } : {}),
       ...(cutSpecs.length > 0 ? { cuts: cutSpecs } : {}),
-      ...(filletEdgesParam().length > 0 ? { filletEdges: filletEdgesParam() } : {})
+      ...(filletEdgesParam().length > 0 ? { filletEdges: filletEdgesParam() } : {}),
+      ...(filletEdgeRadiiParam().length > 0 ? { filletEdgeRadii: filletEdgeRadiiParam() } : {})
     });
     download(new Blob([iges], { type: "application/iges" }), "mechcraft-part.iges");
     const kb = Math.max(1, Math.round(iges.length / 1024));

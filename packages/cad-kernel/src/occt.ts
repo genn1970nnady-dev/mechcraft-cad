@@ -116,7 +116,8 @@ function occtBuildWith<R>(
   fillet: number,
   chamfer: number,
   fn: (O: Occt, T: TrashFn, shape: any) => R,
-  filletEdges?: number[] | null
+  filletEdges?: number[] | null,
+  filletEdgeRadii?: number[] | null
 ): R {
   const O = oc;
   if (!O) throw new Error("OCCT-движок не загружен");
@@ -352,9 +353,13 @@ function occtBuildWith<R>(
       }
     }
 
-    //3. Скругление всех рёбер. HasResult() у этой сборки OCCT ложный (false
+    //3. Скругление рёбер. HasResult() у этой сборки OCCT ложный (false
     // даже при успехе) — опираемся на IsDone и успешный Shape().
-    if (fillet > 0) {
+    // Переменный радиус: filletEdgeRadii параллелен filletEdges — свой
+    // радиус каждого выбранного ребра (Add(r, edge)); без радиусов — общий
+    // fillet для выбранных (или всех рёбер).
+    const hasEdgeRadii = Array.isArray(filletEdgeRadii) && filletEdgeRadii.length > 0;
+    if (fillet > 0 || hasEdgeRadii) {
       const fil = T(new O.BRepFilletAPI_MakeFillet(shape, O.ChFi3d_FilletShape.ChFi3d_Rational));
       const exp = T(
         new O.TopExp_Explorer_2(shape, O.TopAbs_ShapeEnum.TopAbs_EDGE, O.TopAbs_ShapeEnum.TopAbs_SHAPE)
@@ -379,6 +384,7 @@ function occtBuildWith<R>(
       // Выбор рёбер: индексы в порядке обхода TopExp_Explorer (детерминирован
       // для одинаковой сборки шейпа); null/пусто — все рёбра.
       let targets = edgeList;
+      let targetRadii: number[] | null = null;
       if (filletEdges && filletEdges.length > 0) {
         for (const idx of filletEdges) {
           if (!Number.isInteger(idx) || idx < 0 || idx >= edgeList.length) {
@@ -386,15 +392,32 @@ function occtBuildWith<R>(
           }
         }
         targets = filletEdges.map(idx => edgeList[idx]);
+        if (hasEdgeRadii) {
+          const radii = filletEdgeRadii as number[];
+          if (radii.length !== filletEdges.length) {
+            throw new Error(
+              `Число радиусов (${radii.length}) должно совпадать с числом выбранных рёбер (${filletEdges.length})`
+            );
+          }
+          for (let k = 0; k < radii.length; k++) {
+            const r = radii[k];
+            if (!Number.isFinite(r) || r <= 0 || r > 1e4) {
+              throw new Error(`Радиус ребра ${filletEdges[k]}: от 0.1 до 10000 мм`);
+            }
+          }
+          targetRadii = radii;
+        }
+      } else if (hasEdgeRadii) {
+        throw new Error("Радиусы по рёбрам заданы без выбора рёбер — сначала выберите рёбра");
       }
       let edgeCount = 0;
       const tooBig = () =>
         new Error("Скругление не удалось: радиус слишком велик для этой геометрии");
       try {
-        for (const edge of targets) {
-          fil.Add_2(fillet, edge);
+        targets.forEach((edge, k) => {
+          fil.Add_2(targetRadii ? targetRadii[k] : fillet, edge);
           edgeCount++;
-        }
+        });
       } catch {
         throw tooBig();
       }
@@ -533,14 +556,18 @@ export function occtBuildSolid(
   fillet: number,
   cutDepth = 0,
   chamfer = 0,
-  cutDepths?: number[]
+  cutDepths?: number[],
+  filletEdges?: number[] | null,
+  filletEdgeRadii?: number[] | null
 ): MeshData {
   return occtBuildWith(
     { kind: "prism", rings, depth, cutDepth, cutDepths },
     cutRings,
     fillet,
     chamfer,
-    occtTessellate
+    occtTessellate,
+    filletEdges,
+    filletEdgeRadii
   );
 }
 
@@ -552,14 +579,18 @@ export function occtBuildRevolveSolid(
   cutRings: Ring[][] | null,
   fillet: number,
   chamfer = 0,
-  cutDepths?: number[] | null
+  cutDepths?: number[] | null,
+  filletEdges?: number[] | null,
+  filletEdgeRadii?: number[] | null
 ): MeshData {
   return occtBuildWith(
     { kind: "revolve", rings, axis, angleDeg, cutDepths: cutDepths ?? undefined },
     cutRings,
     fillet,
     chamfer,
-    occtTessellate
+    occtTessellate,
+    filletEdges,
+    filletEdgeRadii
   );
 }
 
@@ -694,7 +725,8 @@ export function occtBuildStep(
   cutDepth = 0,
   chamfer = 0,
   cutDepths?: number[],
-  filletEdges?: number[] | null
+  filletEdges?: number[] | null,
+  filletEdgeRadii?: number[] | null
 ): string {
   return occtBuildWith(
     { kind: "prism", rings, depth, cutDepth, cutDepths },
@@ -702,7 +734,8 @@ export function occtBuildStep(
     fillet,
     chamfer,
     occtWriteStep,
-    filletEdges
+    filletEdges,
+    filletEdgeRadii
   );
 }
 /** Призма → текст IGES (S/G/D/P/T-секции) через IGESControl_Writer. */
@@ -714,7 +747,8 @@ export function occtBuildIges(
   cutDepth = 0,
   chamfer = 0,
   cutDepths?: number[],
-  filletEdges?: number[] | null
+  filletEdges?: number[] | null,
+  filletEdgeRadii?: number[] | null
 ): string {
   return occtBuildWith(
     { kind: "prism", rings, depth, cutDepth, cutDepths },
@@ -722,7 +756,8 @@ export function occtBuildIges(
     fillet,
     chamfer,
     occtWriteIges,
-    filletEdges
+    filletEdges,
+    filletEdgeRadii
   );
 }
 /** Тело вращения → текст IGES через IGESControl_Writer. */
@@ -734,7 +769,8 @@ export function occtBuildRevolveIges(
   fillet: number,
   chamfer = 0,
   filletEdges?: number[] | null,
-  cutDepths?: number[] | null
+  cutDepths?: number[] | null,
+  filletEdgeRadii?: number[] | null
 ): string {
   return occtBuildWith(
     { kind: "revolve", rings, axis, angleDeg, cutDepths: cutDepths ?? undefined },
@@ -742,7 +778,8 @@ export function occtBuildRevolveIges(
     fillet,
     chamfer,
     occtWriteIges,
-    filletEdges
+    filletEdges,
+    filletEdgeRadii
   );
 }
 /** Тело вращения → текст STEP (ISO-10303-21, AP214, мм). */
@@ -754,7 +791,8 @@ export function occtBuildRevolveStep(
   fillet: number,
   chamfer = 0,
   filletEdges?: number[] | null,
-  cutDepths?: number[] | null
+  cutDepths?: number[] | null,
+  filletEdgeRadii?: number[] | null
 ): string {
   return occtBuildWith(
     { kind: "revolve", rings, axis, angleDeg, cutDepths: cutDepths ?? undefined },
@@ -762,7 +800,8 @@ export function occtBuildRevolveStep(
     fillet,
     chamfer,
     occtWriteStep,
-    filletEdges
+    filletEdges,
+    filletEdgeRadii
   );
 }
 /** Лофт (N сечений с z-позициями) → текст STEP через ThruSections + STEPControl_Writer. */
@@ -1071,7 +1110,8 @@ export function occtBuildStl(
   chamfer = 0,
   cutDepths?: number[],
   filletEdges?: number[] | null,
-  ascii = false
+  ascii = false,
+  filletEdgeRadii?: number[] | null
 ): Uint8Array {
   return occtBuildWith(
     { kind: "prism", rings, depth, cutDepth, cutDepths },
@@ -1079,7 +1119,8 @@ export function occtBuildStl(
     fillet,
     chamfer,
     (O, T, shape) => occtWriteStl(O, T, shape, ascii),
-    filletEdges
+    filletEdges,
+    filletEdgeRadii
   );
 }
 
@@ -1093,7 +1134,8 @@ export function occtBuildRevolveStl(
   chamfer = 0,
   filletEdges?: number[] | null,
   cutDepths?: number[] | null,
-  ascii = false
+  ascii = false,
+  filletEdgeRadii?: number[] | null
 ): Uint8Array {
   return occtBuildWith(
     { kind: "revolve", rings, axis, angleDeg, cutDepths: cutDepths ?? undefined },
@@ -1101,7 +1143,8 @@ export function occtBuildRevolveStl(
     fillet,
     chamfer,
     (O, T, shape) => occtWriteStl(O, T, shape, ascii),
-    filletEdges
+    filletEdges,
+    filletEdgeRadii
   );
 }
 

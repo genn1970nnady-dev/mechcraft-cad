@@ -1,4 +1,5 @@
 """Интерактивный smoke-тест MechCraft CAD через Playwright."""
+import json
 import os
 import sys
 import tempfile
@@ -79,7 +80,8 @@ with sync_playwright() as p:
         str(ro_e2),
     )
 
-    # Выбор рёбер скругления: каркас, клик, сохранение индекса
+    # Выбор рёбер скругления с разными радиусами (переменный радиус):
+    # клик берёт радиус из поля «Скругление, мм» в момент клика.
     page.fill("#fillet", "2")
     page.wait_for_timeout(800)
     page.click("#filletEdgesBtn")
@@ -94,12 +96,18 @@ with sync_playwright() as p:
     cvx = box_v["x"] + box_v["width"] / 2
     cvy = box_v["y"] + box_v["height"] / 2
     page.mouse.click(cvx, cvy)  # центр — попадает в тело демо-плиты
-    page.wait_for_timeout(1500)
+    page.wait_for_timeout(2000)
     st_p2 = page.text_content("#status") or ""
+    ro_p2 = volume_of(page.text_content("#readout") or "")
     check(
-        "выбор рёбер: клик добавил ребро",
-        "добавлено ребро" in st_p2 and "выбрано 1" in st_p2,
+        "переменный радиус: клик добавил ребро с r=2",
+        "добавлено ребро" in st_p2 and "(r=2)" in st_p2 and "выбрано 1" in st_p2,
         st_p2[:140],
+    )
+    check(
+        "переменный радиус: объём меньше базового демо",
+        ro_p2 is not None and ro_p2 < 27445,
+        str(ro_p2),
     )
     page.click("#filletEdgesBtn")  # «Готово»
     page.wait_for_timeout(400)
@@ -112,9 +120,74 @@ with sync_playwright() as p:
         st_p3[:140],
     )
     page.click("#filletEdgesBtn")  # выйти
+    page.wait_for_timeout(400)
+    # Снятие единственного ребра: тот же центр — то же ближайшее ребро
+    # (каркас строится по телу без скругления, выбор детерминирован).
+    page.click("#filletEdgesBtn")
+    page.wait_for_timeout(2000)
+    page.mouse.click(cvx, cvy)
+    page.wait_for_timeout(1500)
+    st_p6 = page.text_content("#status") or ""
+    check(
+        "переменный радиус: снятие ребра",
+        "снято ребро" in st_p6 and "выбрано 0" in st_p6,
+        st_p6[:140],
+    )
+    page.click("#filletEdgesBtn")  # выйти
     page.wait_for_timeout(300)
     page.fill("#fillet", "0")
-    page.wait_for_timeout(1200)
+    page.wait_for_timeout(1500)
+    ro_p7 = volume_of(page.text_content("#readout") or "")
+    check(
+        "выбор рёбер: снятие последнего ребра чистит радиусы (объём демо восстановлен)",
+        ro_p7 is not None and abs(ro_p7 - 27445) < 1.0,
+        str(ro_p7),
+    )
+    # Два ребра с разными радиусами — через проект-файл (детерминированно):
+    # сохраняем проект, правим параметры узла тела, открываем обратно.
+    with page.expect_download() as dl_f:
+        page.click("#save")
+    with open(dl_f.value.path(), encoding="utf-8") as fh:
+        proj_f = json.load(fh)
+    body_feat = next(
+        f for f in proj_f["features"] if f.get("kind") in ("extrude", "body")
+    )
+    body_feat["parameters"]["filletEdges"] = "0,2"
+    body_feat["parameters"]["filletEdgeRadii"] = "2,4"
+    var_path = os.path.join(tempfile.gettempdir(), "mc-var-fillet.mcad.json")
+    with open(var_path, "w", encoding="utf-8") as fh:
+        json.dump(proj_f, fh, ensure_ascii=False)
+    page.set_input_files("#fileInput", var_path)
+    page.wait_for_timeout(3000)
+    # «Проект открыт.» перезаписывает статус пересборки — триггерим пересборку
+    # (заполнение поля тем же значением даёт событие input), чтобы в статусе
+    # проявилась заметка о скруглении по рёбрам.
+    page.fill("#fillet", "0")
+    page.wait_for_timeout(2500)
+    st_p8 = page.text_content("#status") or ""
+    ro_p8 = volume_of(page.text_content("#readout") or "")
+    check(
+        "переменный радиус: два ребра r2/r4 из проекта — статус «по рёбрам»",
+        "скругление по рёбрам" in st_p8 and "r2" in st_p8 and "r4" in st_p8,
+        st_p8[:200],
+    )
+    check(
+        "переменный радиус: объём двух рёбер заметно ниже базового",
+        ro_p8 is not None and ro_p8 < 27420,
+        str(ro_p8),
+    )
+    # Очистка: тот же проект с ПУСТЫМИ fillet-параметрами («Новый» даёт пустой
+    # проект без демо-размеров, поэтому демо возвращаем открытием файла).
+    body_feat["parameters"]["filletEdges"] = ""
+    body_feat["parameters"]["filletEdgeRadii"] = ""
+    clean_path = os.path.join(tempfile.gettempdir(), "mc-var-clean.mcad.json")
+    with open(clean_path, "w", encoding="utf-8") as fh:
+        json.dump(proj_f, fh, ensure_ascii=False)
+    page.set_input_files("#fileInput", clean_path)
+    page.wait_for_timeout(2500)
+    page.fill("#fillet", "0")
+    page.wait_for_timeout(1500)
+
 
 
     # 2. Смена размера D1 60 → 80 перестраивает тело (главный сценарий)

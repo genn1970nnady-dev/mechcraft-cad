@@ -102,6 +102,12 @@ export interface ExtrudeOptions {
    * listBodyEdges). undefined/пусто — скругляются все рёбра.
    */
   filletEdges?: number[];
+  /**
+   * Переменный радиус скругления: радиусы по выбранным рёбрам — массив,
+   * параллельный filletEdges (radii[k] — радиус ребра filletEdges[k]).
+   * Требует filletEdges; fillet при этом может быть 0. OCCT-путь.
+   */
+  filletEdgeRadii?: number[];
 }
 
 /**
@@ -131,6 +137,13 @@ export interface RevolveOptions {
   cuts?: CutSpec[];
   /** Общая глубина кармана для всех cutLoops; 0/undefined — сквозь. */
   cutDepth?: number;
+  /**
+   * Индексы рёбер для скругления (порядок обхода TopExp_Explorer, см.
+   * listBodyEdges для вращения). undefined/пусто — скругляются все рёбра.
+   */
+  filletEdges?: number[];
+  /** Радиусы по выбранным рёбрам (параллелен filletEdges); fillet может быть 0. */
+  filletEdgeRadii?: number[];
 }
 
 export interface ExportStepOptions extends ExtrudeOptions {
@@ -1053,6 +1066,9 @@ function runExport(
         if (Array.isArray(options?.filletEdges) && options.filletEdges.length > 0) {
           throw new Error("Выбор рёбер для лофта не поддерживается — скругляется всё тело или без скругления");
         }
+        if (Array.isArray(options?.filletEdgeRadii) && options.filletEdgeRadii.length > 0) {
+          throw new Error("Радиусы по рёбрам для лофта не поддерживаются — скругляется всё тело или без скругления");
+        }
         if (Array.isArray(loftSpec.guides) && loftSpec.guides.length > 0) {
           if ((loftSpec.sections ?? []).length > 0) {
             throw new Error("Направляющие с промежуточными сечениями не поддерживаются — только нижнее и верхнее");
@@ -1118,16 +1134,9 @@ function runExport(
       if (fillet !== 0 && chamfer !== 0) {
         throw new Error("Скругление и фаска одновременно не поддерживаются — оставьте одно значение");
       }
-      let filletEdges: number[] | null = null;
-      if (Array.isArray(options?.filletEdges) && options.filletEdges.length > 0) {
-        if (fillet === 0) {
-          throw new Error("Выбор рёбер работает только со скруглением — задайте радиус скругления");
-        }
-        if (!options.filletEdges.every(idx => Number.isInteger(idx) && idx >= 0)) {
-          throw new Error("Индексы рёбер: целые неотрицательные числа");
-        }
-        filletEdges = options.filletEdges;
-      }
+      const selExp = filletSelection(fillet, options?.filletEdges, options?.filletEdgeRadii);
+      const filletEdges = selExp?.edges ?? null;
+      const filletEdgeRadii = selExp?.radii ?? null;
       const cutDepth = Number(options?.cutDepth ?? 0);
       if (!Number.isFinite(cutDepth) || cutDepth < 0) {
         throw new Error("Глубина выреза: неотрицательное число (0 — сквозь)");
@@ -1182,7 +1191,8 @@ function runExport(
             chamfer,
             filletEdges,
             revDepths,
-            options?.stlAscii === true
+            options?.stlAscii === true,
+            filletEdgeRadii
           );
         }
         return kind === "step"
@@ -1194,7 +1204,8 @@ function runExport(
               fillet,
               chamfer,
               filletEdges,
-              revDepths
+              revDepths,
+              filletEdgeRadii
             )
           : occtBuildRevolveIges(
               rawRings,
@@ -1204,7 +1215,8 @@ function runExport(
               fillet,
               chamfer,
               filletEdges,
-              revDepths
+              revDepths,
+              filletEdgeRadii
             );
       }
       assertDepth(depth);
@@ -1231,7 +1243,8 @@ function runExport(
           chamfer,
           expDepths,
           filletEdges,
-          options?.stlAscii === true
+          options?.stlAscii === true,
+          filletEdgeRadii
         );
       }
       return kind === "step"
@@ -1243,7 +1256,8 @@ function runExport(
             cutDepth,
             chamfer,
             expDepths,
-            filletEdges
+            filletEdges,
+            filletEdgeRadii
           )
         : occtBuildIges(
             rawRings,
@@ -1253,8 +1267,53 @@ function runExport(
             cutDepth,
             chamfer,
             expDepths,
-            filletEdges
+            filletEdges,
+            filletEdgeRadii
           );
+}
+
+/**
+ * Валидация переменного радиуса скругления (по рёбрам): radii — массив,
+ * параллельный edges; fillet при этом может быть 0. Возвращает нормализованную
+ * пару { edges, radii } или null, если рёбра не выбраны (радиусы без выбора —
+ * ошибка). Global fillet при наличии радиусов игнорируется (радиусы рёбер —
+ * приоритет; поле UI служит радиусом следующего клика).
+ */
+function filletSelection(
+  fillet: number,
+  edges: number[] | undefined,
+  radii: number[] | undefined
+): { edges: number[]; radii: number[] | null } | null {
+  const hasEdges = Array.isArray(edges) && edges.length > 0;
+  const hasRadii = Array.isArray(radii) && radii.length > 0;
+  if (hasRadii && !hasEdges) {
+    throw new Error("Радиусы по рёбрам заданы без выбора рёбер — сначала выберите рёбра");
+  }
+  if (!hasEdges) return null;
+  for (const idx of edges as number[]) {
+    if (!Number.isInteger(idx) || idx < 0) {
+      throw new Error("Индексы рёбер: целые неотрицательные числа");
+    }
+  }
+  if (fillet === 0 && !hasRadii) {
+    throw new Error("Выбор рёбер работает только со скруглением — задайте радиус скругления");
+  }
+  if (hasRadii) {
+    const rs = radii as number[];
+    if (rs.length !== (edges as number[]).length) {
+      throw new Error(
+        `Число радиусов (${rs.length}) должно совпадать с числом выбранных рёбер (${(edges as number[]).length})`
+      );
+    }
+    for (let k = 0; k < rs.length; k++) {
+      const r = rs[k];
+      if (!Number.isFinite(r) || r <= 0 || r > 1e4) {
+        throw new Error(`Радиус ребра ${(edges as number[])[k]}: от 0.1 до 10000 мм`);
+      }
+    }
+    return { edges: edges as number[], radii: rs };
+  }
+  return { edges: edges as number[], radii: null };
 }
 
 /**
@@ -1288,7 +1347,12 @@ function buildWithCutSpecs(
   if (fillet !== 0 && chamfer !== 0) {
     throw new Error("Скругление и фаска одновременно не поддерживаются — оставьте одно значение");
   }
-  if (fillet !== 0 || chamfer !== 0) {
+  const sel = filletSelection(
+    fillet,
+    options?.filletEdges,
+    options?.filletEdgeRadii
+  );
+  if (fillet !== 0 || chamfer !== 0 || sel !== null) {
     if (fillet !== 0 && (!Number.isFinite(fillet) || fillet <= 0 || fillet > 1e4)) {
       throw new Error("Радиус скругления: от 0.1 до 10000 мм");
     }
@@ -1301,10 +1365,12 @@ function buildWithCutSpecs(
       [region.exterior, ...region.holes],
       depth,
       tools.length > 0 ? tools : null,
-      fillet,
+      sel?.radii ? 0 : fillet,
       0,
       chamfer,
-      depths.length > 0 ? depths : undefined
+      depths.length > 0 ? depths : undefined,
+      sel?.edges ?? null,
+      sel?.radii ?? null
     );
     return { mesh, outlineCount: 1, holeCount: region.holes.length, warnings };
   }
@@ -1624,16 +1690,27 @@ export function createLocalKernel(): CadKernel {
       if (fillet !== 0 && chamfer !== 0) {
         throw new Error("Скругление и фаска одновременно не поддерживаются — оставьте одно значение");
       }
-      if (fillet !== 0 || chamfer !== 0) {
+      const selSimple = filletSelection(fillet, options?.filletEdges, options?.filletEdgeRadii);
+      if (fillet !== 0 || chamfer !== 0 || selSimple !== null) {
         if (fillet !== 0 && (!Number.isFinite(fillet) || fillet <= 0 || fillet > 1e4)) {
           throw new Error("Радиус скругления: от 0.1 до 10000 мм");
         }
         if (occtReady()) {
           const region = preparedToRegion(prepared);
-          const mesh = occtBuildSolid([region.exterior, ...region.holes], depth, null, fillet, 0, chamfer);
+          const mesh = occtBuildSolid(
+            [region.exterior, ...region.holes],
+            depth,
+            null,
+            selSimple?.radii ? 0 : fillet,
+            0,
+            chamfer,
+            undefined,
+            selSimple?.edges ?? null,
+            selSimple?.radii ?? null
+          );
           return { mesh, outlineCount: 1, holeCount: region.holes.length, warnings };
         }
-        if (fillet !== 0) {
+        if (fillet !== 0 || selSimple !== null) {
           throw new Error("Скругление требует OCCT-движок — OCCT не загружен");
         }
         // Фаска без OCCT: локальное ядро — 45° фаски верхних и нижних
@@ -1799,6 +1876,7 @@ export function createLocalKernel(): CadKernel {
       if (fillet !== 0 && chamfer !== 0) {
         throw new Error("Скругление и фаска одновременно не поддерживаются — оставьте одно значение");
       }
+      const selRev = filletSelection(fillet, options.filletEdges, options.filletEdgeRadii);
       const tools = buildCutTools(cutLoops);
       // Карманы вращения: сквозные cutLoops (глубина 0) + карманные specs.
       // При отсутствии specs — единая legacy-глубина cutDepth для cutLoops.
@@ -1814,10 +1892,10 @@ export function createLocalKernel(): CadKernel {
       } else if (cutDepthOpt > 0 && tools.length > 0) {
         cutDepths = tools.map(() => cutDepthOpt);
       }
-      if (fillet > 0 || chamfer > 0 || tools.length > 0) {
+      if (fillet > 0 || chamfer > 0 || selRev !== null || tools.length > 0) {
         if (!occtReady()) {
           throw new Error(
-            fillet > 0 || chamfer > 0
+            fillet > 0 || chamfer > 0 || selRev !== null
               ? "Скругление/фаска требуют OCCT-движок — OCCT не загружен"
               : "Вырез для вращения требует OCCT-движок — OCCT не загружен"
           );
@@ -1827,9 +1905,11 @@ export function createLocalKernel(): CadKernel {
           axis,
           angle,
           tools.length > 0 ? tools : null,
-          fillet,
+          selRev?.radii ? 0 : fillet,
           chamfer,
-          cutDepths
+          cutDepths,
+          selRev?.edges ?? null,
+          selRev?.radii ?? null
         );
         return { mesh, outlineCount: 1, holeCount: region.holes.length, warnings };
       }

@@ -3501,6 +3501,110 @@ check("лофт: вырожденный контур → отказ", lfThrew, "
     `idx=${bestIdx} d=${bestDist.toFixed(4)}`);
 }
 
+// Переменный радиус скругления (radii по выбранным рёбрам)
+{
+  await initOcct();
+  const boxLoop = { kind: "polygon", points: [[0, 0], [20, 0], [20, 20], [0, 20]] };
+  const edgesV = lfKernel.listBodyEdges([boxLoop], [], 10);
+  const vert2 = [];
+  edgesV.forEach((poly, i) => {
+    const zs = poly.map(q => q[2]);
+    if (Math.abs(Math.max(...zs) - Math.min(...zs) - 10) < 1e-6 && Math.min(...zs) < 1e-6) vert2.push(i);
+  });
+  const two = vert2.slice(0, 2);
+
+  // Эталон: два вертикальных ребра r=1 и r=4 (fillet=0):
+  // V = 4000 − (1−π/4)·(1²+4²)·10 = 3963.52
+  const expVar = 4000 - (1 - Math.PI / 4) * (1 + 16) * 10;
+  const stpVar = lfKernel.exportStep([boxLoop], [], 10, {
+    filletEdges: two,
+    filletEdgeRadii: [1, 4]
+  });
+  const volVar = lfKernel.measure(lfKernel.importShapeText(stpVar, "step").mesh).volume;
+  check("переменный радиус: 2 вертикальных ребра r=1/4 — эталон 3963.52",
+    Math.abs(volVar - expVar) / expVar < 0.01, `vol=${volVar.toFixed(2)} exp=${expVar.toFixed(2)}`);
+
+  // Uniform-радиусы эквивалентны глобальному по тем же рёбрам
+  const stpU = lfKernel.exportStep([boxLoop], [], 10, { fillet: 2, filletEdges: vert2 });
+  const stpRu = lfKernel.exportStep([boxLoop], [], 10, {
+    filletEdges: vert2,
+    filletEdgeRadii: vert2.map(() => 2)
+  });
+  const volU = lfKernel.measure(lfKernel.importShapeText(stpU, "step").mesh).volume;
+  const volRu = lfKernel.measure(lfKernel.importShapeText(stpRu, "step").mesh).volume;
+  check("переменный радиус: uniform-радиусы ≡ глобальному по тем же рёбрам",
+    Math.abs(volU - volRu) / volU < 0.005, `u=${volU.toFixed(2)} ru=${volRu.toFixed(2)}`);
+
+  // Экран/экспорт согласованы: mesh-путь (extrudeProfile) = STEP roundtrip
+  const meshVar = lfKernel.extrudeProfile([boxLoop], 10, {
+    filletEdges: two,
+    filletEdgeRadii: [1, 4]
+  });
+  const volMesh = lfKernel.measure(meshVar.mesh).volume;
+  check("переменный радиус: меш (экран) совпадает со STEP (±1%)",
+    Math.abs(volMesh - volVar) / volVar < 0.01, `mesh=${volMesh.toFixed(2)} step=${volVar.toFixed(2)}`);
+
+  // Отказы: радиусы без рёбер; длина ≠ числу рёбер; отрицательный радиус;
+  // индексы без радиуса и без глобального (прежнее поведение)
+  lfThrew = false;
+  try { lfKernel.extrudeProfile([boxLoop], 10, { filletEdgeRadii: [1, 4] }); } catch { lfThrew = true; }
+  check("переменный радиус: радиусы без выбора рёбер → отказ", lfThrew, "throw");
+  lfThrew = false;
+  try { lfKernel.exportStep([boxLoop], [], 10, { filletEdges: two, filletEdgeRadii: [1] }); } catch { lfThrew = true; }
+  check("переменный радиус: длина радиусов ≠ числу рёбер → отказ", lfThrew, "throw");
+  lfThrew = false;
+  try { lfKernel.exportStep([boxLoop], [], 10, { filletEdges: two, filletEdgeRadii: [1, -4] }); } catch { lfThrew = true; }
+  check("переменный радиус: отрицательный радиус → отказ", lfThrew, "throw");
+  lfThrew = false;
+  try { lfKernel.exportStep([boxLoop], [], 10, { filletEdges: [0] }); } catch { lfThrew = true; }
+  check("скругление: индексы без радиуса и без глобального → отказ (сохранено)", lfThrew, "throw");
+
+  // Лофт: радиусы по рёбрам → отказ
+  const sqL = (h) => ({
+    kind: "polygon",
+    points: [[10 - h, 10 - h], [10 + h, 10 - h], [10 + h, 10 + h], [10 - h, 10 + h]]
+  });
+  lfThrew = false;
+  try {
+    lfKernel.exportStep([], [], 10, {
+      loft: { bottom: sqL(10), top: sqL(6) },
+      filletEdgeRadii: [2]
+    });
+  } catch { lfThrew = true; }
+  check("лофт: filletEdgeRadii → отказ", lfThrew, "throw");
+
+  // Вращение: радиусы по рёбрам при fillet=0 (STEP) и совпадение меша
+  const rectLoop = { kind: "polygon", points: [[0, 0], [10, 0], [10, 6], [0, 6]] };
+  const revEdges2 = lfKernel.listBodyEdges([rectLoop], [], 0, {
+    revolve: { axis: "y", angleDeg: 360 }
+  });
+  let topIdx2 = 0, topY2 = -1;
+  revEdges2.forEach((poly, i) => {
+    const ys = poly.map(q => (q[1] ** 2 + q[0] ** 2) ** 0.5);
+    const ymax = Math.max(...ys);
+    if (ymax > topY2) { topY2 = ymax; topIdx2 = i; }
+  });
+  const stpRv2 = lfKernel.exportStep([rectLoop], [], 0, {
+    revolve: { axis: "y", angleDeg: 360 },
+    filletEdges: [topIdx2],
+    filletEdgeRadii: [1.5]
+  });
+  const volRv2 = lfKernel.measure(lfKernel.importShapeText(stpRv2, "step").mesh).volume;
+  const removed2 = Math.PI * 100 * 6 - volRv2;
+  check("вращение: радиусы по рёбрам (fillet=0) снимают 10..200 мм³",
+    removed2 > 10 && removed2 < 200, `removed=${removed2.toFixed(2)}`);
+  const meshRv2 = lfKernel.revolveProfile([rectLoop], {
+    axis: "y",
+    angleDeg: 360,
+    filletEdges: [topIdx2],
+    filletEdgeRadii: [1.5]
+  }, []);
+  const volRvM2 = lfKernel.measure(meshRv2.mesh).volume;
+  check("вращение: меш с per-edge радиусами совпадает со STEP (±1%)",
+    Math.abs(volRvM2 - volRv2) / volRv2 < 0.01,
+    `mesh=${volRvM2.toFixed(2)} step=${volRv2.toFixed(2)}`);
+}
+
 // Направляющие кривые лофта (генерация сечений)
 {
   const rect = { kind: "polygon", points: [[0, 0], [20, 0], [20, 20], [0, 20]] };
